@@ -12,7 +12,7 @@ export interface VaultRelocation {
   required?: boolean
 }
 
-function validatePath(path: string): void {
+export function validateVaultRelativePath(path: string): void {
   if (!path || path.startsWith('/') || /[\\\u0000]/.test(path)
     || path.split('/').some(part => !part || part === '.' || part === '..'))
     throw new Error('Expected a vault-relative path')
@@ -30,7 +30,7 @@ export async function relocateVaultEntries(
 ): Promise<void> {
   const present: VaultRelocation[] = []
   for (const entry of entries) {
-    validatePath(entry.from); validatePath(entry.to)
+    validateVaultRelativePath(entry.from); validateVaultRelativePath(entry.to)
     if (entry.from === entry.to) continue
     if (entry.to.startsWith(`${entry.from}/`)) throw new Error('Cannot move a folder into itself')
     const source = await io.stat(entry.from)

@@ -48,7 +48,7 @@ export async function packWebDistribution({
 }) {
   if (
     typeof source?.dirty !== 'boolean' ||
-    source.repository !== 'https://github.com/ZenNotes/zennotes' ||
+    source.repository !== 'https://github.com/maxzhao/zennotes' ||
     !/^[a-f0-9]{40}$/.test(source.commit)
   ) {
     throw new Error(
@@ -110,7 +110,7 @@ export async function packWebDistribution({
       sha256: sha256(bytes),
       ...(!source.dirty
         ? {
-            url: `https://github.com/ZenNotes/zennotes/releases/download/${target}-${version}/${packed.filename}`
+            url: `https://github.com/maxzhao/zennotes/releases/download/${target}-${version}/${packed.filename}`
           }
         : {})
     }
@@ -129,7 +129,7 @@ export async function packWebDistribution({
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   await withWebDistLock(async (lock) => {
     const source = {
-      repository: 'https://github.com/ZenNotes/zennotes',
+      repository: 'https://github.com/maxzhao/zennotes',
       commit: execFileSync('git', ['rev-parse', 'HEAD'], {
         cwd: root,
         encoding: 'utf8'

@@ -37,6 +37,8 @@ export interface PeerProject {
   port: number
   current: boolean
   online: boolean
+  scheme?: 'http' | 'https'
+  hostname?: string
 }
 export interface TranslationResult {
   cacheHit: boolean

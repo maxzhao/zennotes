@@ -2662,6 +2662,8 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
           // Synchronous so the click's user activation still allows the tab.
           onSelect: () => {
             const url = new URL("/", window.location.href);
+            if (peer.scheme) url.protocol = `${peer.scheme}:`;
+            if (peer.scheme === "https" && peer.hostname) url.hostname = peer.hostname;
             url.port = String(peer.port);
             window.open(url.toString(), "_blank", "noopener");
           },

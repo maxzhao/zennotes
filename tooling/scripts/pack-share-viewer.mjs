@@ -13,7 +13,7 @@ const result = await packWebDistribution({
   target: 'viewer', distribution: join(root, 'apps/share-viewer/dist'), output: join(root, 'dist/viewer-artifacts'),
   productVersion: product.version,
   source: {
-    repository: 'https://github.com/ZenNotes/zennotes',
+    repository: 'https://github.com/maxzhao/zennotes',
     commit: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim(),
     dirty: execFileSync('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8' }).trim().length > 0,
     lockfileSha256: createHash('sha256').update(await readFile(join(root, 'package-lock.json'))).digest('hex')

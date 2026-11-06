@@ -37,6 +37,7 @@ import type {
 } from '@zennotes/bridge-contract/workflows'
 import { prepareWorkflowRun } from '@shared/workflows/prepare-run'
 import { REMOTE_CHANGE_POLL_MS, stalePathMessage } from '@shared/remote-workspace-messages'
+import { validateVaultRelativePath } from '@shared/vault-relocation'
 import type {
   AppUpdateState,
   AssetMeta,
@@ -1312,7 +1313,8 @@ function windowMinimize(): void {}
 function windowToggleMaximize(): void {}
 function windowClose(): void {}
 async function openNoteWindow(relPath: string): Promise<void> {
-  const url = `${window.location.origin}/?note=${encodeURIComponent(relPath)}`
+  validateVaultRelativePath(relPath)
+  const url = `${window.location.origin}${BASE_PATH}/?open=${encodeURIComponent(relPath)}`
   window.open(url, '_blank', 'noopener')
 }
 

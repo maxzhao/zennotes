@@ -69,6 +69,9 @@ import { ensureCloudAutoSyncStarted, stopCloudAutoSync } from './lib/cloud-auto-
 import { loadKeepRunningInTray, startTraySyncStatusReporter } from './lib/tray-runtime'
 import { installHarperRuntime } from './lib/harper-runtime'
 import { installIgnoredKeysGuard } from './lib/ignored-keys'
+import { assetTabPath } from './lib/asset-tabs'
+import { useToastStore } from './lib/toast'
+import { validateVaultRelativePath } from '@shared/vault-relocation'
 
 // The ignored-keys guard (#732) has to be on `window` before any component
 // registers a capture listener there, so it is installed at import time,
@@ -373,6 +376,8 @@ function App(): JSX.Element {
   const workspaceReadyLoggedRef = useRef(false)
   const searchPaletteWarmupCleanupRef = useRef<(() => void) | null>(null)
   const pendingOpenNoteRequestsRef = useRef<Array<{ path: string; vault: ReturnType<typeof useStore.getState>['vault'] }>>([])
+  const webOpenRequestRef = useRef<'pending' | 'opening' | 'done'>('pending')
+  const webOpenVaultRef = useRef<string | null>(null)
   const vault = useStore((s) => s.vault)
   const init = useStore((s) => s.init)
   const initialized = useStore((s) => s.initialized)
@@ -531,6 +536,65 @@ function App(): JSX.Element {
       pendingOpenNoteRequestsRef.current.push({ path: relPath, vault: state.vault })
     })
   }, [])
+
+  // A browser launch request survives login cancellation/retry in the URL.
+  // Consume it only after tabs AND indexes have finished restoring; neither
+  // initialized nor workspaceRestored alone establishes that boundary.
+  useEffect(() => {
+    if (window.zen.getAppInfo().runtime !== 'web' || !vault || !workspaceRestored ||
+        workspaceTransitioning || workspaceLoginRequired || workspaceSetupError ||
+        webOpenRequestRef.current !== 'pending') return
+    const path = new URLSearchParams(window.location.search).get('open')
+    if (path === null) return
+    if (webOpenVaultRef.current !== null && webOpenVaultRef.current !== vault.root) {
+      webOpenRequestRef.current = 'done'
+      useToastStore.getState().addToast('Could not open file: the server vault changed.', 'error')
+      return
+    }
+    webOpenVaultRef.current = vault.root
+    webOpenRequestRef.current = 'opening'
+    const controller = new AbortController()
+    let cancelled = false
+    void (async () => {
+      try {
+        // Reject absolute/traversing paths before any bridge normalization.
+        validateVaultRelativePath(path)
+        if (/^[A-Za-z]:\//.test(path)) throw new Error('Expected a vault-relative path')
+        const rawUrl = window.zen.resolveVaultAssetUrl(vault.root, path)
+        if (!rawUrl) throw new Error('Could not resolve file path.')
+        const target = new URL(rawUrl, window.location.href)
+        target.searchParams.set('path', path) // Preserve the exact validated alias.
+        const response = await fetch(target, {
+          credentials: 'same-origin', redirect: 'error', signal: controller.signal
+        })
+        await response.body?.cancel() // Existence/visibility only; do not download the file.
+        if (!response.ok) throw Object.assign(new Error(`File is unavailable (${response.status}): ${path}`), { status: response.status })
+        if (cancelled || useStore.getState().vault !== vault) return
+        const state = useStore.getState()
+        if (state.workspaceTransitioning || !state.workspaceRestored || state.workspaceLoginRequired || state.workspaceSetupError) return
+        const tab = state.notes.some((note) => note.path === path) ? path : assetTabPath(path)
+        await state.openNoteInTab(tab)
+        if (cancelled || useStore.getState().vault !== vault || useStore.getState().workspaceTransitioning) return
+        if (useStore.getState().selectedPath !== tab) throw new Error(`Could not open file: ${path}`)
+        useStore.getState().setFocusedPanel('editor')
+        webOpenRequestRef.current = 'done'
+      } catch (error) {
+        if (cancelled) return
+        if (typeof error === 'object' && error !== null && 'status' in error && error.status === 401) {
+          webOpenRequestRef.current = 'pending'
+          useStore.setState({ workspaceLoginRequired: true })
+        } else {
+          webOpenRequestRef.current = 'done'
+          useToastStore.getState().addToast(error instanceof Error ? error.message : String(error), 'error')
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
+      controller.abort()
+      if (webOpenRequestRef.current === 'opening') webOpenRequestRef.current = 'pending'
+    }
+  }, [vault, workspaceRestored, workspaceTransitioning, workspaceLoginRequired, workspaceSetupError])
 
   // Escape inside an embedded video player never reaches the page; desktop
   // main relays it so the note gets its keyboard back.

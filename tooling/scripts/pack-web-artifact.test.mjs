@@ -19,7 +19,7 @@ async function fixture(t) {
     output: join(root, 'output'),
     productVersion: '1.0.0',
     source: {
-      repository: 'https://github.com/ZenNotes/zennotes',
+      repository: 'https://github.com/maxzhao/zennotes',
       commit: 'a'.repeat(40),
       dirty: true
     },
@@ -64,6 +64,20 @@ test('requires explicit source provenance before packing', async (t) => {
   const options = await fixture(t)
   delete options.source.dirty
   await assert.rejects(packWebDistribution(options), /explicit dirty boolean/)
+})
+
+test('fork-only provenance retains commit validation and fork release URLs', async (t) => {
+  const options = await fixture(t)
+  options.source.dirty = false
+  const result = await packWebDistribution(options)
+  assert.equal(result.manifest.source.repository, 'https://github.com/maxzhao/zennotes')
+  assert.equal(result.manifest.archive.url,
+    `https://github.com/maxzhao/zennotes/releases/download/web-${result.manifest.version}/${result.manifest.archive.file}`)
+  options.source.repository = 'https://github.com/ZenNotes/zennotes'
+  await assert.rejects(packWebDistribution(options), /Artifact source/)
+  options.source.repository = 'https://github.com/maxzhao/zennotes'
+  options.source.commit = 'not-a-commit'
+  await assert.rejects(packWebDistribution(options), /Artifact source/)
 })
 
 test('viewer archives have a distinct protocol, entrypoints and immutable identity', async (t) => {
