@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { usePaneScroll } from '../lib/use-tab-scroll-memory'
 import { isTagsViewActive, useStore } from '../store'
 import type { NoteMeta } from '@shared/ipc'
 import type { TagBlock } from '@shared/tag-blocks'
-import { buildTagTree, flattenTagTree, matchesSelectedTags, noteTagsForCount } from '../lib/tags'
+import { compactTagTree, flattenTagTree, matchesSelectedTags, noteTagsForCount } from '../lib/tags'
 import { openTaggedBlock, useTagBlockIndex } from '../lib/tag-block-index'
 import {
   buildTagViewRows,
@@ -84,11 +85,14 @@ export function TagView(): JSX.Element {
   }, [filterSeed])
   const exRef = useRef<HTMLInputElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  usePaneScroll(scrollRef)
   const gPending = useRef(0)
   const gTimer = useRef<ReturnType<typeof setTimeout>>()
 
   // Every tag the vault knows about, so the panel can offer a "pick more
   // tags" affordance even when the sidebar is hidden.
+  const [byCount, setByCount] = useState(false)
   const allTags = useMemo(() => {
     const counter = new Map<string, number>()
     for (const note of notes) {
@@ -97,15 +101,15 @@ export function TagView(): JSX.Element {
         counter.set(t, (counter.get(t) ?? 0) + 1)
       }
     }
-    return [...counter.entries()].sort((a, b) => a[0].localeCompare(b[0]))
-  }, [notes, activeNote, preambleFolder])
+    return [...counter.entries()].sort((a, b) => (byCount ? b[1] - a[1] : 0) || a[0].localeCompare(b[0]))
+  }, [notes, activeNote, preambleFolder, byCount])
 
   // Nested-tag tree (#439). Shares the collapsed-node set with the sidebar so
   // expand/collapse stays in sync across both surfaces.
   const collapsedTagSet = useMemo(() => new Set(collapsedTagNodes), [collapsedTagNodes])
   const tagTreeRows = useMemo(
-    () => (nestedTags ? flattenTagTree(buildTagTree(allTags), collapsedTagSet) : []),
-    [nestedTags, allTags, collapsedTagSet]
+    () => (nestedTags ? flattenTagTree(compactTagTree(allTags, byCount), collapsedTagSet) : []),
+    [nestedTags, allTags, byCount, collapsedTagSet]
   )
 
   // Notes matching the selected tags. Default `all` = intersection (AND), so
@@ -535,6 +539,12 @@ export function TagView(): JSX.Element {
               ))}
             </div>
           )}
+          {allTags.length > 1 && (
+            <button type="button" className="self-start rounded px-1 py-0.5 text-xs text-current/70 hover:bg-current/10"
+              onClick={() => setByCount(!byCount)} aria-pressed={byCount}>
+              Sort tags: {byCount ? 'Frequency' : 'Name'}
+            </button>
+          )}
           {nestedTags
             ? allTags.length > 0 && (
                 // #439: hierarchical tree of every tag. A leaf (or real tag)
@@ -546,7 +556,7 @@ export function TagView(): JSX.Element {
                   {/* Cap the tag list so a vault with many tags scrolls here
                       instead of pushing the results (and the app frame) off the
                       bottom of the viewport. (#451) */}
-                  <div className="flex max-h-[40vh] min-w-0 flex-1 flex-col gap-px overflow-y-auto overscroll-contain">
+                  <div className="flex max-h-[40vh] min-w-0 flex-1 flex-wrap items-center gap-1.5 overflow-y-auto overscroll-contain">
                     {tagTreeRows.map((node) => {
                       const hasChildren = node.children.length > 0
                       const collapsed = collapsedTagSet.has(node.path)
@@ -554,10 +564,11 @@ export function TagView(): JSX.Element {
                       return (
                         <div
                           key={node.path}
-                          style={{ paddingLeft: `${node.depth * 14}px` }}
+                          style={hasChildren ? { paddingLeft: `${Math.min(node.depth, 6) * 12}px` } : undefined}
                           className={[
-                            'flex items-center gap-0.5 rounded-md pr-1',
-                            active ? 'bg-accent/15' : 'hover:bg-current/5'
+                            'flex min-w-0 max-w-full items-center gap-0.5',
+                            hasChildren ? 'basis-full rounded-md border-t border-paper-300 pt-1' : 'rounded-full bg-current/5 px-2',
+                            active ? 'bg-accent/15' : 'hover:bg-current/10'
                           ].join(' ')}
                         >
                           {hasChildren ? (
@@ -565,6 +576,7 @@ export function TagView(): JSX.Element {
                               type="button"
                               title={collapsed ? 'Expand' : 'Collapse'}
                               aria-label={collapsed ? 'Expand' : 'Collapse'}
+                              aria-expanded={!collapsed}
                               onClick={() => toggleCollapseTagNode(node.path)}
                               className="flex h-6 w-4 shrink-0 items-center justify-center text-current/50 hover:text-current/90"
                             >
@@ -585,9 +597,7 @@ export function TagView(): JSX.Element {
                                 />
                               </svg>
                             </button>
-                          ) : (
-                            <span className="h-6 w-4 shrink-0" />
-                          )}
+                          ) : null}
                           <button
                             type="button"
                             title={node.isTag ? `#${node.path}` : node.path}
@@ -605,7 +615,7 @@ export function TagView(): JSX.Element {
                                   : 'text-current/50'
                             ].join(' ')}
                           >
-                            <span className="truncate">{node.name}</span>
+                            <span className="truncate">{node.isTag ? '#' : ''}{node.name}</span>
                             <span className="ml-auto shrink-0 pl-2 text-current/40">
                               {node.isTag ? node.count : node.subtreeCount}
                             </span>
@@ -643,7 +653,7 @@ export function TagView(): JSX.Element {
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
         {selectedTags.length === 0 ? (
           <div className="px-6 py-10 text-center text-sm text-current/50">
             Pick one or more tags above to see matching notes.

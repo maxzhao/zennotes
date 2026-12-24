@@ -1,5 +1,21 @@
+import { BundleError } from '@zennotes/bridge-contract/bundles'
+import { PipelineVersionConflictError, type PipelineConflictResponse, type PipelineDetailDTO, type PipelineListResponse, type PipelinePatchRequest } from '@zennotes/bridge-contract/pipelines'
+import { webWorkspace, installWorkspaceLeaveGuard } from '@zennotes/app-core/host'
 import { installWebClipboard, writeWebClipboardText } from './clipboard'
 import { VersionConflictError, type WriteOptions, type LinkReference, type TranslationResult, type PeerProject } from '@zennotes/bridge-contract/maxa'
+import {
+  ScheduleVersionConflictError,
+  type AvailabilityConfig,
+  type AvailabilitySaveResult,
+  type GlobalAvailabilityQuery,
+  type GlobalAvailabilityResponse,
+  type ScheduleMeetingItem,
+  type ScheduleMeetingPatch,
+  type ScheduleQuery,
+  type ScheduleSnapshot,
+  type ScheduleTaskItem,
+  type ScheduleTaskPatch
+} from '@zennotes/bridge-contract/schedule'
 /**
  * HTTP/WebSocket implementation of the `window.zen` API.
  *
@@ -41,6 +57,8 @@ import { validateVaultRelativePath } from '@shared/vault-relocation'
 import type {
   AppUpdateState,
   AssetMeta,
+  AssetsQueryParams,
+  AssetsQueryResult,
   CliInstallStatus,
   DeletedAsset,
   DirectoryBrowseResult,
@@ -91,6 +109,8 @@ import type {
 
 const WEB_CAPABILITIES: ZenCapabilities = {
   supportsHarper: true,
+  supportsBundles: false,
+  supportsBundleReview: false,
   supportsUpdater: false,
   supportsNativeMenus: false,
   supportsFloatingWindows: false,
@@ -118,30 +138,11 @@ const WEB_APP_INFO: ZenAppInfo = {
     : {})
 }
 
-// Base path under which the server is mounted (e.g. "/zennotes" when
-// running behind a reverse proxy at example.com/zennotes/). The Go
-// server injects a `<meta name="zn-base-path" content="...">` tag into
-// the HTML shell when a non-empty `ZENNOTES_BASE_PATH` is configured;
-// root deployments leave the tag out.
-function resolveBasePath(): string {
-  const meta =
-    typeof document !== 'undefined'
-      ? document.querySelector('meta[name="zn-base-path"]')
-      : null
-  const raw = meta?.getAttribute('content') ?? ''
-  let trimmed = raw.trim()
-  if (!trimmed || trimmed === '/') return ''
-  if (!trimmed.startsWith('/')) trimmed = '/' + trimmed
-  while (trimmed.endsWith('/')) trimmed = trimmed.slice(0, -1)
-  return trimmed
-}
-
-const BASE_PATH = resolveBasePath()
-const API_BASE = `${BASE_PATH}/api`
-
-// Deployment base path (e.g. "" at the root, "/zennotes" behind a proxy), so
-// entrypoint code can build same-origin asset URLs that survive subpath mounts.
-export const webBasePath = BASE_PATH
+// Host authentication/static assets and fixed project APIs have different bases.
+const BASE_PATH = webWorkspace.workspaceBase
+const API_BASE = webWorkspace.apiBase
+export const webBasePath = webWorkspace.deploymentBase
+export { webWorkspace, listHostProjects, navigateWorkspace } from '@zennotes/app-core/host'
 
 type JsonBody = Record<string, unknown> | unknown[]
 type JsonRequestInit = Omit<RequestInit, 'body'> & { body?: JsonBody }
@@ -190,7 +191,7 @@ async function jsonRequest<T>(
   if (hasBody && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetch(`${path.startsWith("/session") ? webWorkspace.hostApiBase : API_BASE}${path}`, {
     ...init,
     headers,
     body: hasBody ? JSON.stringify(init!.body) : undefined,
@@ -275,7 +276,13 @@ function platformSync(): NodeJS.Platform {
 // Vault info
 // --------------------------------------------------------------------
 
+async function getHostWorkspace(): Promise<{ has_global_vault?: boolean; has_pipelines?: boolean }> {
+  return jsonRequest('/workspace')
+}
+
 function getCurrentVault(): Promise<VaultInfo | null> {
+  // GlobalWorkspace gates initialisation on /workspace, so a mounted global
+  // Vault uses exactly the same authenticated /vault bridge as a project.
   return jsonRequest<VaultInfo | null>('/vault')
 }
 
@@ -284,10 +291,10 @@ function getCurrentVault(): Promise<VaultInfo | null> {
 let lastServerCapabilities: ServerCapabilities | null = null
 
 function getServerCapabilities(): Promise<ServerCapabilities | null> {
-  return jsonRequest<ServerCapabilities>('/capabilities')
+  return jsonRequest<ServerCapabilities & { bundles?: {preview?: boolean; review?: boolean} }>('/capabilities')
     .then((caps) => {
-      lastServerCapabilities = caps
-      return caps
+      lastServerCapabilities = { ...caps, supportsBundles: caps.bundles?.preview === true, supportsBundleReview: caps.bundles?.preview === true && caps.bundles.review === true }
+      return lastServerCapabilities
     })
     .catch((err) => {
       if (err instanceof HttpRequestError && err.status === 404) return null
@@ -309,6 +316,9 @@ function loginServerSession(token: string): Promise<ServerSessionStatus> {
   return jsonRequest<ServerSessionStatus>('/session/login', {
     method: 'POST',
     body: { token }
+  }).then(session => {
+    if (session.authenticated) window.dispatchEvent(new Event('zn:preferences-refresh'))
+    return session
   })
 }
 
@@ -363,14 +373,13 @@ function setVaultSettings(next: VaultSettings): Promise<VaultSettings> {
   })
 }
 
-// Workspace state lives in the desktop vault's .zennotes/ on disk (#292); the
-// web build has no local vault filesystem, so these are no-ops.
-function readWorkspaceState(): Promise<string | null> {
-  return Promise.resolve(null)
+async function readWorkspaceState(): Promise<string | null> {
+  const { state } = await jsonRequest<{ state: Record<string, unknown> | null }>('/vault/ui-state')
+  return state ? JSON.stringify(state) : null
 }
 
-function writeWorkspaceState(_json: string): Promise<void> {
-  return Promise.resolve()
+async function writeWorkspaceState(json: string): Promise<void> {
+  await jsonRequest('/vault/ui-state', { method: 'PUT', body: { state: JSON.parse(json) } })
 }
 
 function rootContentHiddenByInboxMode(): Promise<boolean> {
@@ -435,6 +444,14 @@ function listFolders(): Promise<FolderEntry[]> {
   return jsonRequest<FolderEntry[]>('/folders')
 }
 
+function queryAssets(params: AssetsQueryParams): Promise<AssetsQueryResult> {
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== '') query.set(key, String(value))
+  }
+  return jsonRequest<AssetsQueryResult>(`/assets/query?${query}`)
+}
+
 function listAssets(): Promise<AssetMeta[]> {
   return jsonRequest<AssetMeta[]>('/assets')
 }
@@ -497,7 +514,72 @@ function translationCacheStatus(path: string): Promise<TranslationResult> {
 function translateNote(path: string): Promise<TranslationResult> {
   return jsonRequest('/translate', { method: 'POST', body: { path, async: true } })
 }
+// Maxa schedule center. API_BASE already carries the legacy or `/p/<slug>`
+// workspace prefix; the global multi-project workspace reaches the host-level
+// availability route through the same base.
+async function scheduleRequest<T>(resource: string, path: string, init?: JsonRequestInit): Promise<T> {
+  try { return await jsonRequest<T>(path, init) }
+  catch (err) {
+    if (err instanceof HttpRequestError && err.status === 409) {
+      let version = ''
+      try { version = String(JSON.parse(err.body).version ?? '') } catch { /* plain-text conflict */ }
+      throw new ScheduleVersionConflictError(resource, version)
+    }
+    throw err
+  }
+}
+function scheduleQueryString(params: Record<string, string | undefined>): string {
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) if (value) query.set(key, value)
+  const text = query.toString()
+  return text ? `?${text}` : ''
+}
+const pipelinePath = (slug: string) => '/maxa/pipelines/' + encodeURIComponent(slug)
+function listPipelines(): Promise<PipelineListResponse> {
+  return jsonRequest('/maxa/pipelines', { cache: 'no-store' })
+}
+function getPipeline(slug: string): Promise<PipelineDetailDTO> {
+  return jsonRequest(pipelinePath(slug), { cache: 'no-store' })
+}
+async function patchPipeline(slug: string, request: PipelinePatchRequest): Promise<PipelineDetailDTO> {
+  try {
+    return await jsonRequest(pipelinePath(slug), { method: 'PATCH', body: { ...request } })
+  } catch (err) {
+    if (err instanceof HttpRequestError && err.status === 409) {
+      let conflict: PipelineConflictResponse | undefined
+      try { conflict = JSON.parse(err.body) } catch { /* preserve original HTTP error */ }
+      if (conflict?.code === 'VERSION_CONFLICT' && conflict.pipeline?.slug === slug && conflict.version && conflict.pipeline.version === conflict.version) {
+        throw new PipelineVersionConflictError(conflict)
+      }
+    }
+    throw err
+  }
+}
+function getSchedule(query: ScheduleQuery = {}): Promise<ScheduleSnapshot> {
+  return jsonRequest(`/maxa/schedule${scheduleQueryString({ tag: query.tag, project: query.project, from: query.from, to: query.to })}`, { cache: 'no-store' })
+}
+function patchScheduleTask(tag: string, id: number, patch: ScheduleTaskPatch): Promise<ScheduleTaskItem> {
+  return scheduleRequest(`tasks/${tag}/task_${String(id).padStart(3, '0')}/_meta.yaml`,
+    `/maxa/schedule/tasks/${encodeURIComponent(tag)}/${id}`, { method: 'PATCH', body: { ...patch } })
+}
+function patchScheduleMeeting(meetingId: string, patch: ScheduleMeetingPatch): Promise<ScheduleMeetingItem> {
+  return scheduleRequest(`schedule/bookings/${meetingId}.md`, `/maxa/schedule/events/${encodeURIComponent(meetingId)}`, { method: 'PATCH', body: { ...patch } })
+}
+async function deleteScheduleEvent(eventId: string, baseVersion: string): Promise<void> {
+  if (!baseVersion) throw new Error('日程版本未知，请刷新后再试。')
+  const params = scheduleQueryString({ confirm: 'true', baseVersion })
+  await scheduleRequest(`schedule/bookings/${eventId}.md`, `/maxa/schedule/events/${encodeURIComponent(eventId)}${params}`, { method: 'DELETE' })
+}
+function getScheduleAvailability(query: GlobalAvailabilityQuery = {}): Promise<GlobalAvailabilityResponse> {
+  return jsonRequest(`/maxa/schedule/availability${scheduleQueryString({
+    from: query.from, to: query.to, include_project_names: query.includeProjectNames ? '1' : undefined
+  })}`, { cache: 'no-store' })
+}
+function putScheduleAvailability(baseVersion: string, availability: AvailabilityConfig): Promise<AvailabilitySaveResult> {
+  return scheduleRequest('availability.yaml', '/maxa/schedule/availability', { method: 'PUT', body: { baseVersion, availability } })
+}
 async function listPeerProjects(): Promise<PeerProject[]> {
+  if (webWorkspace.mode === 'multi-project') return []
   const result = await jsonRequest<{ projects?: PeerProject[] }>('/peers')
   return Array.isArray(result.projects) ? result.projects : []
 }
@@ -1176,7 +1258,8 @@ function ensureWatchSocket(): void {
   })
   ws.addEventListener('message', e => {
     try {
-      dispatchVaultChange(JSON.parse(String(e.data)) as VaultChangeEvent)
+      const message = JSON.parse(String(e.data))
+      if (message.type !== 'preferences_updated') dispatchVaultChange(message as VaultChangeEvent)
     } catch {
       // ignore malformed frames
     }
@@ -1504,8 +1587,26 @@ function clipboardReadText(): string {
 // Assemble the `zen` API object
 // --------------------------------------------------------------------
 
+async function bundleRequest<T>(route: string, body?: JsonBody): Promise<T> {
+  try {
+    return await jsonRequest<T>('/bundles' + route, body ? {method:'POST', headers:{'X-Zen-Request':'1'}, body} : undefined)
+  } catch (error) {
+    if (!(error instanceof HttpRequestError)) throw error
+    let detail: {code?:string; reason?:string; message?:string} = {}
+    try { detail = JSON.parse(error.body) } catch { /* non-JSON HTTP error */ }
+    throw new BundleError(detail?.code || 'unavailable', detail?.message || error.message, detail?.reason)
+  }
+}
 export const httpBridge: ZenBridge = {
+  listBundles: () => bundleRequest(''),
+  getBundleInfo: manifest => bundleRequest('/info?manifest=' + encodeURIComponent(manifest)),
+  createBundlePreviewUrl: target => bundleRequest('/preview-url', target),
+  mutateBundleReview: input => bundleRequest('/review', input),
+  mutateBundleMarks: input => bundleRequest('/marks', input),
   getLinks, getOrphans, translateNote, translationCacheStatus, createCanvas, listPeerProjects,
+  listPipelines, getPipeline, patchPipeline,
+  createScheduleEvent: (event) => jsonRequest<ScheduleMeetingItem>('/maxa/schedule/events', {method:'POST',body:{...event}}),
+  getSchedule, patchScheduleTask, patchScheduleMeeting, deleteScheduleEvent, getScheduleAvailability, putScheduleAvailability,
   // Workflows and custom templates are the capabilities the SERVER decides;
   // derive them from the cached /capabilities response instead of mutating
   // the const in place, so the UI gate (this) and the request gates
@@ -1513,6 +1614,8 @@ export const httpBridge: ZenBridge = {
   // disagree about the same fact.
   getCapabilities: (): ZenCapabilities => ({
     ...WEB_CAPABILITIES,
+    supportsBundles: lastServerCapabilities?.supportsBundles === true,
+    supportsBundleReview: lastServerCapabilities?.supportsBundleReview === true,
     supportsWorkflows: lastServerCapabilities?.supportsWorkflows === true,
     supportsCustomTemplates: lastServerCapabilities?.supportsCustomTemplates === true
   }),
@@ -1562,6 +1665,7 @@ export const httpBridge: ZenBridge = {
   restoreCloudBackup: async () => notImplemented('restoreCloudBackup'),
   restoreCloudBackupNote: async () => notImplemented('restoreCloudBackupNote'),
   getServerCapabilities,
+  getHostWorkspace,
   getServerSession,
   loginServerSession,
   logoutServerSession,
@@ -1590,6 +1694,7 @@ export const httpBridge: ZenBridge = {
   listNotes,
   listFolders,
   listAssets,
+  queryAssets,
   hasAssetsDir,
   generateDemoTour,
   removeDemoTour,
@@ -1622,6 +1727,9 @@ export const httpBridge: ZenBridge = {
   appendToNote,
   createNote,
   createExcalidraw,
+  createMermaid: (folder, subpath, title) => jsonRequest<NoteMeta>('/mermaid/create', {
+    method: 'POST', body: { folder, subpath, title }
+  }),
   renameNote,
   deleteNote,
   moveToTrash,
@@ -1739,4 +1847,5 @@ export function installBridge(): void {
   if (typeof window === 'undefined') return
   installWebClipboard()
   installZenBridge(httpBridge)
+  installWorkspaceLeaveGuard()
 }

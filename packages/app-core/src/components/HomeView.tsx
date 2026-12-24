@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { t, type Locale, type TranslationKey } from '@shared/i18n'
+import { useI18n } from '../lib/i18n'
+import { usePaneScroll } from '../lib/use-tab-scroll-memory'
 import type { NoteMeta } from '@shared/ipc'
 import { filterTasksForDisplay, inferDailyTaskDueDates, type VaultTask } from '@shared/tasks'
 import { useStore } from '../store'
@@ -43,22 +46,22 @@ const NO_COLLAPSE = {
 
 function greetingFor(date: Date): string {
   const h = date.getHours()
-  if (h < 12) return 'Good morning'
-  if (h < 18) return 'Good afternoon'
-  return 'Good evening'
+  if (h < 12) return t('editor.home.goodMorning')
+  if (h < 18) return t('editor.home.goodAfternoon')
+  return t('editor.home.goodEvening')
 }
 
 /** Compact "edited 3h ago" style stamp; falls back to a short date past a week. */
-function timeAgo(ts: number, now: number): string {
+function timeAgo(ts: number, now: number, locale: Locale): string {
   const mins = Math.round((now - ts) / 60000)
-  if (mins < 1) return 'just now'
-  if (mins < 60) return `${mins}m ago`
+  if (mins < 1) return t('editor.home.justNow')
+  if (mins < 60) return t('editor.home.minutesAgo', { count: mins })
   const hrs = Math.round(mins / 60)
-  if (hrs < 24) return `${hrs}h ago`
+  if (hrs < 24) return t('editor.home.hoursAgo', { count: hrs })
   const days = Math.round(hrs / 24)
-  if (days === 1) return 'yesterday'
-  if (days < 7) return `${days}d ago`
-  return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+  if (days === 1) return t('editor.home.yesterday')
+  if (days < 7) return t('editor.home.daysAgo', { count: days })
+  return new Date(ts).toLocaleDateString(locale, { month: 'short', day: 'numeric' })
 }
 
 /** A light landing view shown when no note is open: the few most recently
@@ -71,6 +74,7 @@ export function HomeView({
   sidebarOpen: boolean
   onShowSidebar: () => void
 }): JSX.Element {
+  const { locale } = useI18n()
   const notes = useStore((s) => s.notes)
   const folders = useStore((s) => s.folders)
   const vaultTasks = useStore((s) => s.vaultTasks)
@@ -93,6 +97,7 @@ export function HomeView({
   const openWeeklyNoteForDate = useStore((s) => s.openWeeklyNoteForDate)
 
   const containerRef = useRef<HTMLDivElement>(null)
+  usePaneScroll(containerRef)
 
   // Opening a note from here swaps this view out, button and all, so DOM
   // focus fell to <body>: the note showed, but with Vim mode off typing went
@@ -108,34 +113,34 @@ export function HomeView({
 
   // Quick-create actions. Daily/weekly only appear when enabled in settings
   // (they default off), matching the command palette's gating.
-  const actions = useMemo<Array<{ label: string; icon: JSX.Element; run: () => void }>>(() => {
-    const list: Array<{ label: string; icon: JSX.Element; run: () => void }> = [
+  const actions = useMemo<Array<{ label: TranslationKey; icon: JSX.Element; run: () => void }>>(() => {
+    const list: Array<{ label: TranslationKey; icon: JSX.Element; run: () => void }> = [
       {
-        label: 'New note',
+        label: 'editor.newNote',
         icon: <NotePlusIcon width={15} height={15} />,
         run: () => void createAndOpen('inbox', '', { focusTitle: true })
       },
       {
-        label: 'Database',
+        label: 'editor.database',
         icon: <DatabaseIcon width={15} height={15} />,
         run: () => void newDatabase()
       },
       {
-        label: 'Drawing',
+        label: 'editor.home.drawing',
         icon: <ExcalidrawIcon width={15} height={15} />,
         run: () => void newDrawing()
       }
     ]
     if (vaultSettings?.dailyNotes?.enabled) {
       list.push({
-        label: 'Daily note',
+        label: 'editor.home.dailyNote',
         icon: <CalendarIcon width={15} height={15} />,
         run: () => void openTodayDailyNote()
       })
     }
     if (vaultSettings?.weeklyNotes?.enabled) {
       list.push({
-        label: 'Weekly note',
+        label: 'editor.home.weeklyNote',
         icon: <CalendarIcon width={15} height={15} />,
         run: () => void openWeeklyNoteForDate(new Date())
       })
@@ -266,7 +271,7 @@ export function HomeView({
     [vimMode]
   )
 
-  const dateLine = new Date(now).toLocaleDateString(undefined, {
+  const dateLine = new Date(now).toLocaleDateString(locale, {
     weekday: 'long',
     month: 'long',
     day: 'numeric'
@@ -295,7 +300,7 @@ export function HomeView({
               className="inline-flex shrink-0 items-center gap-2 rounded-lg border border-paper-300 bg-paper-100 px-3 py-1.5 text-xs font-medium text-ink-600 transition-colors hover:bg-paper-200"
             >
               <PanelLeftIcon width={14} height={14} />
-              <span>Sidebar</span>
+              <span>{t('editor.home.sidebar')}</span>
               <span className="font-mono text-ink-400">⌘1</span>
             </button>
           )}
@@ -310,13 +315,13 @@ export function HomeView({
               className="inline-flex items-center gap-2 rounded-lg border border-paper-300/70 bg-paper-100/60 px-3 py-1.5 text-sm text-ink-700 transition-colors hover:border-paper-300 hover:bg-paper-200 hover:text-ink-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
             >
               <span className="text-ink-400">{action.icon}</span>
-              {action.label}
+              {t(action.label)}
             </button>
           ))}
         </div>
 
         <section className="mb-9" data-home-section="recent">
-          <SectionLabel icon={<ZapIcon width={13} height={13} />} text="Recent" />
+          <SectionLabel icon={<ZapIcon width={13} height={13} />} text={t('editor.recent')} />
           {recent.length > 0 ? (
             <ul className="mt-1.5 space-y-0.5">
               {recent.map((note) => (
@@ -334,10 +339,10 @@ export function HomeView({
                       className="shrink-0 text-ink-400 group-hover:text-ink-600"
                     />
                     <span className="min-w-0 flex-1 truncate text-sm text-ink-800">
-                      {note.displayTitle || note.title || 'Untitled'}
+                      {note.displayTitle || note.title || t('editor.untitled')}
                     </span>
                     <span className="shrink-0 text-xs text-ink-400">
-                      {timeAgo(note.updatedAt, now)}
+                      {timeAgo(note.updatedAt, now, locale)}
                     </span>
                   </button>
                 </li>
@@ -348,17 +353,17 @@ export function HomeView({
               {(
                 [
                   {
-                    label: 'New note',
+                    label: 'editor.newNote',
                     icon: NotePlusIcon,
                     run: () => void createAndOpen('inbox', '', { focusTitle: true })
                   },
                   {
-                    label: 'New from template',
+                    label: 'editor.newFromTemplate',
                     icon: DocumentTextIcon,
                     run: () => setTemplatePaletteOpen(true)
                   },
                   {
-                    label: 'New database',
+                    label: 'editor.newDatabase',
                     icon: DatabaseIcon,
                     run: () => void newDatabase()
                   }
@@ -375,7 +380,7 @@ export function HomeView({
                     height={15}
                     className="shrink-0 text-ink-400 group-hover:text-ink-600"
                   />
-                  {label}
+                  {t(label)}
                 </button>
               ))}
             </div>
@@ -384,7 +389,7 @@ export function HomeView({
 
         {favorites.length > 0 && (
           <section className="mb-9" data-home-section="favorites">
-            <SectionLabel icon={<StarIcon width={13} height={13} />} text="Favorites" />
+            <SectionLabel icon={<StarIcon width={13} height={13} />} text={t('editor.favorites')} />
             <ul className="mt-1.5 space-y-0.5">
               {favorites.map((item) => {
                 // Same glyph and tint the sidebar gives the favorite, so the
@@ -406,8 +411,8 @@ export function HomeView({
                         item.subpath,
                         vaultSettings.folderColors
                       )
-                const label = item.kind === 'note' ? item.title || 'Untitled' : item.label
-                const location = item.kind === 'note' ? favoriteNoteLocation(item.path) : 'Folder'
+                const label = item.kind === 'note' ? item.title || t('editor.untitled') : item.label
+                const location = item.kind === 'note' ? favoriteNoteLocation(item.path) : t('editor.folder')
                 return (
                   <li key={item.key}>
                     <button
@@ -443,11 +448,11 @@ export function HomeView({
         <section data-home-section="today">
           <SectionLabel
             icon={<CheckSquareIcon width={13} height={13} />}
-            text="Today"
+            text={t('editor.home.today')}
             trailing={
               overdueCount > 0 ? (
                 <span className="rounded-md bg-danger/10 px-1.5 py-0.5 text-xs font-medium text-danger">
-                  {overdueCount} overdue
+                  {t('editor.home.overdueCount', { count: overdueCount })}
                 </span>
               ) : null
             }
@@ -461,7 +466,7 @@ export function HomeView({
                 >
                   <button
                     type="button"
-                    aria-label={task.checked ? 'Mark not done' : 'Mark done'}
+                    aria-label={t(task.checked ? 'editor.home.markNotDone' : 'editor.home.markDone')}
                     onClick={() => void toggleTaskFromList(task)}
                     className="flex h-4 w-4 shrink-0 items-center justify-center rounded border border-paper-400 text-accent transition-colors hover:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
                   >
@@ -484,9 +489,9 @@ export function HomeView({
               ))}
             </ul>
           ) : tasksLoading ? (
-            <EmptyHint text="Loading tasks…" />
+            <EmptyHint text={t('editor.home.loadingTasks')} />
           ) : (
-            <EmptyHint text="No open tasks. All clear." />
+            <EmptyHint text={t('editor.home.noOpenTasks')} />
           )}
           {hiddenTaskCount > 0 && (
             <button
@@ -496,7 +501,9 @@ export function HomeView({
               className="mt-2 inline-flex items-center gap-1 rounded-md px-3 py-1 text-xs text-ink-400 transition-colors hover:text-ink-700 focus:text-ink-700 focus:outline-none"
             >
               <span>
-                +{hiddenTaskCount} more {hiddenTaskCount === 1 ? 'task' : 'tasks'}
+                {t(hiddenTaskCount === 1 ? 'editor.home.oneMoreTask' : 'editor.home.moreTasks', {
+                  count: hiddenTaskCount
+                })}
               </span>
               <ArrowUpRightIcon width={12} height={12} />
             </button>

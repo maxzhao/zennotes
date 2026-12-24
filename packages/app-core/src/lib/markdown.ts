@@ -14,7 +14,8 @@ import rehypeStringify from 'rehype-stringify'
 import { visit, SKIP } from 'unist-util-visit'
 import type { ListItem, Root as MdRoot } from 'mdast'
 import type { Root as HastRoot, Element as HastElement } from 'hast'
-import type { VFile } from 'vfile'
+import { VFile } from 'vfile'
+import { mdxcnOriginalLine, mdxcnSourceToken, prepareMdxcn, processMdxcn, rehypeMdxcnWide, remarkMdxcn, remarkMdxcnLayout } from './mdxcn/markdown'
 import { recordRendererPerf } from './perf'
 import { stripBlockAnchorMarkers } from './block-anchors'
 import { wikilinkDisplayLabel } from './wikilinks'
@@ -84,6 +85,12 @@ function ensureSanitizerHooks(): void {
     const application = value && node.nodeName === 'A' && data.attrName === 'href'
       ? classifyApplicationLink(value) : null
     if (application && !application.blocked) {
+      data.forceKeepAttr = true
+      return
+    }
+    // Preserve `file://` hrefs on anchor elements only (never resource `src`) so
+    // note preview and chat file-link handlers can route or confirm them safely.
+    if (value && node.nodeName === 'A' && data.attrName === 'href' && /^file:\/\//i.test(value)) {
       data.forceKeepAttr = true
       return
     }
@@ -898,22 +905,22 @@ function rehypeTableColWidths() {
  * Applied via `data.hProperties` so `remarkRehype` carries it onto the element.
  */
 function remarkSourceLines() {
-  const stamp = (node: MdRoot['children'][number] | ListItem): void => {
+  const stamp = (node: MdRoot['children'][number] | ListItem, file: VFile): void => {
     const line = node.position?.start?.line
     if (line == null) return
     const data = (node.data ??= {})
     const hProperties = ((data.hProperties ??= {}) as Record<string, unknown>)
-    hProperties['data-source-line'] = line
+    hProperties['data-source-line'] = mdxcnOriginalLine(file, line)
   }
-  return (tree: MdRoot): void => {
-    for (const node of tree.children) stamp(node)
+  return (tree: MdRoot, file: VFile): void => {
+    for (const node of tree.children) stamp(node, file)
     // A list is one top-level block, so a note that is mostly one long list
     // resolved every double-click and every return from Preview to the list's
     // first line (#953). Each item, nested ones included, carries its own
     // line; readers that want blocks only (split scroll sync) still select
     // direct children of the content root.
     visit(tree, 'listItem', (node: ListItem) => {
-      stamp(node)
+      stamp(node, file)
     })
   }
 }
@@ -955,7 +962,9 @@ function remarkCurrencyGuard() {
       // continuation lines still carry their `> ` markers here, which belong
       // to the quote, not the formula: a span demoted inside a callout used
       // to come back as `$ > x $` (#748).
-      const token = dropQuoteMarkersAfterFirstLine(source.slice(start, end))
+      const token = dropQuoteMarkersAfterFirstLine(
+        (node.position && mdxcnSourceToken(file, node.position)) ?? source.slice(start, end)
+      )
       if (STRICT_INLINE_MATH_RE.test(token)) return
       // `$$…$$` in a table cell: genuine display math, not currency. The
       // editor's table widget renders it in display mode, so swap the node's
@@ -1042,9 +1051,10 @@ function remarkTypstMathPlaceholders() {
  * shared except the math step: KaTeX bakes formulas into HTML via rehype-katex;
  * Typst emits placeholders (rehype-katex is omitted) for the runtime to render.
  */
-function createProcessor(mathRenderer: 'katex' | 'typst') {
+function createProcessor(mathRenderer: 'katex' | 'typst', streaming = false) {
   const base = unified()
     .use(remarkParse)
+    .use(remarkMdxcn)
     .use(remarkSingleDashParagraph)
     .use(remarkFrontmatter, ['yaml', 'toml'])
     .use(remarkGfm)
@@ -1061,6 +1071,7 @@ function createProcessor(mathRenderer: 'katex' | 'typst') {
     // head of one unsplit text node when it is matched.
     .use(remarkTaskStates)
     .use(remarkTaskRollup)
+    .use(remarkMdxcnLayout)
     .use(remarkWikilinks)
     .use(remarkImageSizeHints)
     .use(remarkHashtags)
@@ -1073,7 +1084,9 @@ function createProcessor(mathRenderer: 'katex' | 'typst') {
     .use(rehypeTableColWidths)
     .use(rehypeMermaid)
     .use(rehypeMathDiagrams)
-    .use(rehypeHighlight, { detect: true, ignoreMissing: true })
+    // Skip highlight.js language auto-detection while streaming so every token
+    // delta stays fast while explicit fence languages still highlight immediately.
+    .use(rehypeHighlight, { detect: !streaming, ignoreMissing: true })
     // After rehype-highlight so a user-installed TextMate grammar wins over
     // highlight.js' guess for a fence tag it does not actually know.
     .use(rehypeCustomCodeLanguages)
@@ -1081,11 +1094,13 @@ function createProcessor(mathRenderer: 'katex' | 'typst') {
   const withKatex =
     mathRenderer === 'katex' ? rehyped.use(rehypeKatex) : rehyped
 
-  return withKatex.use(rehypeStringify)
+  return withKatex.use(rehypeMdxcnWide).use(rehypeStringify)
 }
 
 const katexProcessor = createProcessor('katex')
+let katexStreamingProcessor: ReturnType<typeof createProcessor> | null = null
 let typstProcessor: ReturnType<typeof createProcessor> | null = null
+let typstStreamingProcessor: ReturnType<typeof createProcessor> | null = null
 
 // Which typesetter `renderMarkdown` uses, and whether `$$` delimiters are
 // relaxed, both live in `./markdown-settings` so that pushing a setting down
@@ -1093,10 +1108,12 @@ let typstProcessor: ReturnType<typeof createProcessor> | null = null
 // with it remark/rehype/highlight — a static dependency of the app entry.
 // A switch invalidates cached HTML through the revision in the cache key rather
 // than by clearing the cache from the setter.
-function activeProcessor() {
+function activeProcessor(streaming = false) {
   if (markdownMathRenderer() === 'typst') {
+    if (streaming) return (typstStreamingProcessor ??= createProcessor('typst', true))
     return (typstProcessor ??= createProcessor('typst'))
   }
+  if (streaming) return (katexStreamingProcessor ??= createProcessor('katex', true))
   return katexProcessor
 }
 
@@ -1200,10 +1217,14 @@ function dropQuoteMarkersAfterFirstLine(text: string): string {
  * block only closes at its own quote depth, so a fence in a callout can never
  * be paired with one outside it.
  */
-function normalizeBlockMathFences(src: string, loose = false): string {
+function normalizeBlockMathFences(src: string, loose = false, sourceLines?: number[]): string {
   if (!src.includes('$$')) return src
   const lines = src.split('\n')
   const out: string[] = []
+  const emit = (row: number, ...values: string[]): void => {
+    out.push(...values)
+    if (sourceLines) for (const _ of values) sourceLines.push(row + 1)
+  }
   let changed = false
   let codeFence: string | null = null
   let i = 0
@@ -1212,14 +1233,14 @@ function normalizeBlockMathFences(src: string, loose = false): string {
     const { prefix, depth, content } = splitQuotePrefix(raw)
     const trimmed = content.trim()
     if (codeFence) {
-      out.push(raw)
+      emit(i, raw)
       if (trimmed.startsWith(codeFence)) codeFence = null
       i++
       continue
     }
     const fence = trimmed.match(/^(`{3,}|~{3,})/)
     if (fence) {
-      out.push(raw)
+      emit(i, raw)
       codeFence = fence[1]
       i++
       continue
@@ -1241,7 +1262,7 @@ function normalizeBlockMathFences(src: string, loose = false): string {
       }
     }
     if (indent === null) {
-      out.push(raw)
+      emit(i, raw)
       i++
       continue
     }
@@ -1252,13 +1273,13 @@ function normalizeBlockMathFences(src: string, loose = false): string {
       if (restTrimmed.endsWith('$$') && restTrimmed.indexOf('$$') === restTrimmed.length - 2) {
         const inner = restTrimmed.slice(0, -2)
         if (inner.trim() !== '') {
-          out.push(`${prefix}${indent}$$`, `${prefix}${inner}`, `${prefix}${indent}$$`)
+          emit(i, `${prefix}${indent}$$`, `${prefix}${inner}`, `${prefix}${indent}$$`)
           changed = true
           i++
           continue
         }
       }
-      out.push(raw)
+      emit(i, raw)
       i++
       continue
     }
@@ -1292,7 +1313,7 @@ function normalizeBlockMathFences(src: string, loose = false): string {
     }
     if (close === -1) {
       // Unclosed or editor-rejected: leave the line untouched.
-      out.push(raw)
+      emit(i, raw)
       i++
       continue
     }
@@ -1304,7 +1325,7 @@ function normalizeBlockMathFences(src: string, loose = false): string {
       // paired it with the next `$$` in the note, and a callout's `> $$`
       // then read as content hugging a fence: the rewrite left a bare `$$`
       // outside the quote, and that block swallowed everything after it.
-      for (let k = i; k <= close; k++) out.push(lines[k])
+      for (let k = i; k <= close; k++) emit(k, lines[k])
       i = close + 1
       continue
     }
@@ -1313,38 +1334,39 @@ function normalizeBlockMathFences(src: string, loose = false): string {
     const blank = prefix.trimEnd()
     if (proseBefore !== '') {
       // Prose leading the open fence becomes its own paragraph.
-      out.push(`${prefix}${indent}${proseBefore}`, blank)
+      emit(i, `${prefix}${indent}${proseBefore}`, blank)
       changed = true
     }
-    out.push(`${prefix}${indent}$$`)
+    emit(i, `${prefix}${indent}$$`)
     if (restTrimmed !== '') {
-      out.push(`${prefix}${rest}`)
+      emit(i, `${prefix}${rest}`)
       changed = true
     }
-    for (let k = i + 1; k < close; k++) out.push(lines[k])
+    for (let k = i + 1; k < close; k++) emit(k, lines[k])
     if (closeTrailing !== '') {
       // Loose close: `[content]$$ trailing` -> content, `$$`, blank, trailing.
       const rawClose = lines[close]
       const idx = rawClose.lastIndexOf('$$')
       const beforeDollar = rawClose.slice(0, idx)
-      if (splitQuotePrefix(beforeDollar).content.trim() !== '') out.push(beforeDollar)
-      out.push(`${prefix}${indent}$$`, blank, `${prefix}${indent}${closeTrailing}`)
+      if (splitQuotePrefix(beforeDollar).content.trim() !== '') emit(close, beforeDollar)
+      emit(close, `${prefix}${indent}$$`, blank, `${prefix}${indent}${closeTrailing}`)
       changed = true
     } else if (closeHasContent) {
       const rawClose = lines[close]
       const idx = rawClose.lastIndexOf('$$')
-      out.push(rawClose.slice(0, idx), `${prefix}${indent}$$`)
+      emit(close, rawClose.slice(0, idx), `${prefix}${indent}$$`)
       changed = true
     } else {
-      out.push(lines[close])
+      emit(close, lines[close])
     }
     i = close + 1
   }
   return changed ? out.join('\n') : src
 }
 
-export function renderMarkdown(src: string): string {
-  const cacheKey = `${customCodeLanguageRegistry.revision}\0${markdownSettingsRevision()}\0${src}`
+export function renderMarkdown(src: string, options?: { streaming?: boolean }): string {
+  const streaming = options?.streaming === true
+  const cacheKey = `${customCodeLanguageRegistry.revision}\0${markdownSettingsRevision()}\0${streaming ? 's' : 'f'}\0${src}`
   const cached = getCachedMarkdown(cacheKey)
   if (cached != null) {
     recordRendererPerf('markdown.render.cache-hit', 0, { chars: src.length })
@@ -1357,15 +1379,19 @@ export function renderMarkdown(src: string): string {
     // line-level grammar, before remark ever sees it. Stripping per mdast
     // text node deleted real prose (a mid-line `^word` before emphasis) and
     // missed genuine anchors on non-final paragraph lines. (#601)
-    const html = sanitizeRenderedHtml(
-      String(
-        activeProcessor().processSync(
-          escapeTableMathPipes(
-            normalizeBlockMathFences(stripBlockAnchorMarkers(src), markdownLooseMathDelimiters())
-          )
-        )
-      )
+    const processor = activeProcessor(streaming)
+    const sourceLines = /^::/m.test(src) ? [] as number[] : undefined
+    const source = escapeTableMathPipes(
+      normalizeBlockMathFences(stripBlockAnchorMarkers(src), markdownLooseMathDelimiters(), sourceLines)
     )
+    const mdxcn = prepareMdxcn(source, (value) => processor.parse(value))
+    let rendered: string
+    if (mdxcn) {
+      const file = new VFile({ value: mdxcn.source })
+      processMdxcn(file, mdxcn.index, sourceLines)
+      rendered = String(processor.stringify(processor.runSync(mdxcn.tree, file), file))
+    } else rendered = String(processor.processSync(source))
+    const html = sanitizeRenderedHtml(rendered)
     cacheRenderedMarkdown(cacheKey, html)
     recordRendererPerf('markdown.render', performance.now() - startedAt, {
       chars: src.length

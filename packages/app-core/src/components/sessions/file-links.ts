@@ -1,0 +1,239 @@
+import { chatTabPath } from '@shared/web-chat'
+import { validateVaultRelativePath } from '@shared/vault-relocation'
+import { bundleManifestFromHref } from '../../lib/bundle-links'
+import { allLeaves } from '../../lib/pane-layout'
+import { resolveWikilinkPath } from '../../lib/wikilinks'
+import { openWikilinkTarget } from '../../lib/wikilink-navigation'
+import { useStore } from '../../store'
+
+export type ChatLinkAction =
+  | { type: 'note'; vaultPath: string; anchor?: string; label: string }
+  | { type: 'bundle'; relPath: string; label: string }
+  | {
+      type: 'media'
+      relPath: string
+      mediaKind: 'image' | 'audio' | 'video' | 'pdf' | 'download'
+      page?: number
+      timestamp?: number
+      label: string
+    }
+  | {
+      type: 'code'
+      relPath: string
+      startLine?: number
+      endLine?: number
+      label: string
+    }
+  | {
+      type: 'external_file'
+      href: string
+      displayPath: string
+      startLine?: number
+      endLine?: number
+      label: string
+    }
+
+const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'ico', 'svg', 'avif'])
+const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'opus', 'm4a', 'aac', 'flac'])
+const VIDEO_EXTS = new Set(['mp4', 'webm', 'mov', 'mkv', 'm4v'])
+const DOWNLOAD_ONLY_EXTS = new Set(['zip', 'tar', 'gz', 'tgz', '7z', 'rar', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx'])
+
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+function normalizePosix(path: string): string {
+  return path.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/+$/, '')
+}
+
+function parseLineRange(fragment: string): { startLine?: number; endLine?: number } {
+  const m = fragment.match(/^L(\d+)(?:-L?(\d+))?$/i)
+  if (!m) return {}
+  const start = Number.parseInt(m[1], 10)
+  const end = m[2] ? Number.parseInt(m[2], 10) : start
+  if (!Number.isFinite(start) || start <= 0) return {}
+  return { startLine: start, endLine: Math.max(start, Number.isFinite(end) ? end : start) }
+}
+
+function parseMediaFragment(fragment: string): { page?: number; timestamp?: number } {
+  const pageMatch = fragment.match(/(?:^|&)page=(\d+)/i)
+  const timeMatch = fragment.match(/(?:^|&)t=(\d+(?:\.\d+)?)/i)
+  return {
+    page: pageMatch ? Math.max(1, Number.parseInt(pageMatch[1], 10)) : undefined,
+    timestamp: timeMatch ? Math.max(0, Number.parseFloat(timeMatch[1])) : undefined,
+  }
+}
+
+function fileExt(path: string): string {
+  const base = path.split('/').pop() || ''
+  const dot = base.lastIndexOf('.')
+  return dot > 0 ? base.slice(dot + 1).toLowerCase() : ''
+}
+
+function stripFileScheme(rawPath: string): { path: string; isFileUrl: boolean } {
+  if (!/^file:\/\//i.test(rawPath)) return { path: rawPath, isFileUrl: false }
+  let rest = rawPath.replace(/^file:\/\//i, '')
+  if (rest.toLowerCase().startsWith('localhost/')) rest = rest.slice('localhost'.length)
+  // Windows file:///C:/... -> C:/...
+  if (/^\/[a-zA-Z]:\//.test(rest)) rest = rest.slice(1)
+  return { path: safeDecode(rest), isFileUrl: true }
+}
+
+function isSafeRelPath(path: string): boolean {
+  if (!path || path.startsWith('/') || path.includes('\\') || path.includes('\0')) return false
+  const segments = path.split('/')
+  if (segments.some((s) => s === '' || s === '.' || s === '..')) return false
+  try {
+    validateVaultRelativePath(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function classifyProjectRelPath(
+  relPath: string,
+  fragment: string,
+  notes: readonly { path: string }[],
+): ChatLinkAction | null {
+  if (!isSafeRelPath(relPath)) return null
+  const label = relPath.split('/').pop() || relPath
+
+  if (bundleManifestFromHref(relPath)) {
+    return { type: 'bundle', relPath, label }
+  }
+
+  const ext = fileExt(relPath)
+
+  // Category 1: Vault Markdown notes (.maxa/... or matching an indexed Vault note path).
+  if (ext === 'md' || ext === 'markdown') {
+    const isMaxaNote = relPath.startsWith('.maxa/') && !relPath.startsWith('.maxa/history/')
+    const vaultCandidate = isMaxaNote ? relPath.slice('.maxa/'.length) : relPath
+    const noteSet = new Set(notes.map((n) => n.path))
+    if (isMaxaNote || noteSet.has(vaultCandidate)) {
+      return {
+        type: 'note',
+        vaultPath: vaultCandidate,
+        anchor: fragment && !/^L\d+/i.test(fragment) ? fragment : undefined,
+        label,
+      }
+    }
+    // Repo-level Markdown outside .maxa/ (e.g. README.md, abilities/*/SKILL.md) -> Category 3 preview drawer.
+    const lines = parseLineRange(fragment)
+    return { type: 'code', relPath, ...lines, label }
+  }
+
+  // Category 2: Media, PDF, and binary downloads.
+  const mediaFrag = parseMediaFragment(fragment)
+  if (IMAGE_EXTS.has(ext)) {
+    return { type: 'media', relPath, mediaKind: 'image', label }
+  }
+  if (AUDIO_EXTS.has(ext)) {
+    return { type: 'media', relPath, mediaKind: 'audio', ...mediaFrag, label }
+  }
+  if (VIDEO_EXTS.has(ext)) {
+    return { type: 'media', relPath, mediaKind: 'video', ...mediaFrag, label }
+  }
+  if (ext === 'pdf') {
+    return { type: 'media', relPath, mediaKind: 'pdf', ...mediaFrag, label }
+  }
+  if (DOWNLOAD_ONLY_EXTS.has(ext)) {
+    return { type: 'media', relPath, mediaKind: 'download', label }
+  }
+
+  // Category 3: Project code & text files (with optional #L10-L20 range).
+  const lines = parseLineRange(fragment)
+  return { type: 'code', relPath, ...lines, label }
+}
+
+export function resolveChatLinkTarget(
+  raw: string,
+  kind: 'href' | 'wikilink',
+  opts: { projectRoot?: string | null; notes: readonly { path: string }[] },
+): ChatLinkAction | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+
+  if (kind === 'wikilink') {
+    const [targetPart, hashPart = ''] = trimmed.split('#')
+    const resolvedNote = resolveWikilinkPath(opts.notes as never[], trimmed, null)
+    if (resolvedNote) {
+      return {
+        type: 'note',
+        vaultPath: resolvedNote,
+        anchor: hashPart || undefined,
+        label: targetPart || resolvedNote,
+      }
+    }
+    const cleanRel = safeDecode(targetPart).replace(/^\.\//, '').replace(/^\/+/, '')
+    return classifyProjectRelPath(cleanRel, hashPart, opts.notes)
+  }
+
+  // Reject unsafe schemes early.
+  if (/^(?:javascript|vbscript|data|blob|mailto|tel):/i.test(trimmed)) return null
+
+  const hashIdx = trimmed.indexOf('#')
+  const beforeHash = hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed
+  const fragment = hashIdx >= 0 ? trimmed.slice(hashIdx + 1) : ''
+  const queryIdx = beforeHash.indexOf('?')
+  const rawPath = queryIdx >= 0 ? beforeHash.slice(0, queryIdx) : beforeHash
+  if (!rawPath) return null
+
+  const { path: decodedPath, isFileUrl } = stripFileScheme(rawPath)
+  const cleanedPath = isFileUrl ? decodedPath : safeDecode(rawPath)
+
+  // Block other unknown URL schemes (e.g. obsidian://, zotero://) — not file links.
+  if (!isFileUrl && /^[a-zA-Z][a-zA-Z\d+.-]*:/.test(cleanedPath) && !/^[a-zA-Z]:[\\/]/.test(cleanedPath)) {
+    return null
+  }
+
+  const normalizedRoot = opts.projectRoot ? normalizePosix(opts.projectRoot) : ''
+  const normalizedTarget = normalizePosix(cleanedPath)
+
+  // Absolute path / file:// URL
+  if (isFileUrl || normalizedTarget.startsWith('/') || /^[a-zA-Z]:\//.test(normalizedTarget)) {
+    if (normalizedRoot && normalizedTarget.startsWith(normalizedRoot + '/')) {
+      const rel = normalizedTarget.slice(normalizedRoot.length + 1)
+      return classifyProjectRelPath(rel, fragment, opts.notes)
+    }
+    const lines = parseLineRange(fragment)
+    return {
+      type: 'external_file',
+      href: isFileUrl ? trimmed : `file://${normalizedTarget}`,
+      displayPath: normalizedTarget,
+      ...lines,
+      label: normalizedTarget.split('/').pop() || normalizedTarget,
+    }
+  }
+
+  // Relative path inside project
+  const rel = normalizedTarget.replace(/^\.\//, '')
+  return classifyProjectRelPath(rel, fragment, opts.notes)
+}
+
+export async function openChatVaultNote(
+  chatSessionKey: string,
+  vaultPath: string,
+  anchor?: string,
+): Promise<void> {
+  const state = useStore.getState()
+  const panes = allLeaves(state.paneLayout)
+  const existing = panes.find((p) => p.tabs.includes(vaultPath))
+  if (existing) {
+    await state.openNoteInPane(existing.id, vaultPath)
+  } else {
+    const chatPane = panes.find((p) => p.tabs.includes(chatTabPath(chatSessionKey)))
+    await state.splitPaneWithTab({
+      targetPaneId: chatPane?.id ?? state.activePaneId,
+      edge: 'right',
+      path: vaultPath,
+    })
+  }
+  if (anchor) {
+    await openWikilinkTarget(vaultPath, `#${anchor}`)
+  }
+}

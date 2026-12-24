@@ -47,7 +47,7 @@ describe('workspace tab strip overflow styles', () => {
   it('persists a setting for wrapping tabs onto additional rows', () => {
     expect(storeSource).toContain('wrapTabs: boolean')
     expect(storeSource).toContain('setWrapTabs')
-    expect(settingsSource).toContain('Wrap note tabs')
+    expect(settingsSource).toContain('settings.wrapNoteTabs')
     expect(editorPaneSource).toContain('wrapTabs')
     expect(editorPaneSource).toContain('flex-wrap')
   })

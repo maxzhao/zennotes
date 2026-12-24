@@ -1,0 +1,785 @@
+// @vitest-environment jsdom
+import { setLocale } from '@shared/i18n'
+import { usePreferences, layers } from '../lib/server-preferences'
+import { act, createElement, Fragment } from 'react'
+import { readFileSync } from 'node:fs'
+import { URL as NodeURL } from 'node:url'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { SCHEDULE_TAB_PATH } from '@shared/schedule'
+import { chatTabPath } from '@shared/web-chat'
+import { APPROVALS_TAB_PATH,PIPELINE_TAB_PATH } from '@shared/workspace-tools'
+import { findLeaf, makeLeaf } from '../lib/pane-layout'
+import { navigateWorkspace, webWorkspace } from '../lib/web-workspace'
+import { useStore } from '../store'
+import { ActivityBar } from './ActivityBar'
+import { useApprovalSelection } from './sessions/navigation'
+import { GlobalWorkspace } from './GlobalWorkspace'
+import { ProjectDirectoryView } from './ProjectDirectory'
+import { ExtensionRuntime, ExtensionTab, useExtensions, type Extension, makeExtensionAPI, type ExtensionViewProps } from './ExtensionHost'
+import { assetTabPath } from '../lib/asset-tabs'
+import { followApplicationLink } from '../lib/application-link-open'
+
+vi.mock('../lib/web-workspace', () => ({
+  webWorkspace: {
+    mode: 'multi-project', scope: 'project', projectId: 'demo', deploymentBase: '/host',
+    workspaceBase: '/host/p/demo', apiBase: '/host/p/demo/api', hostApiBase: '/host/api',
+  },
+  navigateWorkspace: vi.fn(async () => {}),
+  listHostProjects: async () => ({ projects: [] }),
+}))
+vi.mock('./Editor', () => ({ Editor: () => null }))
+vi.mock('../lib/editor-focus', () => ({ focusEditorNormalMode: vi.fn() }))
+vi.mock('/host/api/ext/board/web/index.js?v=test', () => ({
+  activate: (api: ReturnType<typeof makeExtensionAPI>) => ({
+    main: () => createElement('output', null, api.service.url('status')),
+  }),
+}))
+
+vi.mock('/host/p/demo/api/ext/zenbundle/web/index.js?v=test', () => ({
+  activate: () => ({
+    apps: ({ search, query, replaceSearch }: ExtensionViewProps) => createElement('button', {
+      onClick: () => replaceSearch(new URLSearchParams({ app: 'second dir' })),
+      'data-search': search,
+    }, query.get('app')),
+  }),
+}))
+const packages: Extension = {
+  name: 'zenbundle', source: 'project', error: null, version: 'test',
+  module: '/host/p/demo/api/ext/zenbundle/web/index.js', views: [{ id: 'apps', title: '应用' }],
+}
+const dashboard: Extension = {
+  name: 'board', source: 'project', order: 10, error: null, views: [{ id: 'main', title: '仪表盘' }],
+}
+const tasks: Extension = {
+  name: 'tasks', source: 'project', order: 20, error: null, views: [{ id: 'main', title: '任务看板' }],
+}
+const singleton: Extension = {
+  name: 'board', source: 'global', scope: 'singleton', error: null, version: 'test',
+  module: '/host/api/ext/board/web/index.js',
+  views: [{ id: 'main', title: '全局看板' }, { id: 'other', title: '全局视图' }],
+}
+const projectWorkspace = { ...webWorkspace }
+const original = useStore.getState()
+let host: HTMLDivElement
+let root: Root
+const bar = () => createElement(ActivityBar, {
+  projectName: 'Demo', canOpenProjectMenu: true, openProjectMenu: vi.fn(),
+})
+const button = (title: string) => host.querySelector<HTMLButtonElement>(`button[title="${title}"]`)!
+const ids = () => Array.from(host.querySelectorAll<HTMLElement>('[data-activity-id]'), el => el.dataset.activityId)
+const pane = () => {
+  const state = useStore.getState()
+  return findLeaf(state.paneLayout, state.activePaneId)!
+}
+
+beforeEach(() => {
+  usePreferences.setState(layers({}))
+  vi.stubGlobal('matchMedia',()=>({matches:false,addEventListener(){},removeEventListener(){}}))
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('zen', {
+    getSchedule: vi.fn(), getAppInfo: () => ({ runtime: 'web' }),
+    getAppUpdateState: async () => null, onAppUpdateState: () => () => {},
+  })
+  history.replaceState(null, '', '/host/p/demo/')
+  const leaf = makeLeaf()
+  useStore.setState({
+    paneLayout: leaf, activePaneId: leaf.id, vault: { root: '/demo', name: 'Demo' }, workspaceRestored: true,
+  })
+  useExtensions.setState({ extensions: [tasks, dashboard], globalExtensions: [singleton], loaded: true })
+  host = document.createElement('div')
+  root = createRoot(host)
+})
+afterEach(() => {
+  act(() => root.unmount())
+  vi.useRealTimers()
+  useStore.setState(original, true)
+  useExtensions.setState(useExtensions.getInitialState(), true)
+  history.replaceState(null, '', '/')
+  Object.assign(webWorkspace, projectWorkspace)
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  vi.clearAllMocks()
+})
+
+const openCenter = async () => {
+  await act(async()=>button('通知').click())
+  await act(async()=>{await vi.dynamicImportSettled()})
+  await act(async()=>[...document.querySelectorAll<HTMLButtonElement>('[aria-label="快速拍板"] button')].find(b=>b.textContent?.includes('打开完整拍板中心'))!.click())
+}
+it('keeps only directory and notifications above the ordered middle and only fullscreen and settings below',async()=>{
+  Object.assign(webWorkspace,{scope:'global',projectId:null})
+  await act(async()=>root.render(bar()))
+  expect(ids()).toEqual(['builtin:knowledge','builtin:sessions','ext:board/main','ext:tasks/main','builtin:schedule','builtin:terminal'])
+  expect(button('帮助')).toBeNull()
+  expect(button('更多')).toBeNull()
+  expect(host.querySelectorAll('button')[1]).toBe(button('通知'))
+  expect([...host.querySelectorAll('[data-zone=bottom] button')].map(b=>b.textContent)).toEqual(['全屏','设置'])
+  await act(async()=>button('日程').click())
+  expect(pane().activeTab).toBe(SCHEDULE_TAB_PATH)
+  expect(button('日程').getAttribute('aria-current')).toBe('page')
+  expect(navigateWorkspace).not.toHaveBeenCalled()
+})
+it('does not mount project schedule; discovers and removes pipeline on watcher events',async()=>{
+  let has=false
+  let changed:(e:{path:string})=>void=()=>{}
+  Object.assign(window.zen,{getHostWorkspace:async()=>({has_pipelines:has}),onVaultChange:(fn:typeof changed)=>{changed=fn;return ()=>{}}})
+  await act(async()=>root.render(bar()))
+  expect(button('日程')).toBeNull();expect(button('流水线')).toBeNull()
+  has=true;await act(async()=>changed({path:'pipelines/demo.md'}))
+  await act(async()=>button('流水线').click())
+  expect(pane().activeTab).toBe(PIPELINE_TAB_PATH)
+  has=false;await act(async()=>changed({path:'pipelines/demo.md'}))
+  expect(button('流水线')).toBeNull()
+})
+it('reuses the single approvals tab through the bell without a second activity item',async()=>{
+  await act(async()=>root.render(bar()))
+  expect(button('监督')).toBeNull();expect(button('拍板')).toBeNull()
+  expect(button('通知').closest('[aria-label="扩展"]')).toBeNull()
+  await openCenter(); await act(async()=>button("通知").click()); await openCenter()
+  expect(pane().tabs).toEqual([APPROVALS_TAB_PATH]);expect(pane().activeTab).toBe(APPROVALS_TAB_PATH)
+  expect(host.querySelectorAll('[aria-current="page"]')).toHaveLength(1)
+  expect(button('通知').getAttribute('aria-current')).toBe('page')
+})
+const zone = (name: string) => host.querySelector<HTMLElement>(`[data-zone=${name}]`)!
+const zoneIds = (el: Element) => Array.from(el.querySelectorAll<HTMLElement>('[data-activity-id]'), node => node.dataset.activityId)
+const savedPins = () => usePreferences.getState().global.pinnedActivityIds
+const moreGrid = () => document.querySelector<HTMLElement>('[role=dialog][aria-label=更多]')
+
+async function layout(height = 240) {
+  let resize!: (height: number) => void
+  vi.stubGlobal('ResizeObserver', class implements ResizeObserver {
+    constructor(private cb: ResizeObserverCallback) {}
+    observe(target: Element) {
+      if (!target.matches('[data-zone=middle]')) return
+      resize = height => {
+        Object.defineProperty(target, 'clientHeight', { configurable: true, value: height })
+        const contentRect = new DOMRect(0, 0, 64, height)
+        const size = [{ inlineSize: contentRect.width, blockSize: height }]
+        this.cb([{ target, contentRect, borderBoxSize: size, contentBoxSize: size, devicePixelContentBoxSize: size }], this)
+      }
+    }
+    unobserve() {}
+    disconnect() {}
+  })
+  await act(async () => root.render(bar()))
+  const nav = host.querySelector('nav')!
+  const middle = zone('middle')
+  const pinned = zone('pinned')
+  vi.spyOn(nav, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 72, 640))
+  vi.spyOn(pinned, 'getBoundingClientRect').mockImplementation(() =>
+    new DOMRect(4, 120, 64, zoneIds(pinned).length * 60 || (pinned.childElementCount ? 32 : 0)))
+  for (const row of pinned.querySelectorAll<HTMLElement>('[data-activity-id]')) {
+    vi.spyOn(row, 'getBoundingClientRect').mockImplementation(() =>
+      new DOMRect(4, 120 + Array.from(pinned.children).indexOf(row) * 60, 64, 60))
+  }
+  const measure = (height: number) => {
+    vi.spyOn(middle.firstElementChild!, 'getBoundingClientRect').mockReturnValue(new DOMRect(4, 250, 64, 60))
+    act(() => resize(height))
+  }
+  measure(height)
+  vi.useFakeTimers()
+  return { nav, middle, pinned, measure }
+}
+
+function pointer(target: Element, type: string, x: number, y: number, pointerType = 'mouse') {
+  act(() => {
+    target.dispatchEvent(Object.assign(new MouseEvent(type, {
+      bubbles: true, cancelable: true, clientX: x, clientY: y,
+    }), { pointerId: 1, isPrimary: true, pointerType }))
+  })
+}
+const waitForHold = (ms = 300) => act(() => { vi.advanceTimersByTime(ms) })
+
+it('separates pinned, middle and bottom, switching at four measured slots regardless of item count', async () => {
+  useExtensions.setState({ extensions: [tasks], globalExtensions: [] })
+  const { nav, pinned, middle, measure } = await layout(239)
+  const separators = [...nav.querySelectorAll('hr')]
+  expect(separators).toHaveLength(2)
+  expect(pinned.nextElementSibling).toBe(separators[0])
+  expect(separators[0].nextElementSibling?.contains(middle)).toBe(true)
+  expect(separators[1].previousElementSibling?.contains(middle)).toBe(true)
+  expect(separators[1].nextElementSibling).toBe(zone('bottom'))
+  expect([...middle.querySelectorAll('button')]).toEqual([button('更多')])
+  expect(zoneIds(pinned)).toEqual(['builtin:knowledge', 'builtin:sessions'])
+  act(() => button('更多').click())
+  expect(moreGrid()).not.toBeNull()
+  measure(240)
+  expect(button('更多')).toBeNull()
+  expect(moreGrid()).toBeNull()
+  expect(zoneIds(middle)).toEqual(['ext:tasks/main', 'builtin:terminal'])
+  measure(60)
+  expect([...middle.querySelectorAll('button')]).toEqual([button('更多')])
+})
+
+it('offers only unpinned icon/label tiles and transfers a held grid tile to an exact pin slot', async () => {
+  usePreferences.setState(layers({ pinnedActivityIds: ['missing/view', 'builtin:knowledge', 'builtin:sessions'] }))
+  const { nav, middle } = await layout(180)
+  expect(zoneIds(middle)).toEqual([])
+  act(() => button('更多').click())
+  const grid = moreGrid()!
+  expect(grid.classList.contains('grid')).toBe(true)
+  expect(grid.classList.contains('grid-cols-3')).toBe(true)
+  const tiles = [...grid.querySelectorAll('button')]
+  expect(zoneIds(grid)).toEqual(['ext:board/main', 'ext:tasks/main', 'builtin:terminal', 'ext:global:board/main', 'ext:global:board/other'])
+  expect(tiles).toHaveLength(5)
+  for (const tile of tiles) {
+    expect(tile.dataset.activityId).toBeTruthy()
+    expect(tile.querySelector('.zn-activity-icon')).not.toBeNull()
+    expect(tile.querySelector(':scope > span:last-child')?.textContent).toBeTruthy()
+  }
+  const tile = tiles[1]
+  expect(tile.textContent).toContain('任务看板')
+  Object.assign(nav, { setPointerCapture: vi.fn() })
+  pointer(tile, 'pointerdown', 150, 300, 'touch')
+  waitForHold(299)
+  expect(tile.dataset.dragging).toBeUndefined()
+  waitForHold(1)
+  expect(tile.dataset.dragging).toBe('true')
+  expect(nav.setPointerCapture).toHaveBeenCalledWith(1)
+  pointer(tile, 'lostpointercapture', 150, 300, 'touch')
+  pointer(nav, 'pointermove', 26, 185, 'touch')
+  pointer(nav, 'pointerup', 26, 185, 'touch')
+  expect(savedPins()).toEqual(['missing/view', 'builtin:knowledge', 'ext:tasks/main', 'builtin:sessions'])
+  expect(moreGrid()).toBeNull()
+  expect(pane().activeTab).toBeNull()
+})
+
+it('scrolls all ordered unpinned items immediately without a late pickup or an accidental click', async () => {
+  usePreferences.setState(layers({ activityMruTimestamps: { 'ext:tasks/main': 99 } }))
+  const { middle, measure } = await layout()
+  expect(button('更多')).toBeNull()
+  expect(zoneIds(middle)).toEqual(['ext:board/main', 'ext:tasks/main', 'builtin:terminal', 'ext:global:board/main', 'ext:global:board/other'])
+  expect(middle.classList.contains('overflow-y-auto')).toBe(true)
+  expect(middle.classList.contains('zn-activity-extensions')).toBe(true)
+  const cues = () => Array.from(host.querySelectorAll<HTMLElement>('[data-overflow]'), el => el.dataset.overflow)
+  Object.defineProperty(middle, 'scrollHeight', { value: 300 })
+  measure(240)
+  expect(cues()).toEqual(['bottom'])
+  const item = button('仪表盘 · board')
+  pointer(item, 'pointerdown', 20, 320)
+  pointer(item, 'pointermove', 20, 315)
+  expect(middle.scrollTop).toBe(0)
+  waitForHold(299)
+  pointer(item, 'pointermove', 20, 314)
+  expect(middle.scrollTop).toBe(6)
+  waitForHold(500)
+  expect(item.dataset.dragging).toBeUndefined()
+  pointer(item, 'pointermove', 20, 300)
+  expect(middle.scrollTop).toBe(20)
+  act(() => { middle.dispatchEvent(new Event('scroll')) })
+  expect(cues()).toEqual(['top', 'bottom'])
+  pointer(item, 'pointerup', 20, 300)
+  act(() => { item.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })) })
+  expect(pane().activeTab).toBeNull()
+  expect(savedPins()).toBeUndefined()
+  middle.scrollTop = 59
+  act(() => { middle.dispatchEvent(new Event('scroll')) })
+  expect(cues()).toEqual(['top'])
+  middle.scrollTop = 1
+  act(() => { middle.dispatchEvent(new Event('scroll')) })
+  expect(cues()).toEqual(['bottom'])
+  measure(300)
+  expect(cues()).toEqual([])
+  pointer(item, 'pointerdown', 20, 300)
+  pointer(item, 'pointerup', 20, 300)
+  act(() => { item.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })) })
+  expect(pane().activeTab).toBe('ext:board/main')
+})
+
+it('requires a long press to reorder pins and only unpins beyond the bar bounds', async () => {
+  const initial = ['missing/view', 'builtin:knowledge', 'builtin:sessions']
+  usePreferences.setState(layers({ pinnedActivityIds: initial }))
+  const { nav, middle, pinned } = await layout()
+  const library = button('知识库')
+  pointer(library, 'pointerdown', 20, 150)
+  pointer(library, 'pointermove', 20, 228)
+  waitForHold()
+  pointer(library, 'pointerup', 20, 228)
+  expect(savedPins()).toEqual(initial)
+  pointer(library, 'pointerdown', 20, 150)
+  waitForHold()
+  expect(library.dataset.dragging).toBe('true')
+  pointer(nav, 'pointermove', 20, 228)
+  pointer(nav, 'pointerup', 20, 228)
+  expect(savedPins()).toEqual(['missing/view', 'builtin:sessions', 'builtin:knowledge'])
+  for (const [x, y] of [[20, 320], [84, 210]]) {
+    pointer(library, 'pointerdown', 20, 210)
+    waitForHold()
+    pointer(nav, 'pointermove', x, y)
+    pointer(nav, 'pointerup', x, y)
+    expect(zoneIds(pinned)).toEqual(['builtin:sessions', 'builtin:knowledge'])
+  }
+  pointer(library, 'pointerdown', 20, 210)
+  waitForHold()
+  pointer(nav, 'pointermove', 85, 210)
+  expect(library.closest('[data-unpin=true]')).not.toBeNull()
+  pointer(nav, 'pointerup', 85, 210)
+  expect(savedPins()).toEqual(['missing/view', 'builtin:sessions'])
+  expect(zoneIds(middle).slice(0, 3)).toEqual(['builtin:knowledge', 'ext:board/main', 'ext:tasks/main'])
+})
+
+it('keeps middle drops inert, cancels safely, and expands an empty pin target on pickup', async () => {
+  usePreferences.setState(layers({ pinnedActivityIds: [] }))
+  const { nav, middle, pinned } = await layout()
+  const dashboard = button('仪表盘 · board')
+  const order = zoneIds(middle)
+  expect(pinned.childElementCount).toBe(0)
+  pointer(dashboard, 'pointerdown', 20, 280)
+  waitForHold()
+  expect(pinned.childElementCount).toBe(1)
+  pointer(nav, 'pointermove', 20, 380)
+  pointer(nav, 'pointerup', 20, 380)
+  expect(savedPins()).toEqual([])
+  expect(zoneIds(middle)).toEqual(order)
+  pointer(dashboard, 'pointerdown', 20, 280)
+  waitForHold()
+  pointer(nav, 'pointercancel', 20, 135)
+  expect(pinned.childElementCount).toBe(0)
+  expect(savedPins()).toEqual([])
+  pointer(dashboard, 'pointerdown', 20, 280, 'pen')
+  waitForHold()
+  pointer(nav, 'pointermove', 20, 135, 'pen')
+  expect(middle.scrollTop).toBe(0)
+  pointer(nav, 'pointerup', 20, 135, 'pen')
+  expect(savedPins()).toEqual(['ext:board/main'])
+  expect(zoneIds(middle)).not.toContain('ext:board/main')
+})
+it('transfers the single active indicator to the open grid, retaining MRU and live translations',async()=>{
+  let resize!:(height:number)=>void
+  vi.stubGlobal('ResizeObserver',class {constructor(private cb:ResizeObserverCallback){} observe(target:Element){resize=height=>this.cb([{target,contentRect:{height}} as ResizeObserverEntry],this as unknown as ResizeObserver)} disconnect(){} })
+  const api=makeExtensionAPI(dashboard), changed=vi.fn(), off=api.i18n.onChange(changed)
+  useExtensions.setState({extensions:[{...dashboard,title_i18n:{'en-US':'Board'},views:[{id:'main',title:'仪表盘',title_i18n:{'en-US':'Dashboard'}}]},tasks]})
+  await act(async()=>root.render(bar()))
+  await act(async()=>button('仪表盘 · board').click())
+  act(()=>resize(140))
+  expect(button('更多').getAttribute('aria-current')).toBe('page')
+  await act(async()=>button('更多').click())
+  const menu=document.querySelector('[role=dialog][aria-label=更多]')!
+  expect(menu.querySelector('button')!.textContent).toContain('仪表盘')
+  expect(host.querySelectorAll('[aria-current=page]')).toHaveLength(0)
+  expect([...menu.querySelectorAll('[aria-current=page]')]).toEqual([menu.querySelector('button')])
+  act(()=>setLocale('en-US'))
+  expect(document.documentElement.lang).toBe('en-US')
+  expect(api.i18n.locale).toBe('en-US')
+  expect(changed).toHaveBeenCalledWith('en-US')
+  expect(menu.querySelector('button')!.title).toBe('Dashboard · Board')
+  await act(async()=>menu.querySelector('button')!.click())
+  expect(host.querySelectorAll('[aria-current=page]')).toHaveLength(0)
+  off();act(()=>{resize(1000);setLocale('zh-CN')})
+  expect(document.documentElement.lang).toBe('zh-CN')
+  expect(button('更多')).toBeNull()
+})
+it('opens a same-name singleton in the current pane on ordinary, Ctrl and Cmd clicks and mounts the host module', async () => {
+  const popup = vi.spyOn(window, 'open').mockImplementation(() => null)
+  await act(async () => root.render(bar()))
+  const project = button('仪表盘 · board')
+  const global = button('全局看板 · board · 全局')
+  for (const modifiers of [{}, { ctrlKey: true }, { metaKey: true }]) {
+    await act(async () => project.click())
+    expect(pane().activeTab).toBe('ext:board/main')
+    await act(async () => { global.dispatchEvent(new MouseEvent('click', { bubbles: true, ...modifiers })) })
+    expect(pane().activeTab).toBe('ext:global:board/main')
+    expect(host.querySelectorAll('[aria-current="page"]')).toHaveLength(1)
+    expect(global.getAttribute('aria-current')).toBe('page')
+  }
+  expect(pane().tabs).toEqual(['ext:board/main', 'ext:global:board/main'])
+  await act(async () => root.render(createElement(ExtensionTab, { path: pane().activeTab! })))
+  await act(async () => { await vi.dynamicImportSettled() })
+  expect(host.textContent).toBe('/host/api/ext/board/svc/status')
+  expect(location.pathname).toBe('/host/p/demo/')
+  expect(navigateWorkspace).not.toHaveBeenCalled()
+  expect(popup).not.toHaveBeenCalled()
+})
+
+it('exposes only host singletons in projects even when the global vault has disabled-by-project views', async () => {
+  const radar = { ...dashboard, name: 'signal-radar', scope: 'project', global_vault: true, views: [{id:'main', title:'信号采集'}] }
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/host/api/ext') return Response.json({ extensions: [radar, { ...dashboard, scope:'project',global_vault:true }, singleton] })
+    if (url === '/host/p/demo/api/ext') return Response.json({ extensions: [dashboard] })
+    return Response.json({ order: [] })
+  })
+  await act(async()=>root.render(createElement(Fragment,null,createElement(ExtensionRuntime),bar())))
+  expect(useExtensions.getState().globalExtensions.map(e=>e.scope)).toEqual(['singleton'])
+  expect(button('全局看板 · board · 全局')).not.toBeNull()
+  expect(button('仪表盘 · board')).not.toBeNull()
+  expect(button('仪表盘 · board · 全局')).toBeNull()
+  expect(host.textContent).not.toContain('信号采集')
+})
+
+it.each(['global','project'] as const)('opens the %s approval center from a dashboard event and unsubscribes on unmount',async scope=>{
+  if (scope==='global') Object.assign(webWorkspace,{scope,projectId:null,workspaceBase:'/host',apiBase:'/host/api'})
+  vi.stubGlobal('fetch',async (url:string)=>url.endsWith('/ext') ? Response.json({extensions:[{...dashboard,scope:'project',global_vault:true}]}) : Response.json({order:[]}))
+  const leaf=makeLeaf(['ext:board/main'],'ext:board/main')
+  useStore.setState({paneLayout:leaf,activePaneId:leaf.id,projectDirectoryOpen:true})
+  await act(async()=>root.render(createElement(ExtensionRuntime)))
+  expect(useExtensions.getState().extensions.map(e=>e.name)).toEqual(['board'])
+  const previous=useApprovalSelection.getState()
+  try {
+    useApprovalSelection.setState({id:'old', all:scope!=='global'})
+    await act(async()=>{window.dispatchEvent(new CustomEvent('zennotes:open-approvals'))})
+    expect(pane().activeTab).toBe(APPROVALS_TAB_PATH)
+    expect(pane().tabs).toEqual(['ext:board/main', APPROVALS_TAB_PATH])
+    expect(useStore.getState().projectDirectoryOpen).toBe(false)
+    expect(useApprovalSelection.getState()).toEqual({id:'',all:scope==='global'})
+    await act(async()=>root.render(null))
+    useApprovalSelection.setState({id:'untouched'})
+    window.dispatchEvent(new CustomEvent('zennotes:open-approvals'))
+    expect(useApprovalSelection.getState().id).toBe('untouched')
+  } finally {useApprovalSelection.setState(previous)}
+})
+
+it('opens a host-only hash locally, preferring project views for ambiguous unqualified hashes', async () => {
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/host/api/ext') return Response.json({ extensions: [singleton] })
+    if (url === '/host/p/demo/api/ext') return Response.json({ extensions: [dashboard] })
+    return Response.json({ order: [] })
+  })
+  useExtensions.setState(useExtensions.getInitialState(), true)
+  history.replaceState(null, '', '#ext/board/other')
+  await act(async () => root.render(createElement(Fragment, null, createElement(ExtensionRuntime), bar())))
+  expect(pane().activeTab).toBe('ext:global:board/other')
+  expect(button('全局视图 · board · 全局').getAttribute('aria-current')).toBe('page')
+  history.replaceState(null, '', '#ext/board/main')
+  await act(async () => { window.dispatchEvent(new HashChangeEvent('hashchange')) })
+  expect(pane().activeTab).toBe('ext:board/main')
+  expect(location.pathname).toBe('/host/p/demo/')
+  expect(navigateWorkspace).not.toHaveBeenCalled()
+})
+
+it.each(['notes/report.md', chatTabPath('demo')])('does not reopen Apps over the restored %s tab on reload', async (path) => {
+  vi.stubGlobal('fetch', async (url: string) => url.endsWith('/ext')
+    ? Response.json({ extensions: [packages] }) : Response.json({ order: [] }))
+  Object.assign(window.zen, { readNote: async () => ({ path, title: 'Report', body: 'Report' }) })
+  history.replaceState({ keep: true }, '', '?mode=wide#ext/zenbundle/apps?app=example')
+  useExtensions.setState(useExtensions.getInitialState(), true)
+  await act(async () => root.render(createElement(ExtensionRuntime)))
+  expect(pane().activeTab).toBe('ext:zenbundle/apps')
+  await act(async () => useStore.getState().openNoteInTab(path))
+  expect(pane().activeTab).toBe(path)
+  useStore.getState().persistWorkspace()
+  const saved = JSON.parse(localStorage.getItem('zen:workspace:v1')!)['/demo']
+  expect(saved.paneLayout.activeTab).toBe(path)
+  act(() => root.render(null))
+  useExtensions.setState(useExtensions.getInitialState(), true)
+  useStore.setState({ paneLayout: saved.paneLayout, activePaneId: saved.activePaneId })
+  await act(async () => root.render(createElement(ExtensionRuntime)))
+  expect(pane().activeTab).toBe(path)
+  expect(location.search + location.hash).toBe('?mode=wide')
+  expect(history.state).toEqual({ keep: true })
+  localStorage.removeItem('zen:workspace:v1')
+})
+
+it('passes hash search to a stable view and never puts the query in a tab key', async () => {
+  vi.stubGlobal('fetch', async (url: string) => url.endsWith('/ext')
+    ? Response.json({ extensions: [packages] }) : Response.json({ order: [] }))
+  useExtensions.setState(useExtensions.getInitialState(), true)
+  history.replaceState({ keep: true }, '', '?mode=wide#ext/zenbundle/apps?app=.maxa/drafts/one')
+  await act(async () => root.render(createElement(Fragment, null, createElement(ExtensionRuntime),
+    createElement(ExtensionTab, { path: 'ext:zenbundle/apps' }))))
+  await act(async () => { await vi.dynamicImportSettled() })
+  const view = host.querySelector('button')!
+  expect(view.textContent).toBe('.maxa/drafts/one')
+  expect(view.dataset.search).toBe('?app=.maxa/drafts/one')
+  await act(async () => view.click())
+  expect(location.hash).toBe('#ext/zenbundle/apps?app=second+dir')
+  expect(location.search).toBe('?mode=wide')
+  expect(history.state).toEqual({ keep: true })
+  expect(view.textContent).toBe('second dir')
+  history.replaceState(history.state, '', '#ext/zenbundle/apps?app=third')
+  await act(async () => { window.dispatchEvent(new HashChangeEvent('hashchange')) })
+  expect(view.textContent).toBe('third')
+  expect(host.querySelector('button')).toBe(view)
+  expect(pane().tabs).toEqual(['ext:zenbundle/apps'])
+})
+
+it('redirects launch, note and asset manifest opens without waiting for bundle discovery', async () => {
+  history.replaceState(null, '', '?mode=wide&open=drafts%2Fa%2Fzenbundle.json')
+  await useStore.getState().openNoteInTab(new URLSearchParams(location.search).get('open')!)
+  expect(location.search).toBe('?mode=wide')
+  expect(location.hash).toBe('#ext/zenbundle/apps?app=.maxa%2Fdrafts%2Fa')
+  expect(followApplicationLink('../drafts/b/zenbundle.json', 'notes/demo.md')).toBe(true)
+  expect(location.hash).toBe('#ext/zenbundle/apps?app=.maxa%2Fdrafts%2Fb')
+  await useStore.getState().openNoteInPane(pane().id, assetTabPath('.maxa/drafts/c & d/zenbundle.json'))
+  expect(location.hash).toBe('#ext/zenbundle/apps?app=.maxa%2Fdrafts%2Fc%20%26%20d')
+  expect(pane().tabs).toEqual(['ext:zenbundle/apps'])
+})
+
+it('reveals a vault directory from an extension, preserving tabs and unrelated collapsed folders', async () => {
+  const api = makeExtensionAPI(packages)
+  const path = 'ext:zenbundle/apps'
+  const leaf = makeLeaf(['old.md', path], path)
+  useStore.setState({
+    paneLayout: leaf, activePaneId: leaf.id, selectedPath: path, sidebarOpen: false, autoReveal: false,
+    vaultSettings: { ...original.vaultSettings, primaryNotesLocation: 'root' },
+    collapsedFolders: ['inbox:', 'inbox:specs', 'inbox:specs/items', 'inbox:other'],
+    persistWorkspace: vi.fn(),
+  })
+  history.replaceState(null, '', '?keep=1#ext/zenbundle/apps?app=anything')
+  expect(() => makeExtensionAPI(singleton).vault.reveal('specs')).toThrow(/singleton/)
+  expect(() => api.vault.reveal('../outside')).toThrow(/vault-relative/)
+  expect(pane().activeTab).toBe(path)
+  api.vault.reveal('.maxa/specs/items/demo')
+  expect(location.search + location.hash).toBe('?keep=1')
+  expect(pane().activeTab).toBeNull()
+  expect(pane().tabs).toEqual(leaf.tabs)
+  expect(useStore.getState()).toMatchObject({
+    sidebarOpen: true, focusedPanel: 'sidebar', selectedPath: null,
+    view: { kind: 'folder', folder: 'inbox', subpath: 'specs/items/demo' },
+    collapsedFolders: ['inbox:other'], autoReveal: false,
+  })
+  const select = vi.spyOn(useStore.getState(), 'selectNote').mockResolvedValueOnce()
+  await api.vault.open('old.md')
+  expect(select).toHaveBeenCalledWith('old.md')
+})
+
+it('switches a closed Recent sidebar to Files and targets the revealed folder row', async () => {
+  const { Sidebar } = await import('./Sidebar')
+  const path = 'ext:zenbundle/apps'
+  const leaf = makeLeaf([path])
+  useStore.setState({
+    paneLayout: leaf, activePaneId: leaf.id, selectedPath: path, sidebarOpen: false,
+    folders: [{ folder: 'inbox', subpath: 'Work/Items', siblingOrder: 0 }],
+    vaultSettings: { ...original.vaultSettings, primaryNotesLocation: 'inbox' },
+    collapsedFolders: ['inbox:', 'inbox:Work'], persistWorkspace: vi.fn(),
+  })
+  const scroll = vi.fn()
+  const originalScroll = HTMLElement.prototype.scrollIntoView
+  HTMLElement.prototype.scrollIntoView = scroll
+  localStorage.setItem('zen:knowledge-panel-tab', 'recent')
+  document.body.appendChild(host)
+  try {
+    await act(async () => root.render(createElement(Sidebar, { narrow: false })))
+    await act(async () => makeExtensionAPI(packages).vault.reveal('inbox/Work/Items'))
+    const row = host.querySelector<HTMLElement>('[data-sidebar-subpath="Work/Items"]')
+    expect(row).not.toBeNull()
+    expect(row!.dataset.sidebarIdx).toBe(String(useStore.getState().sidebarCursorIndex))
+    await new Promise(requestAnimationFrame)
+    expect(scroll.mock.contexts).toContain(row)
+  } finally {
+    HTMLElement.prototype.scrollIntoView = originalScroll
+    host.remove()
+    localStorage.removeItem('zen:knowledge-panel-tab')
+  }
+})
+
+it('keeps the global sidebar on the same host page through extension, directory and logout clicks', async () => {
+  Object.assign(webWorkspace, { scope: 'global', projectId: null, workspaceBase: '/host', apiBase: '/host/api' })
+  history.replaceState(null, '', '/host/?mode=wide')
+  useStore.setState({ vault: null })
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+  vi.stubGlobal('fetch', async () => Response.json({ extensions: [singleton] }))
+  Object.assign(window.zen, {
+    getServerSession: async () => ({ authenticated: true }), logoutServerSession: async () => {},
+  })
+  await act(async () => root.render(createElement(GlobalWorkspace)))
+  expect(button('Neovim 实例管理')).toBeTruthy()
+  await act(async () => button('全局看板 · board · 全局').click())
+  await act(async () => { await vi.dynamicImportSettled() })
+  expect(pane().activeTab).toBe('ext:board/main')
+  expect(location.hash).toBe('#ext/board/main')
+  await openCenter()
+  expect(pane().activeTab).toBe(APPROVALS_TAB_PATH)
+  expect(button('通知').getAttribute('aria-current')).toBe('page')
+  expect(host.querySelectorAll('[aria-current="page"]')).toHaveLength(1)
+  expect(location.hash).toBe('')
+  await act(async () => button('全局工作区').click())
+  expect(button('全局工作区').getAttribute('aria-current')).toBe('page')
+  expect(host.querySelector('[aria-label="项目列表"]')).not.toBeNull()
+  await act(async () => button('全局工作区').click())
+  expect(host.querySelector('[aria-label="项目列表"]')).toBeNull()
+  expect(pane().activeTab).toBe(APPROVALS_TAB_PATH)
+  await act(async () => button('全局工作区').click())
+  const signOut = [...host.querySelectorAll('button')].find(b=>b.textContent==='退出登录')!
+  expect(signOut.closest('[aria-label=项目列表]')).not.toBeNull()
+  const logout=vi.fn().mockRejectedValue(new Error('offline'))
+  Object.assign(window.zen,{logoutServerSession:logout})
+  await act(async()=>signOut.click())
+  expect(logout).toHaveBeenCalledOnce()
+  expect(location.pathname + location.search).toBe('/host/?mode=wide')
+  expect(navigateWorkspace).not.toHaveBeenCalled()
+})
+
+
+it.each(['global', 'project'] as const)('toggles the %s directory without replacing the pane or opening a popover', async scope => {
+  Object.assign(webWorkspace, {scope, projectId:scope==='global'?null:'demo'})
+  const badge=scope==='global'?'全局工作区':'Demo'
+  const showMenu=vi.fn()
+  const path='zen://chat/a'
+  const leaf=makeLeaf(['article.md',path],path)
+  useStore.setState({paneLayout:leaf,activePaneId:leaf.id,sidebarOpen:true,sidebarPanel:'knowledge'})
+  await act(async()=>root.render(createElement(Fragment,null,
+    createElement(ActivityBar,{projectName:'Demo',canOpenProjectMenu:true,openProjectMenu:showMenu}),
+    createElement(ProjectDirectoryView,{children:createElement('textarea',{defaultValue:'草稿'})})
+  )))
+  expect(button('Neovim 实例管理')).toBeTruthy()
+  const originalEditor=host.querySelector('textarea')!
+  const toggle=()=>act(async()=>button(badge).click())
+  await toggle()
+  expect(showMenu).not.toHaveBeenCalled()
+  expect(host.querySelector('.zn-project-grid')).not.toBeNull()
+  expect(button(badge).getAttribute('aria-expanded')).toBe('true')
+  expect(host.querySelectorAll('[aria-current=page]')).toHaveLength(1)
+  await toggle()
+  expect(host.querySelector('.zn-project-grid')).toBeNull()
+  expect(host.querySelector('textarea')).toBe(originalEditor)
+  expect(pane().tabs).toEqual(['article.md',path])
+  expect(pane().activeTab).toBe(path)
+  for(const [name,panel] of [['知识库','knowledge'],['会话','sessions']]){
+    await toggle()
+    await act(async()=>button(name).click())
+    expect(useStore.getState()).toMatchObject({projectDirectoryOpen:false, sidebarOpen:true, sidebarPanel:panel})
+    expect(pane().activeTab).toBe(path)
+  }
+  for(const [name,tab] of [['通知',APPROVALS_TAB_PATH],['仪表盘 · board','ext:board/main'],...(scope==='global'?[['日程',SCHEDULE_TAB_PATH]]:[])]){
+    await toggle()
+    if(name==='通知')await openCenter();else await act(async()=>button(name).click())
+    expect(host.querySelector('.zn-project-grid')).toBeNull()
+    expect(pane().activeTab).toBe(tab)
+    expect(pane().tabs).toEqual(expect.arrayContaining(['article.md',path]))
+  }
+  await toggle()
+  await act(async()=>button('设置').click())
+  expect(useStore.getState()).toMatchObject({projectDirectoryOpen:false, settingsOpen:true})
+  expect(navigateWorkspace).not.toHaveBeenCalled()
+})
+
+it('keeps one selection across shortcuts, sidebars and extensions, and returns without closing tabs', async () => {
+  const leaf = makeLeaf(['zen://chat/b'], 'zen://chat/b')
+  useStore.setState({paneLayout:leaf, activePaneId:leaf.id, sidebarOpen:false})
+  useExtensions.setState({extensions:[{...dashboard, active: true} as Extension]})
+  await act(async()=>root.render(bar()))
+  const current = () => host.querySelectorAll('[aria-current=page]')
+  expect(current()).toHaveLength(0)
+  for(const label of ['知识库','会话']) {
+    await act(async()=>button(label).click())
+    expect([...current()]).toEqual([button(label)])
+  }
+  act(()=>useStore.setState({sidebarOpen:false}))
+  expect(current()).toHaveLength(0)
+  const view=button('仪表盘 · board')
+  await act(async()=>view.click())
+  expect([...current()]).toEqual([view])
+  await act(async()=>view.click())
+  expect(pane().activeTab).toBe('zen://chat/b')
+  expect(pane().tabs).toContain('ext:board/main')
+  expect(current()).toHaveLength(0)
+})
+
+it('centers fallback and loaded extension glyphs on the same 24px axis and row spacing as built-ins', async () => {
+  const loads: Array<() => void> = []
+  vi.stubGlobal('Image', class { onload!: () => void; set src(_: string) { loads.push(this.onload) } })
+  await act(async () => root.render(bar()))
+  const builtin = button('知识库')
+  const extension = button('仪表盘 · board')
+  const slot = (button: HTMLElement) => button.querySelector<HTMLElement>('.zn-activity-icon')!
+  expect(slot(builtin).querySelector('svg')?.getAttribute('viewBox')).toBe('0 0 24 24')
+  expect(slot(extension).className).toBe(slot(builtin).className)
+  expect(slot(extension).querySelector('.zn-extension-glyph')?.textContent).toBe('仪')
+  expect(extension.closest('[data-activity-id]')?.className).toBe(builtin.closest('[data-activity-id]')?.className)
+  act(() => loads.forEach(load => load()))
+  const mask = slot(extension).querySelector<HTMLElement>('.zn-extension-glyph')!
+  expect(mask.style.maskPosition).toBe('center')
+  expect(mask.style.maskSize).toBe('contain')
+  const css = readFileSync(new NodeURL('../styles/index.css', import.meta.url), 'utf8')
+  expect(css).toMatch(/\.zn-activity-icon > svg, \.zn-activity-icon > \.zn-extension-glyph\s*\{\s*width: 24px;\s*height: 24px;/)
+  expect(css).toMatch(/\.zn-activity-extensions\s*\{\s*scrollbar-width: none;/)
+})
+
+it('keeps the project title and versioned icon through late slug-matched fleet metadata and rail unmount', async () => {
+  const { ProjectIdentity } = await import('./WorkspaceIdentity')
+  const feed = await import('./supervisor/feed')
+  const base = '/host/p/demo/api/maxa/supervisor/v1'
+  const supervisor = vi.spyOn(feed, 'useSupervisor').mockReturnValue({ global: false, base })
+  const link = document.head.appendChild(document.createElement('link'))
+  link.rel = 'icon'
+  link.href = '/favicon.png'
+  const loads = new Map<string, () => void>()
+  vi.stubGlobal('Image', class { onload!: () => void; set src(url: string) { loads.set(url, this.onload) } })
+  const project = { name: 'Directory name', icon_url: '/host/api/projects/demo/brand/icon?v=1' }
+  const render = (rail: boolean) => act(async () => root.render(createElement(Fragment, null,
+    createElement(ProjectIdentity, { name: 'Maxa', project }), rail && bar())))
+  try {
+    await render(true)
+    expect(document.title).toBe('Directory name')
+    loads.get(location.origin + project.icon_url)!()
+    const item = { project_id: 'other-id', zennotes_slug: 'demo', alias: 'Project alias', icon_path: null as string | null }
+    const snapshot = () => supervisor.mockReturnValue({ global: false, base, overview: {
+      fleet: [item], needs_you: [],
+    } as unknown as NonNullable<ReturnType<typeof feed.useSupervisor>['overview']> })
+    snapshot()
+    await render(false)
+    expect(document.title).toBe('Project alias')
+    expect(link.href).toBe(location.origin + project.icon_url)
+    item.icon_path = '/projects/other-id/brand/icon?v=2'
+    snapshot()
+    await render(false)
+    expect(link.href).toBe(location.origin + project.icon_url)
+    loads.get(location.origin + base + item.icon_path)!()
+    expect(link.href).toBe(location.origin + base + item.icon_path)
+    expect(document.title).toBe('Project alias')
+  } finally { link.remove() }
+})
+
+it('preloads a same-origin project icon and ignores late loads across switches and logout', async()=>{
+  const {WorkspaceIdentity}=await import('./WorkspaceIdentity')
+  const link=document.createElement('link');link.rel='icon';link.href='/favicon.png';document.head.append(link)
+  const loads: Array<()=>void>=[]
+  vi.stubGlobal('Image', class { onload!:()=>void; set src(_:string){loads.push(this.onload)} })
+  const render = (title?:string,icon?:string)=>act(async()=>root.render(createElement(WorkspaceIdentity,{title,icon})))
+  try {
+    await render('Demo','/api/maxa/supervisor/v1/projects/a/brand/icon?v=1')
+    expect(document.title).toBe('Demo');expect(link.href).toMatch(/favicon.png$/)
+    loads[0]();expect(link.href).toContain('?v=1')
+    await render('Other');expect(link.href).toMatch(/favicon.png$/);expect(loads).toHaveLength(1)
+    await render('Demo','/api/maxa/supervisor/v1/projects/a/brand/icon?v=2')
+    window.dispatchEvent(new Event('zn:workspace-logout'));loads[1]()
+    expect(document.title).toBe('Maxa');expect(link.href).toMatch(/favicon.png$/)
+  } finally { link.remove() }
+})
+
+it('scales rail width, icons, labels, bell, badge, and ResizeObserver threshold across small, medium, and large', async () => {
+  const cases = [
+    { size: 'small' as const, widthClass: 'w-[60px]', labelClass: 'text-[10px]', iconClass: 'h-[22px]', bell: '20px', badge: 22, overflowAt: 162, showAt: 216 },
+    { size: 'medium' as const, widthClass: 'w-[72px]', labelClass: 'text-xs', iconClass: 'h-7', bell: '26px', badge: 28, overflowAt: 204, showAt: 272 },
+    { size: 'large' as const, widthClass: 'w-[88px]', labelClass: 'text-sm', iconClass: 'h-8', bell: '30px', badge: 34, overflowAt: 240, showAt: 320 },
+  ]
+  const css = readFileSync(new NodeURL('../styles/index.css', import.meta.url), 'utf8')
+  expect(css).toMatch(/\.zn-activity-bar\[data-size='small'\] \.zn-activity-icon > svg[\s\S]*?width: 18px;\s*height: 18px;/)
+  expect(css).toMatch(/\.zn-activity-bar\[data-size='large'\] \.zn-activity-icon > svg[\s\S]*?width: 28px;\s*height: 28px;/)
+  for (const spec of cases) {
+    let resize!: (height: number) => void
+    vi.stubGlobal('ResizeObserver', class implements ResizeObserver {
+      constructor(private cb: ResizeObserverCallback) {}
+      observe(target: Element) {
+        if (!target.matches('[data-zone=middle]')) return
+        resize = (height) => {
+          Object.defineProperty(target, 'clientHeight', { configurable: true, value: height })
+          const contentRect = new DOMRect(0, 0, 64, height)
+          const size = [{ inlineSize: contentRect.width, blockSize: height }]
+          this.cb([{ target, contentRect, borderBoxSize: size, contentBoxSize: size, devicePixelContentBoxSize: size }], this)
+        }
+      }
+      unobserve() {}
+      disconnect() {}
+    })
+    act(() => usePreferences.setState(layers({ activityBarSize: spec.size })))
+    await act(async () => root.render(bar()))
+    const nav = host.querySelector('nav')!
+    expect(nav.dataset.size).toBe(spec.size)
+    expect(nav.classList.contains(spec.widthClass)).toBe(true)
+    const knowledge = button('知识库')
+    expect(knowledge.classList.contains(spec.labelClass)).toBe(true)
+    expect(knowledge.querySelector('.zn-activity-icon')?.classList.contains(spec.iconClass)).toBe(true)
+    const bellGlyph = button('通知').querySelector<HTMLElement>('.zn-activity-icon > span')!
+    expect(bellGlyph.style.fontSize).toBe(spec.bell)
+    const sessionsSvg = button('会话').querySelector<SVGElement>('svg')!
+    expect(sessionsSvg.getAttribute('width')).toBe(String(spec.size === 'small' ? 18 : spec.size === 'large' ? 28 : 24))
+    expect(button('Demo').querySelector('span[style]')?.getAttribute('style')).toMatch(new RegExp(`width:\\s*${spec.badge}px|${spec.badge}px`))
+    // Fallback item heights (when DOM measurement is 0 in jsdom) drive the <= 3 slot threshold.
+    act(() => resize(spec.overflowAt))
+    expect(button('更多')).not.toBeNull()
+    act(() => resize(spec.showAt))
+    expect(button('更多')).toBeNull()
+  }
+})

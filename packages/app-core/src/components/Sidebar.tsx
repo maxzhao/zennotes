@@ -1,6 +1,10 @@
+import { t as tr } from '@shared/i18n'
+import { useI18n as useLiveLocale } from '../lib/i18n'
 import { createCanvas } from '../lib/canvas-actions'
+import { webWorkspace, hostProjectLabel, legacyProjectBrand, type ProjectBrand } from '../lib/web-workspace'
 import type { PeerProject } from '@zennotes/bridge-contract/maxa'
 import { SidebarRecent } from './MaxaPanels'
+import { SessionsPanel } from './sessions/SessionsPanel'
 import { ActivityBar } from './ActivityBar'
 import { closeKnowledgeDrawer } from '../lib/knowledge-panel'
 import { runNoteLifecycleAction, runNoteBatchAction, runEmptyTrash } from "../lib/note-lifecycle-actions";
@@ -30,7 +34,7 @@ import {
 import { Button } from "./ui/Button";
 import { buildMoveNotePrompt, moveNoteVocabulary, parseMoveNoteTarget } from "../lib/move-note";
 import { assetMoveTargetDir, buildMoveAssetPrompt } from "../lib/move-asset";
-import { buildTagTree, extractTags, flattenTagTree } from "../lib/tags";
+import { compactTagTree, extractTags, flattenTagTree } from "../lib/tags";
 import { isTypstPreamblePath, resolveTypstPreambleFolder } from "../lib/typst-preamble";
 import { focusEditorNormalMode } from "../lib/editor-focus";
 import type { AssetMeta, FolderColorId, FolderEntry, FolderIconId, NoteFolder, NoteMeta } from "@shared/ipc";
@@ -85,6 +89,8 @@ import {
   noteFolderSubpath,
   resolveFavoriteItems,
   sidebarRevealTarget,
+  sidebarNoteLabel,
+  toProjectRelativePath,
   type FavoriteItem,
 } from "../lib/vault-layout";
 import { resolveFolderPath } from "@shared/system-folder-paths";
@@ -102,7 +108,7 @@ import {
 } from "../lib/sidebar-idx-counter";
 import { manualOrderCompare, parentDirOf } from "../lib/manual-order";
 import { resolveSystemFolderLabels } from "../lib/system-folder-labels";
-import { assetTabPath } from "../lib/asset-tabs";
+import { assetPathFromTab, assetTabPath } from "../lib/asset-tabs";
 import {
   csvPathForFormDir,
   csvPathFromDatabaseTab,
@@ -111,6 +117,7 @@ import {
   isFormDirName,
 } from "@shared/databases";
 import { isExcalidrawPath } from "@shared/excalidraw";
+import { isMermaidPath } from '@shared/ipc';
 import {
   FolderGlyphIcon,
   iconOptionById,
@@ -166,7 +173,7 @@ export function getPublishedNoteContextMenuItems({
 }): ContextMenuItem[] {
   const items: ContextMenuItem[] = [
     {
-      label: published ? "Manage published note…" : "Publish note…",
+      label: published ? tr('editor.managePublishedNote') : tr('editor.publishNote'),
       icon: <LinkIcon />,
       onSelect: onManage,
     },
@@ -174,7 +181,7 @@ export function getPublishedNoteContextMenuItems({
 
   if (published) {
     items.push({
-      label: "Unpublish note",
+      label: tr('editor.unpublishNote'),
       danger: true,
       onSelect: onUnpublish,
     });
@@ -439,8 +446,11 @@ function RootFolderDropTarget({
   );
 }
 
-export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
-  const panelOpen = useStore((s) => s.sidebarOpen);
+export function Sidebar({ narrow, hostProject }: { narrow: boolean; hostProject?: ProjectBrand }): JSX.Element {
+  useLiveLocale()
+
+  const sessions = useStore(s => s.sidebarPanel === 'sessions');
+  const panelOpen = useStore((s) => s.sidebarOpen && !s.projectDirectoryOpen);
   const [panelTab, setPanelTab] = useState<'files' | 'recent' | 'tags'>(() => {
     try { const value = localStorage.getItem('zen:knowledge-panel-tab'); return value === 'recent' || value === 'tags' ? value : 'files'; } catch { return 'files'; }
   });
@@ -524,6 +534,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
   const sidebarWidth = useStore((s) => s.sidebarWidth);
   const setSidebarWidth = useStore((s) => s.setSidebarWidth);
   const noteSortOrder = useStore((s) => s.noteSortOrder);
+  const labelMode = useStore((s) => s.sidebarNoteLabelMode);
   const manualNoteOrder = useStore((s) => s.manualNoteOrder);
   const setNoteSortOrder = useStore((s) => s.setNoteSortOrder);
   const groupByKind = useStore((s) => s.groupByKind);
@@ -570,7 +581,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
   // cannot.
   const canRenameCurrentVault = canRenameVault({ vault, workspaceMode });
   const absolutePathLabel =
-    workspaceMode === "remote" ? "Copy Server Path" : "Copy Absolute Path";
+    workspaceMode === "remote" ? tr('editor.copyServerPath') : tr('editor.copyAbsolutePath');
   const canManageAssetFiles =
     window.zen.getAppInfo().runtime === "desktop" &&
     workspaceMode !== "remote" &&
@@ -872,7 +883,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
     ): Promise<void> => {
       if (folder !== targetFolder) {
         throw new Error(
-          "Folders can only be moved within the same top-level folder.",
+          tr('editor.foldersCanOnlyBeMovedWithinThe'),
         );
       }
       if (!subpath) return; // top-level folder can't be moved
@@ -880,7 +891,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
       const nextSubpath = targetSubpath ? `${targetSubpath}/${leaf}` : leaf;
       if (nextSubpath === subpath) return;
       if ((nextSubpath + "/").startsWith(subpath + "/")) {
-        throw new Error("Cannot move a folder into itself.");
+        throw new Error(tr('editor.cannotMoveAFolderIntoItself'));
       }
       await renameFolderAction(folder, subpath, nextSubpath);
     };
@@ -1010,8 +1021,13 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
   // Sibling servers listed by the deployment (Web only). Each opens in a new
   // tab on the host already in use; an older server without /peers lists none.
   const [peerProjects, setPeerProjects] = useState<PeerProject[]>([]);
+  const [legacyBrand, setLegacyBrand] = useState<ProjectBrand>();
+  const multiProject = webWorkspace.mode === 'multi-project';
+  const currentProject = multiProject ? hostProject : legacyBrand;
   const refreshPeerProjects = useCallback(async (): Promise<void> => {
+    if (multiProject) return;
     if (!window.zen.listPeerProjects) return;
+    void legacyProjectBrand().then(setLegacyBrand).catch(() => setLegacyBrand(undefined));
     try {
       setPeerProjects(await window.zen.listPeerProjects());
     } catch {
@@ -1019,7 +1035,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
     }
   }, []);
   const hasPeerProjects = peerProjects.some((peer) => !peer.current);
-  const canOpenVaultMenu = canSwitchVaults || hasPeerProjects;
+  const canOpenVaultMenu = !multiProject && (canSwitchVaults || hasPeerProjects);
 
   useEffect(() => {
     if (canSwitchLocalVaults) void refreshLocalVaults();
@@ -1405,14 +1421,14 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
       case "created-asc":
         return (a: NoteMeta, b: NoteMeta) => a.createdAt - b.createdAt;
       case "name-asc":
-        return (a: NoteMeta, b: NoteMeta) => naturalCompare(a.title, b.title);
+        return (a, b) => naturalCompare(sidebarNoteLabel(a, labelMode), sidebarNoteLabel(b, labelMode));
       case "name-desc":
-        return (a: NoteMeta, b: NoteMeta) => naturalCompare(b.title, a.title);
+        return (a, b) => naturalCompare(sidebarNoteLabel(b, labelMode), sidebarNoteLabel(a, labelMode));
       case "updated-desc":
       default:
         return (a: NoteMeta, b: NoteMeta) => b.updatedAt - a.updatedAt;
     }
-  }, [noteSortOrder, manualNoteOrder]);
+  }, [noteSortOrder, manualNoteOrder, labelMode]);
 
   /** All folder keys currently present in the tree, for expand/collapse-all. */
   const allFolderKeys = useMemo(() => {
@@ -1424,12 +1440,17 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
         walk(folder, child);
       }
     };
-    keys.push("inbox:");
-    walk("inbox", trees.inbox);
+    for (const folder of ["inbox", "quick", "archive", "trash"] as const) {
+      keys.push(`${folder}:`);
+      walk(folder, trees[folder]);
+    }
     return keys;
   }, [trees]);
 
-  const collapseAll = (): void => setCollapsed(new Set(allFolderKeys));
+  const collapseAll = (): void => {
+    useStore.setState({ dateNavExpanded: [] });
+    setCollapsed(new Set(allFolderKeys));
+  };
   const expandAll = (): void => setCollapsed(new Set());
 
   /**
@@ -1441,15 +1462,12 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
    * can feel inert unless the note happens to live inside a currently
    * collapsed folder.
    */
-  // A database tab is a zen:// virtual path wrapping a real data.csv path;
-  // unwrap it so the reveal can walk to the .base folder row. Other zen://
-  // tabs (assets, tasks, help...) have no place in the tree and stay out.
-  const activePath =
-    selectedPath && !selectedPath.startsWith("zen://")
-      ? selectedPath
-      : csvPathFromDatabaseTab(selectedPath);
+  // A workspace can restore the active tab before either index is loaded.
+  const activePath = assetPathFromTab(selectedPath) ?? csvPathFromDatabaseTab(selectedPath) ??
+    (selectedPath && !/^(zen:\/\/|ext:)/.test(selectedPath) ? selectedPath : null);
+  const indexReady = assetPathFromTab(selectedPath) ? assetFiles.length > 0 : notes.length > 0;
   useEffect(() => {
-    if (!autoReveal || !activePath) return;
+    if (!autoReveal || !activePath || !panelOpen || panelTab !== 'files') return;
     const startedAt = performance.now();
     // Classified through the same settings-aware helpers the tree uses; see
     // sidebarRevealTarget for why the raw path's first segment is not the
@@ -1515,7 +1533,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
       cancelAnimationFrame(raf1);
       cancelAnimationFrame(raf2);
     };
-  }, [autoReveal, activePath, selectedPath, setCollapsedFoldersAction]);
+  }, [autoReveal, activePath, selectedPath, panelOpen, panelTab, indexReady, setCollapsedFoldersAction]);
 
   const [activeBodyTagSnapshot, setActiveBodyTagSnapshot] = useState<{
     path: string;
@@ -1584,24 +1602,25 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
   // Aggregate hashtags across non-trash notes. The active note's live
   // body is parsed only while it has unsaved edits; clean notes use the
   // indexed tags from note metadata and never reparse large bodies on open.
+  const [tagsByCount, setTagsByCount] = useState(false);
   const tags = useMemo(() => {
     const startedAt = performance.now();
     const counter = new Map<string, number>();
     const liveActivePath = activeBodyTagSnapshot?.path ?? null;
     const liveActiveTags = activeBodyTagSnapshot?.tags ?? null;
     for (const n of notes) {
-      if (n.folder === "trash") continue;
+      if (n.folder === "trash" || n.type === 'mermaid' || isMermaidPath(n.path)) continue;
       const list =
         liveActivePath === n.path && liveActiveTags ? liveActiveTags : n.tags;
       for (const t of list) counter.set(t, (counter.get(t) ?? 0) + 1);
     }
-    const next = [...counter.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+    const next = [...counter.entries()].sort((a, b) => (tagsByCount ? b[1] - a[1] : 0) || a[0].localeCompare(b[0]));
     recordRendererPerf("sidebar.tags", performance.now() - startedAt, {
       notes: notes.length,
       tags: next.length,
     });
     return next;
-  }, [activeBodyTagSnapshot, notes]);
+  }, [activeBodyTagSnapshot, notes, tagsByCount]);
 
   // Nested-tag tree (#439): group the flat `[tag, count]` list on `/` and flatten
   // back to the rows visible given the collapsed set. Falls back to nothing when
@@ -1611,8 +1630,8 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
     [collapsedTagNodes],
   );
   const visibleTagRows = useMemo(
-    () => (nestedTags ? flattenTagTree(buildTagTree(tags), collapsedTagSet) : []),
-    [nestedTags, tags, collapsedTagSet],
+    () => (nestedTags ? flattenTagTree(compactTagTree(tags, tagsByCount), collapsedTagSet) : []),
+    [nestedTags, tags, tagsByCount, collapsedTagSet],
   );
 
   const bulkSelectionMenuItems = useMemo<ContextMenuItem[] | null>(() => {
@@ -1661,7 +1680,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
 
     if (selectedNoteMetas.length > 0 && tabsEnabled) {
       items.push({
-        label: `Open ${selectedNoteMetas.length} note${selectedNoteMetas.length === 1 ? "" : "s"} in Tabs`,
+        label: tr('editor.open0Note1InTabs', {0: selectedNoteMetas.length, 1: selectedNoteMetas.length === 1 ? "" : "s"}),
         onSelect: async () => {
           for (const note of selectedNoteMetas) {
             await openNoteInTab(note.path);
@@ -1672,7 +1691,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
 
     if (liveNotes.length > 0) {
       items.push({
-        label: `Move ${liveNotes.length} note${liveNotes.length === 1 ? "" : "s"}…`,
+        label: tr('editor.move0Note1', {0: liveNotes.length, 1: liveNotes.length === 1 ? "" : "s"}),
         onSelect: async () => {
           if (await runNoteBatchAction(liveNotes.map(note => note.path), "move")) clearSelection();
         },
@@ -1681,7 +1700,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
 
     if (archivableNotes.length > 0) {
       items.push({
-        label: `Move ${archivableNotes.length} note${archivableNotes.length === 1 ? "" : "s"} to ${folderLabels.archive}`,
+        label: tr('editor.move0Note1To2', {0: archivableNotes.length, 1: archivableNotes.length === 1 ? "" : "s", 2: folderLabels.archive}),
         icon: <ArchiveIcon />,
         onSelect: async () => {
           if (await runNoteBatchAction(archivableNotes.map(note => note.path), "archive")) clearSelection();
@@ -1691,7 +1710,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
 
     if (archivedNotes.length > 0) {
       items.push({
-        label: `Move ${archivedNotes.length} archived note${archivedNotes.length === 1 ? "" : "s"} to ${folderLabels.inbox}`,
+        label: tr('editor.move0ArchivedNote1To2', {0: archivedNotes.length, 1: archivedNotes.length === 1 ? "" : "s", 2: folderLabels.inbox}),
         icon: <ArrowUpRightIcon />,
         onSelect: async () => {
           if (await runNoteBatchAction(archivedNotes.map(note => note.path), "restore")) clearSelection();
@@ -1701,7 +1720,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
 
     if (liveNotes.length > 0) {
       items.push({
-        label: `Move ${liveNotes.length} note${liveNotes.length === 1 ? "" : "s"} to ${folderLabels.trash}`,
+        label: tr('editor.move0Note1To2', {0: liveNotes.length, 1: liveNotes.length === 1 ? "" : "s", 2: folderLabels.trash}),
         icon: <TrashIcon />,
         danger: true,
         onSelect: async () => {
@@ -1712,14 +1731,14 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
 
     if (trashedNotes.length > 0) {
       items.push({
-        label: `Restore ${trashedNotes.length} note${trashedNotes.length === 1 ? "" : "s"}`,
+        label: tr('editor.restore0Note1', {0: trashedNotes.length, 1: trashedNotes.length === 1 ? "" : "s"}),
         icon: <ArrowUpRightIcon />,
         onSelect: async () => {
           if (await runNoteBatchAction(trashedNotes.map(note => note.path), "restore")) clearSelection();
         },
       });
       items.push({
-        label: `Delete ${trashedNotes.length} note${trashedNotes.length === 1 ? "" : "s"} permanently`,
+        label: tr('editor.delete0Note1Permanently', {0: trashedNotes.length, 1: trashedNotes.length === 1 ? "" : "s"}),
         icon: <TrashIcon />,
         danger: true,
         onSelect: async () => {
@@ -1730,7 +1749,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
 
     if (rootMoveFolders.length > 0) {
       items.push({
-        label: `Move ${rootMoveFolders.length} folder${rootMoveFolders.length === 1 ? "" : "s"} to vault root`,
+        label: tr('editor.move0Folder1ToVaultRoot', {0: rootMoveFolders.length, 1: rootMoveFolders.length === 1 ? "" : "s"}),
         onSelect: async () => {
           try {
             for (const folder of rootMoveFolders) {
@@ -1748,13 +1767,13 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
 
     if (selectedFolderItems.length > 0) {
       items.push({
-        label: `Delete ${selectedFolderItems.length} folder${selectedFolderItems.length === 1 ? "" : "s"}…`,
+        label: tr('editor.delete0Folder1', {0: selectedFolderItems.length, 1: selectedFolderItems.length === 1 ? "" : "s"}),
         danger: true,
         onSelect: async () => {
           const ok = await confirmApp({
-            title: `Delete ${selectedFolderItems.length} folder${selectedFolderItems.length === 1 ? "" : "s"} and everything inside?`,
-            description: "This cannot be undone.",
-            confirmLabel: "Delete folders",
+            title: tr('editor.delete0Folder1AndEverythingInside', {0: selectedFolderItems.length, 1: selectedFolderItems.length === 1 ? "" : "s"}),
+            description: tr('editor.thisCannotBeUndone'),
+            confirmLabel: tr('editor.deleteFolders'),
             danger: true,
           });
           if (!ok) return;
@@ -1773,9 +1792,9 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
     if (paths.length > 0) {
       items.push({ kind: "separator" });
       items.push({
-        label: "Copy Paths",
+        label: tr('editor.copyPaths'),
         onSelect: async () => {
-          window.zen.clipboardWriteText(paths.join("\n"));
+          window.zen.clipboardWriteText(paths.map((path) => toProjectRelativePath(path, vaultSettings)).join("\n"));
         },
       });
     }
@@ -1817,13 +1836,13 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
     // Reset lives inside each picker now (shown when a custom value is set).
     const iconItems: ContextMenuItem[] = [
       {
-        label: "Change icon…",
+        label: tr('editor.changeIcon'),
         onSelect: async () => {
           openIconPicker(iconKey, label);
         },
       },
       {
-        label: "Change color…",
+        label: tr('editor.changeColor'),
         onSelect: async () => {
           openColorPicker(iconKey, label);
         },
@@ -1833,7 +1852,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
     if (folder === "trash" && isTop) {
       return [
         {
-          label: `Empty ${folderLabels.trash}…`,
+          label: tr('editor.empty0', {0: folderLabels.trash}),
           icon: <TrashIcon />,
           danger: true,
           disabled: trashCount === 0,
@@ -1850,7 +1869,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
     // mouse-only (Discord report: the m menu had no way to open the grid).
     if (!isTop && isFormDirName(subpath.split("/").slice(-1)[0])) {
       items.push({
-        label: "Open database",
+        label: tr('editor.openDatabase'),
         icon: <DatabaseIcon />,
         onSelect: async () => {
           const csvPath = csvPathForFormDir(
@@ -1861,27 +1880,28 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
       });
     }
     items.push(
-      { label: "New canvas", disabled: !window.zen.createCanvas, onSelect: () => createCanvas(folder, subpath) },
+      { label: tr('editor.newCanvas'), disabled: !window.zen.createCanvas, onSelect: () => createCanvas(folder, subpath) },
+      { label: tr('editor.newMermaidDiagram'), onSelect: () => useStore.getState().createMermaidAndOpen(folder, subpath) },
       {
-        label: "New note",
+        label: tr('editor.newNote'),
         onSelect: async () => {
           await createAndOpen(folder, subpath, { focusTitle: true });
         },
       },
       {
-        label: "New drawing",
+        label: tr('editor.newDrawing'),
         onSelect: async () => {
           await createDrawingAndOpen(folder, subpath);
         },
       },
       {
-        label: "New from template",
+        label: tr('editor.newFromTemplate'),
         onSelect: () => {
           openTemplatePaletteForFolder(folder, subpath);
         },
       },
       {
-        label: "New database",
+        label: tr('editor.newDatabase'),
         onSelect: async () => {
           await createDatabase(folder, subpath);
         },
@@ -1889,7 +1909,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
     );
     if (folder === "quick" && isTop) {
       items.push({
-        label: "Open as Tab",
+        label: tr('editor.openAsTab'),
         onSelect: async () => {
           await openQuickNotesView();
         },
@@ -1897,7 +1917,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
     }
     if (folder === "archive" && isTop) {
       items.push({
-        label: "Open as Tab",
+        label: tr('editor.openAsTab'),
         onSelect: async () => {
           await openArchiveView();
         },
@@ -1906,14 +1926,14 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
     // Quick Notes is a flat folder — no nested subfolders allowed.
     if (folder !== "quick") {
       items.push({
-        label: "New folder",
+        label: tr('editor.newFolder'),
         onSelect: async () => {
           const name = await promptApp({
-            title: `New folder inside "${label}"`,
-            placeholder: "Folder name",
-            okLabel: "Create",
+            title: tr('editor.newFolderInside0', {0: label}),
+            placeholder: tr('editor.folderName'),
+            okLabel: tr('settings.create'),
             validate: (v) => {
-              if (v.includes("/")) return 'Folder name cannot contain "/"';
+              if (v.includes("/")) return tr('editor.folderNameCannotContain');
               return null;
             },
           });
@@ -1935,13 +1955,13 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
       const favKey = favoriteFolderKey(folder, subpath);
       const isFav = vaultSettings.favorites.includes(favKey);
       items.push({
-        label: isFav ? "Remove from Favorites" : "Add to Favorites",
+        label: isFav ? tr('editor.removeFromFavorites') : tr('editor.addToFavorites'),
         onSelect: async () => {
           await toggleFavorite(favKey);
         },
       });
       items.push({
-        label: "Duplicate",
+        label: tr('editor.duplicate'),
         onSelect: async () => {
           try {
             await duplicateFolderAction(folder, subpath);
@@ -1952,7 +1972,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
       });
       if (primaryNotesAtRoot && folder === "inbox" && subpath.includes("/")) {
         items.push({
-          label: "Move to vault root",
+          label: tr('editor.moveToVaultRoot'),
           onSelect: async () => {
             const leaf = subpath.split("/").slice(-1)[0];
             if (!leaf || leaf === subpath) return;
@@ -1971,7 +1991,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
     items.push({ kind: "separator" });
     if (canRevealInFileManager) {
       items.push({
-        label: "Reveal in File Manager",
+        label: tr('editor.revealInFileManager'),
         onSelect: async () => {
           await revealFolderAction(folder, subpath);
         },
@@ -1982,7 +2002,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
         )
       ) {
         items.push({
-          label: "Reveal Original Location",
+          label: tr('editor.revealOriginalLocation'),
           icon: <ArrowUpRightIcon />,
           onSelect: async () => {
             await window.zen.revealFolderTarget(folder, subpath);
@@ -1991,11 +2011,11 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
       }
     }
     items.push({
-      label: "Copy Path",
+      label: tr('editor.copyPath'),
       onSelect: async () => {
         // Vault-relative POSIX path (e.g. `inbox/Work/Research`).
         const rel = vaultRelativeFolderPath(folder, subpath, vaultSettings);
-        window.zen.clipboardWriteText(rel);
+        window.zen.clipboardWriteText(toProjectRelativePath(rel, vaultSettings));
       },
     });
     items.push({
@@ -2030,13 +2050,13 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
       ).includes(tasksExcludeRelDir);
       items.push({ kind: "separator" });
       items.push({
-        label: taskFolder ? "Stop Using as Task Folder" : "Use as Task Folder",
+        label: taskFolder ? tr('editor.stopUsingAsTaskFolder') : tr('editor.useAsTaskFolder'),
         onSelect: async () => {
           await toggleTasksIncludedFolder(tasksExcludeRelDir);
         },
       });
       items.push({
-        label: tasksExcluded ? "Include in Tasks" : "Exclude from Tasks",
+        label: tasksExcluded ? tr('editor.includeInTasks') : tr('editor.excludeFromTasks'),
         onSelect: async () => {
           await toggleTasksExcludedFolder(tasksExcludeRelDir);
         },
@@ -2048,17 +2068,17 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
       const leafName = subpath.split("/").slice(-1)[0];
       const isDb = isFormDirName(leafName);
       items.push({
-        label: "Rename…",
+        label: tr('editor.rename'),
         onSelect: async () => {
           const leaf = leafName;
           // A database folder renames by its title; the `.base` suffix is part of
           // the folder name and must be preserved. (#185)
           const next = await promptApp({
-            title: isDb ? "Rename database" : "Rename folder",
+            title: isDb ? tr('editor.renameDatabase') : tr('editor.renameFolder'),
             initialValue: isDb ? formTitleFromDir(leaf) : leaf,
-            okLabel: "Rename",
+            okLabel: tr('editor.rename2'),
             validate: (v) => {
-              if (v.includes("/")) return "Use only a leaf name";
+              if (v.includes("/")) return tr('editor.useOnlyALeafName');
               return null;
             },
           });
@@ -2077,16 +2097,16 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
         },
       });
       items.push({
-        label: isDb ? "Delete database…" : "Delete folder…",
+        label: isDb ? tr('editor.deleteDatabase') : tr('editor.deleteFolder'),
         danger: true,
         onSelect: async () => {
           const label = isDb ? formTitleFromDir(leafName) : subpath;
           const ok = await confirmApp({
             title: isDb
-              ? `Delete the "${label}" database and all its records?`
-              : `Delete "${label}" and everything inside it?`,
-            description: "This cannot be undone.",
-            confirmLabel: isDb ? "Delete database" : "Delete folder",
+              ? tr('editor.deleteThe0DatabaseAndAllIts', {0: label})
+              : tr('editor.delete0AndEverythingInsideIt', {0: label}),
+            description: tr('editor.thisCannotBeUndone'),
+            confirmLabel: isDb ? tr('editor.deleteDatabase2') : tr('editor.deleteFolder2'),
             danger: true,
           });
           if (!ok) return;
@@ -2136,15 +2156,16 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
   // Items for the empty-area (vault root) context menu.
   const rootMenuItems = useMemo<ContextMenuItem[]>(
     () => [
-      { label: "New canvas", disabled: !window.zen.createCanvas, onSelect: () => createCanvas() },
+      { label: tr('editor.newCanvas'), disabled: !window.zen.createCanvas, onSelect: () => createCanvas() },
+      { label: tr('editor.newMermaidDiagram'), onSelect: () => useStore.getState().createMermaidAndOpen() },
       {
-        label: "New note",
+        label: tr('editor.newNote'),
         onSelect: async () => {
           await createAndOpen("inbox", "", { focusTitle: true });
         },
       },
       {
-        label: "New note (choose folder)",
+        label: tr('editor.newNoteChooseFolder'),
         onSelect: () => {
           const state = useStore.getState();
           const target = defaultNewNoteTarget(state.activeNote, state.vaultSettings);
@@ -2152,31 +2173,31 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
         },
       },
       {
-        label: "New drawing",
+        label: tr('editor.newDrawing'),
         onSelect: async () => {
           await newDrawing();
         },
       },
       {
-        label: "New from template",
+        label: tr('editor.newFromTemplate'),
         onSelect: () => {
           openTemplatePaletteForFolder("inbox", "");
         },
       },
       {
-        label: "New database",
+        label: tr('editor.newDatabase'),
         onSelect: async () => {
           await newDatabase();
         },
       },
       {
-        label: "New folder",
+        label: tr('editor.newFolder'),
         onSelect: async () => {
           const name = await promptApp({
-            title: "New folder at the vault root",
-            placeholder: "Folder name",
-            okLabel: "Create",
-            validate: (v) => (v.includes("/") ? 'Folder name cannot contain "/"' : null),
+            title: tr('editor.newFolderAtTheVaultRoot'),
+            placeholder: tr('editor.folderName'),
+            okLabel: tr('settings.create'),
+            validate: (v) => (v.includes("/") ? tr('editor.folderNameCannotContain') : null),
           });
           const clean = name?.trim().replace(/^\/+|\/+$/g, "");
           if (!clean) return;
@@ -2203,7 +2224,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
     }
     const items: ContextMenuItem[] = [
       {
-        label: "Open",
+        label: tr('editor.open'),
         onSelect: async () => {
           await selectNote(n.path);
         },
@@ -2211,7 +2232,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
     ];
     if (tabsEnabled) {
       items.push({
-        label: "Open in New Tab",
+        label: tr('editor.openInNewTab'),
         onSelect: async () => {
           await openNoteInTab(n.path);
         },
@@ -2220,20 +2241,20 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
     if (n.folder !== "trash") {
       const isFav = vaultSettings.favorites.includes(n.path);
       items.push({
-        label: isFav ? "Remove from Favorites" : "Add to Favorites",
+        label: isFav ? tr('editor.removeFromFavorites') : tr('editor.addToFavorites'),
         onSelect: async () => {
           await toggleFavorite(n.path);
         },
       });
       items.push({
-        label: "Rename…",
+        label: tr('editor.rename'),
         onSelect: async () => {
           const next = await promptApp({
-            title: "Rename note",
+            title: tr('editor.renameNote'),
             initialValue: n.title,
-            okLabel: "Rename",
+            okLabel: tr('editor.rename2'),
             validate: (v) => {
-              if (/[\\/]/.test(v)) return "Title cannot contain / or \\";
+              if (/[\\/]/.test(v)) return tr('editor.titleCannotContainOr');
               return null;
             },
           });
@@ -2242,7 +2263,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
         },
       });
       items.push({
-        label: "Move…",
+        label: tr('editor.move'),
         onSelect: async () => {
           const state = useStore.getState();
           const vocabulary = moveNoteVocabulary(state.vaultSettings, state.systemFolderLabels, allFolders);
@@ -2254,7 +2275,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
         },
       });
       items.push({
-        label: "Duplicate",
+        label: tr('editor.duplicate'),
         onSelect: async () => {
           const meta = await window.zen.duplicateNote(n.path);
           await refreshNotes();
@@ -2278,10 +2299,10 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
             },
             onUnpublish: async () => {
               const confirmed = await confirmApp({
-                title: `Unpublish ${n.title}?`,
+                title: tr('editor.unpublish0', {0: n.title}),
                 description:
-                  "The public link will stop working. Your local and synced note are not changed.",
-                confirmLabel: "Unpublish",
+                  tr('editor.thePublicLinkWillStopWorkingYour'),
+                confirmLabel: tr('editor.unpublish'),
                 danger: true,
               });
               if (!confirmed) return;
@@ -2296,14 +2317,14 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
                 notifyPublishedNoteChanged({ notePath: n.path, url: null });
                 useToastStore
                   .getState()
-                  .addToast("Note unpublished.", "success");
+                  .addToast(tr('editor.noteUnpublished'), "success");
               } catch (error) {
                 useToastStore
                   .getState()
                   .addToast(
                     error instanceof Error
                       ? error.message
-                      : "ZenNotes could not unpublish this note.",
+                      : tr('editor.zennotesCouldNotUnpublishThisNote'),
                     "error",
                   );
               }
@@ -2313,29 +2334,29 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
       }
       items.push({ kind: "separator" });
       items.push({
-        label: "Change icon…",
+        label: tr('editor.changeIcon'),
         onSelect: async () => {
           openIconPicker(n.path, n.title);
         },
       });
       items.push({
-        label: "Change color…",
+        label: tr('editor.changeColor'),
         onSelect: async () => {
           openColorPicker(n.path, n.title);
         },
       });
     }
     items.push({
-      label: "Copy as Wikilink",
+      label: tr('editor.copyAsWikilink'),
       onSelect: async () => {
         window.zen.clipboardWriteText(`[[${n.title}]]`);
       },
     });
     items.push({
-      label: "Copy Path",
+      label: tr('editor.copyPath'),
       onSelect: async () => {
         // Vault-relative POSIX path (what wikilinks and IPC use).
-        window.zen.clipboardWriteText(n.path);
+        window.zen.clipboardWriteText(toProjectRelativePath(n.path, useStore.getState().vaultSettings));
       },
     });
     items.push({
@@ -2351,21 +2372,21 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
       },
     });
     items.push({
-      label: "Open in Floating Window",
+      label: tr('editor.openInFloatingWindow'),
       onSelect: async () => {
         await window.zen.openNoteWindow(n.path);
       },
     });
     if (canRevealInFileManager) {
       items.push({
-        label: "Reveal in File Manager",
+        label: tr('editor.revealInFileManager'),
         onSelect: async () => {
           await window.zen.revealNote(n.path);
         },
       });
       if (n.isSymlink) {
         items.push({
-          label: "Reveal Original Location",
+          label: tr('editor.revealOriginalLocation'),
           icon: <ArrowUpRightIcon />,
           onSelect: async () => {
             await window.zen.revealNoteTarget(n.path);
@@ -2383,7 +2404,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
         },
       });
       items.push({
-        label: `Move to ${folderLabels.trash}`,
+        label: tr('editor.moveTo0', {0: folderLabels.trash}),
         icon: <TrashIcon />,
         danger: true,
         onSelect: async () => {
@@ -2392,14 +2413,14 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
       });
     } else if (n.folder === "archive") {
       items.push({
-        label: `Move to ${folderLabels.inbox}`,
+        label: tr('editor.moveTo0', {0: folderLabels.inbox}),
         icon: <ArrowUpRightIcon />,
         onSelect: async () => {
           await runNoteLifecycleAction(n.path, "restore");
         },
       });
       items.push({
-        label: `Move to ${folderLabels.trash}`,
+        label: tr('editor.moveTo0', {0: folderLabels.trash}),
         icon: <TrashIcon />,
         danger: true,
         onSelect: async () => {
@@ -2408,14 +2429,14 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
       });
     } else {
       items.push({
-        label: "Restore",
+        label: tr('editor.restore'),
         icon: <ArrowUpRightIcon />,
         onSelect: async () => {
           await runNoteLifecycleAction(n.path, "restore");
         },
       });
       items.push({
-        label: "Delete Permanently",
+        label: tr('editor.deletePermanently'),
         icon: <TrashIcon />,
         danger: true,
         onSelect: async () => {
@@ -2466,28 +2487,28 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
 
     const items: ContextMenuItem[] = [
       {
-        label: "Open",
+        label: tr('editor.open'),
         onSelect: openAsset,
       },
       {
-        label: "Open in New Tab",
+        label: tr('editor.openInNewTab'),
         onSelect: openAsset,
       },
     ];
 
     if (canManageAssetFiles) {
       items.push({
-        label: "Rename…",
+        label: tr('editor.rename'),
         onSelect: async () => {
           const next = await promptApp({
-            title: "Rename asset",
+            title: tr('editor.renameAsset'),
             initialValue: asset.name,
-            okLabel: "Rename",
+            okLabel: tr('editor.rename2'),
             validate: (value) => {
               const clean = value.trim();
-              if (!clean) return "Asset name is required";
-              if (/[\\/]/.test(clean)) return "Use only a file name";
-              if (/\.md$/i.test(clean)) return "Use note actions for markdown notes";
+              if (!clean) return tr('editor.assetNameIsRequired');
+              if (/[\\/]/.test(clean)) return tr('editor.useOnlyAFileName');
+              if (/\.md$/i.test(clean)) return tr('editor.useNoteActionsForMarkdownNotes');
               return null;
             },
           });
@@ -2496,7 +2517,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
         },
       });
       items.push({
-        label: "Move…",
+        label: tr('editor.move'),
         onSelect: async () => {
           const value = await promptApp(buildMoveAssetPrompt(currentDir));
           if (value === null) return;
@@ -2506,7 +2527,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
         },
       });
       items.push({
-        label: "Duplicate",
+        label: tr('editor.duplicate'),
         onSelect: async () => {
           await window.zen.duplicateAsset(asset.path);
           await refreshAssets();
@@ -2515,15 +2536,15 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
     }
 
     items.push({
-      label: "Copy as Embed",
+      label: tr('editor.copyAsEmbed'),
       onSelect: async () => {
         window.zen.clipboardWriteText(`![[${asset.path}]]`);
       },
     });
     items.push({
-      label: "Copy Path",
+      label: tr('editor.copyPath'),
       onSelect: async () => {
-        window.zen.clipboardWriteText(asset.path);
+        window.zen.clipboardWriteText(toProjectRelativePath(asset.path, useStore.getState().vaultSettings));
       },
     });
     items.push({
@@ -2535,7 +2556,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
 
     if (canRevealInFileManager) {
       items.push({
-        label: "Reveal in File Manager",
+        label: tr('editor.revealInFileManager'),
         onSelect: async () => {
           await window.zen.revealNote(asset.path);
         },
@@ -2545,15 +2566,15 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
     if (canDeleteAssets) {
       items.push({ kind: "separator" });
       items.push({
-        label: "Delete Asset…",
+        label: tr('editor.deleteAsset'),
         icon: <TrashIcon />,
         danger: true,
         onSelect: async () => {
           const ok = await confirmApp({
-            title: `Delete ${asset.name}?`,
+            title: tr('editor.delete0', {0: asset.name}),
             description:
-              "This removes the file from the vault. Notes that embed it will keep the link, but the media will no longer render.",
-            confirmLabel: "Delete asset",
+              tr('editor.thisRemovesTheFileFromTheVault'),
+            confirmLabel: tr('editor.deleteAsset2'),
             danger: true,
           });
           if (!ok) return;
@@ -2585,34 +2606,34 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
       tagsViewActive && selectedTags.length > 0
         ? [
             ...(selectedTags.includes(tag)
-              ? [{ label: `Deselect #${tag}`, onSelect: () => toggleTagSelection(tag) }]
+              ? [{ label: tr('editor.deselect0', {0: tag}), onSelect: () => toggleTagSelection(tag) }]
               : []),
             ...(selectedTags.length > 1
-              ? [{ label: "Unselect others", onSelect: () => setSelectedTags([tag]) }]
+              ? [{ label: tr('editor.unselectOthers'), onSelect: () => setSelectedTags([tag]) }]
               : []),
-            { label: "Clear all tags", onSelect: () => setSelectedTags([]) },
+            { label: tr('editor.clearAllTags'), onSelect: () => setSelectedTags([]) },
             { kind: "separator" },
           ]
         : [];
     return [
       ...selectionItems,
       {
-        label: `Copy #${tag}`,
+        label: tr('editor.copy0', {0: tag}),
         onSelect: async () => {
-          await navigator.clipboard.writeText(`#${tag}`);
+          await window.zen.clipboardWriteText(`#${tag}`);
         },
       },
       {
-        label: "Rename tag…",
+        label: tr('editor.renameTag'),
         onSelect: async () => {
           const next = await promptApp({
-            title: `Rename #${tag}`,
+            title: tr('editor.rename0', {0: tag}),
             initialValue: tag,
-            okLabel: "Rename",
+            okLabel: tr('editor.rename2'),
             validate: (v) => {
               const clean = v.replace(/^#/, "").trim();
               if (!/^[a-zA-Z][\w\-/]*$/.test(clean)) {
-                return "Tag must start with a letter and contain only letters, digits, -, _, or /";
+                return tr('editor.tagMustStartWithALetterAnd');
               }
               return null;
             },
@@ -2625,13 +2646,13 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
       },
       { kind: "separator" },
       {
-        label: "Delete tag from all notes",
+        label: tr('editor.deleteTagFromAllNotes'),
         danger: true,
         onSelect: async () => {
           const ok = await confirmApp({
-            title: `Remove #${tag} from every note that contains it?`,
-            description: "The notes themselves are left intact.",
-            confirmLabel: "Remove tag",
+            title: tr('editor.remove0FromEveryNoteThatContains', {0: tag}),
+            description: tr('editor.theNotesThemselvesAreLeftIntact'),
+            confirmLabel: tr('editor.removeTag'),
             danger: true,
           });
           if (!ok) return;
@@ -2654,10 +2675,12 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
 
     if (hasPeerProjects) {
       for (const peer of peerProjects) {
+        const brand = peer.current ? legacyBrand : undefined;
+        const label = brand ? hostProjectLabel(brand) : peer.name;
         items.push({
-          label: peer.name,
-          hint: peer.current ? "Current" : peer.online ? `:${peer.port}` : "Offline",
-          icon: <VaultBadge name={peer.name} size={16} />,
+          label,
+          hint: peer.current ? tr('editor.current') : peer.online ? `:${peer.port}` : tr('editor.offline'),
+          icon: <VaultBadge name={label} seedName={brand?.name} iconUrl={brand?.icon_url} size={16} />,
           disabled: peer.current || !peer.online,
           // Synchronous so the click's user activation still allows the tab.
           onSelect: () => {
@@ -2671,14 +2694,14 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
       }
     } else if (vaultSwitcherEntries.length === 0) {
       items.push({
-        label: "No vaults yet",
+        label: tr('editor.noVaultsYet'),
         disabled: true,
       });
     } else {
       for (const entry of vaultSwitcherEntries) {
         items.push({
           label: entry.name,
-          hint: entry.current ? "Current" : entry.kind === "remote" ? "Remote" : undefined,
+          hint: entry.current ? tr('editor.current') : entry.kind === "remote" ? tr('editor.remote') : undefined,
           icon: <VaultBadge name={entry.name} size={16} />,
           disabled: entry.current || (entry.kind === "remote" && !entry.id),
           onSelect: async () => {
@@ -2695,7 +2718,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
     items.push({ kind: "separator" });
     if (canRenameCurrentVault) {
       items.push({
-        label: "Rename Vault…",
+        label: tr('editor.renameVault'),
         icon: <PencilIcon className="h-4 w-4" />,
         onSelect: async () => {
           await renameVaultWithPrompt();
@@ -2704,7 +2727,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
     }
     if (canCloseCurrentVault) {
       items.push({
-        label: "Close Current Vault",
+        label: tr('editor.closeCurrentVault'),
         icon: <CloseIcon className="h-4 w-4" />,
         onSelect: async () => {
           await closeVault();
@@ -2713,7 +2736,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
     }
     if (canSwitchLocalVaults) {
       items.push({
-        label: "Add Local Vault…",
+        label: tr('editor.addLocalVault'),
         icon: <PlusIcon className="h-4 w-4" />,
         onSelect: async () => {
           await openVaultPicker();
@@ -2722,7 +2745,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
     }
     if (canUseRemoteWorkspaces) {
       items.push({
-        label: "Connect to Remote Vault…",
+        label: tr('editor.connectToRemoteVault'),
         icon: <ArrowUpRightIcon className="h-4 w-4" />,
         onSelect: async () => {
           await connectRemoteWorkspace();
@@ -2731,7 +2754,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
     }
     if (canSwitchLocalVaults) {
       items.push({
-        label: "Open Local Vault in New Window…",
+        label: tr('editor.openLocalVaultInNewWindow'),
         icon: <ArrowUpRightIcon className="h-4 w-4" />,
         onSelect: async () => {
           await window.zen.openVaultWindow();
@@ -2753,6 +2776,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
     openLocalVault,
     openVaultPicker,
     peerProjects,
+    legacyBrand,
     refreshLocalVaults,
     vaultSwitcherEntries,
   ]);
@@ -2879,6 +2903,19 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
     else sidebarCursorAnchorRef.current = anchorSidebarCursor(document, index);
   });
 
+  const pendingFolderReveal = useStore((s) => s.pendingFolderReveal);
+  useLayoutEffect(() => {
+    if (!pendingFolderReveal) return;
+    if (view === pendingFolderReveal) {
+      if (panelTab !== 'files') selectPanelTab('files');
+      lastSidebarPointerAtRef.current = -Infinity;
+      setSelectedSidebarKeys(new Set());
+      setSelectionAnchorKey(null);
+      revealedSelectionRef.current = null;
+    }
+    useStore.setState({ pendingFolderReveal: null });
+  }, [pendingFolderReveal, view, panelTab]);
+
   useEffect(() => {
     // Follow a new selection, never a re-run for the same one. Selecting a
     // folder clears selectedPath, and almost any store update after it (the
@@ -2912,6 +2949,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
 
     // Read live: the layout effect above may have moved the cursor in this
     // very commit, after this render captured sidebarCursorIndex.
+    if (view === pendingFolderReveal && panelTab !== 'files') return;
     const cursorIndex = useStore.getState().sidebarCursorIndex;
     const findTarget = (): HTMLElement | null => {
       if (
@@ -3030,6 +3068,8 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
   }, [
     archiveViewActive,
     isSidebarFocused,
+    panelTab,
+    allFolders,
     quickNotesViewActive,
     selectedPath,
     notes,
@@ -3045,14 +3085,16 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
     <SidebarScrollerContext.Provider value={sidebarScrollRef}>
       <>
         <ActivityBar
-          projectName={headerVaultName}
+          projectName={currentProject ? hostProjectLabel(currentProject) : headerVaultName}
+          projectSeedName={currentProject?.name}
+          projectIconUrl={currentProject?.icon_url}
           canOpenProjectMenu={canOpenVaultMenu}
           openProjectMenu={openVaultSwitcher}
         />
         {narrow && panelOpen && (
           <button
             type="button"
-            aria-label="关闭知识库"
+            aria-label={sessions ? tr('nav.closeSessionList') : tr('editor.closeVault')}
             className="absolute inset-y-0 left-[72px] right-0 z-20 bg-black/[0.55]"
             onClick={closeKnowledgeDrawer}
           />
@@ -3106,9 +3148,10 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
                 closeKnowledgeDrawer();
             }}
           >
+            {sessions ? <SessionsPanel/> : <>
             <header className="flex shrink-0 items-center gap-1 px-3 pb-2">
               <h2 className="min-w-0 flex-1 truncate text-base font-semibold">
-                知识库
+                {tr('nav.library')}
               </h2>
               {(["create", "options"] as const).map((action) => {
                 const idx = idxCounter.current.value++;
@@ -3118,10 +3161,10 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
                     type="button"
                     title={
                       action === "create"
-                        ? "Create… (note, drawing, folder, database)"
-                        : "Knowledge panel options"
+                        ? tr('editor.createNoteDrawingFolderDatabase')
+                        : tr('editor.knowledgePanelOptions')
                     }
-                    aria-label={action === "create" ? "创建" : "知识库选项"}
+                    aria-label={action === "create" ? tr('editor.create') : tr('editor.libraryOptions')}
                     data-sidebar-type={action}
                     data-sidebar-idx={idx}
                     className={`zn-panel-header-button flex h-8 w-8 items-center justify-center rounded-md text-xl [@media(hover:hover)]:hover:bg-paper-200/70 ${vimCursor === idx ? "vim-cursor" : ""}`}
@@ -3149,27 +3192,27 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
             <div className="shrink-0 px-3">
               <button
                 onClick={() => setSearchOpen(true)}
-                title="搜索"
-                aria-label="搜索"
+                title={tr('editor.search')}
+                aria-label={tr('editor.search')}
                 data-sidebar-type="search"
                 data-sidebar-idx={idxCounter.current.value++}
                 className={`flex h-9 w-full items-center gap-2 rounded-lg border border-paper-300 px-2 text-left text-sm text-ink-600 [@media(hover:hover)]:hover:bg-paper-200/70 ${vimCursor === idxCounter.current.value - 1 ? "vim-cursor" : ""}`}
               >
                 <SearchIcon />
-                <span className="flex-1 truncate">搜索</span>
+                <span className="flex-1 truncate">{tr('editor.search')}</span>
                 <kbd className="zn-navigation-key-hint text-2xs">⌘P</kbd>
               </button>
             </div>
             <div
               role="tablist"
-              aria-label="知识库"
+              aria-label={tr('nav.library')}
               className="mx-3 mt-3 flex shrink-0 rounded-lg border border-paper-300 p-0.5"
             >
               {(
                 [
-                  ["files", "文件"],
-                  ["recent", "最近"],
-                  ["tags", "标签"],
+                  ["files", tr('editor.files')],
+                  ["recent", tr('editor.recent')],
+                  ["tags", tr('editor.tags')],
                 ] as const
               ).map(([tab, label]) => {
                 const idx = idxCounter.current.value++;
@@ -3227,26 +3270,25 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
                           <button
                             type="button"
                             onClick={() => dismissRootContentBanner()}
-                            title="Dismiss for this vault"
-                            aria-label="Dismiss"
+                            title={tr('editor.dismissForThisVault')}
+                            aria-label={tr('editor.dismiss')}
                             className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded text-ink-500 [@media(hover:hover)]:hover:bg-current/10 [@media(hover:hover)]:hover:text-ink-800"
                           >
                             <CloseIcon width={12} height={12} />
                           </button>
                           <p className="pr-5 text-xs font-semibold text-ink-900">
-                            Notes at your vault root aren’t shown
+                            {tr('editor.notesAtYourVaultRootArenT')}
                           </p>
                           <p className="mt-1 text-xs leading-5 text-ink-600">
-                            This vault is in{" "}
+                            {tr('editor.thisVaultIsIn')}{" "}
                             <span className="font-medium text-ink-800">
-                              Inbox
+                              {tr('settings.inbox')}
                             </span>{" "}
-                            mode, so top-level files and folders are hidden,
-                            which is intentional for many setups. Switch to{" "}
+                            {tr('editor.modeSoTopLevelFilesAndFolders')}{" "}
                             <span className="font-medium text-ink-800">
-                              Vault root
+                              {tr('settings.vaultRoot')}
                             </span>{" "}
-                            to show them, or dismiss this notice.
+                            {tr('editor.toShowThemOrDismissThisNotice')}
                           </p>
                           <div className="mt-2 flex items-center gap-2">
                             <Button
@@ -3259,14 +3301,14 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
                                 })
                               }
                             >
-                              Switch to Vault root
+                              {tr('editor.switchToVaultRoot')}
                             </Button>
                             <Button
                               variant="ghost"
                               size="sm"
                               onClick={() => dismissRootContentBanner()}
                             >
-                              Dismiss
+                              {tr('editor.dismiss')}
                             </Button>
                           </div>
                         </div>
@@ -3274,7 +3316,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
 
                     {favoriteItems.length > 0 && (
                       <>
-                        <SidebarSectionHeading label="Favorites" />
+                        <SidebarSectionHeading label={tr('editor.favorites')} />
                         {favoriteItems.map((item) => {
                           const idx = idxCounter.current.value++;
                           const vimHighlight = vimCursor === idx;
@@ -3287,7 +3329,8 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
                             return (
                               <FavoriteRow
                                 key={item.key}
-                                label={item.title || "Untitled"}
+                                label={sidebarNoteLabel(item, labelMode)}
+                                tooltip={sidebarNoteLabel(item, labelMode === 'title' ? 'filename' : 'title')}
                                 icon={
                                   customIconId ? (
                                     iconOptionById(customIconId).icon
@@ -3367,7 +3410,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
                       </>
                     )}
 
-                    <SidebarSectionHeading label="Quick access" />
+                    <SidebarSectionHeading label={tr('editor.quickAccess')} />
 
                     <TaskSidebarRow
                       active={tasksViewActive}
@@ -3385,7 +3428,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
                       <TaskSidebarRow
                         active={workflowsViewActive}
                         onClick={() => void openWorkflowsView()}
-                        label="Workflows"
+                        label={tr('settings.workflows')}
                         icon={
                           <WorkflowIcon
                             width={12}
@@ -3407,7 +3450,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
                       <TaskSidebarRow
                         active={atlasViewActive}
                         onClick={() => void openAtlasView()}
-                        label="Atlas"
+                        label={tr('settings.atlas')}
                         icon={
                           <AtlasIcon
                             width={12}
@@ -3462,8 +3505,8 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
                       headerAction={
                         <button
                           type="button"
-                          title={`New note in ${folderLabels.quick} (⇧⌘N)`}
-                          aria-label={`New note in ${folderLabels.quick}`}
+                          title={tr('editor.newNoteIn0N', {0: folderLabels.quick})}
+                          aria-label={tr('editor.newNoteIn0', {0: folderLabels.quick})}
                           onClick={(e) => {
                             e.stopPropagation();
                             const title = resolveQuickNoteTitle(
@@ -3507,7 +3550,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
                     />
 
                     <SidebarSectionHeading
-                      label="Notes"
+                      label={tr('settings.notes')}
                       onDropPayload={
                         primaryNotesAtRoot
                           ? (payload) =>
@@ -3602,15 +3645,19 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
                 {/* Only the selected tab renders indexed rows. */}
                 {panelTab === "tags" && (
                   <div className="pt-1">
-                    <p className="px-2 pb-2 text-xs text-ink-500">
-                      标签 · {tags.length}
-                    </p>
+                    <div className="flex items-center justify-between px-2 pb-2 text-xs text-ink-500">
+                      {tr('editor.tags2')} {tags.length}
+                      <button type="button" aria-pressed={tagsByCount} className="rounded px-1 py-0.5 hover:bg-paper-200"
+                        onClick={() => setTagsByCount(!tagsByCount)}>
+                        {tagsByCount ? tr('editor.sortByFrequency') : tr('editor.sortByName')}
+                      </button>
+                    </div>
                     {nestedTags ? (
                       // #439: hierarchical `/`-separated tags as a collapsible tree.
                       // A leaf (or a real tag) selects on click; a pure grouping node
                       // (no note carries it exactly) toggles instead. The disclosure
                       // triangle always expands/collapses.
-                      <div className="flex flex-col gap-1.5 px-1 pt-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5 px-1 pt-0.5">
                         {visibleTagRows.map((node) => {
                           const hasChildren = node.children.length > 0;
                           const collapsed = collapsedTagSet.has(node.path);
@@ -3630,14 +3677,15 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
                               data-sidebar-tag-real={
                                 node.isTag ? "1" : undefined
                               }
-                              style={{ paddingLeft: `${node.depth * 14}px` }}
-                              className="flex items-center gap-1"
+                              style={hasChildren ? { paddingLeft: `${Math.min(6, node.depth) * 10}px` } : undefined}
+                              className={`flex min-w-0 max-w-full items-center gap-1 ${hasChildren ? 'basis-full border-t border-paper-300 pt-1' : ''}`}
                             >
                               {hasChildren ? (
                                 <button
                                   type="button"
-                                  title={collapsed ? "Expand" : "Collapse"}
-                                  aria-label={collapsed ? "Expand" : "Collapse"}
+                                  title={collapsed ? tr('editor.expand') : tr('editor.collapse')}
+                                  aria-label={collapsed ? tr('editor.expand') : tr('editor.collapse')}
+                                  aria-expanded={!collapsed}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     toggleCollapseTagNode(node.path);
@@ -3661,9 +3709,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
                                     />
                                   </svg>
                                 </button>
-                              ) : (
-                                <span className="h-6 w-4 shrink-0" />
-                              )}
+                              ) : null}
                               {/* A rounded chip keeps each tag reading as a tag (not a
                               file row); real tags are filled, grouping nodes are a
                               fainter chip. (#439) */}
@@ -3827,7 +3873,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
                     />
                     <SystemRow
                       icon={<PaperclipIcon width={16} height={16} />}
-                      label="附件"
+                      label={tr('sessions.attachments')}
                       count={assetCount}
                       active={assetsViewActive}
                       onClick={() => void openAssetsView()}
@@ -3841,6 +3887,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
                 )}
               />
             </div>
+            </>}
             {!narrow && (
               <ResizeHandle
                 getWidth={() => sidebarWidth}
@@ -3890,7 +3937,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
                 const activeField = current.startsWith(field + "-");
                 const asc = current === field + "-asc";
                 return {
-                  label: `Sort by ${label}`,
+                  label: tr('editor.sortBy0', {0: label}),
                   // Re-picking the active field flips its direction, like a
                   // list header; a fresh field starts ascending.
                   hint: activeField ? (asc ? "↑" : "↓") : undefined,
@@ -3901,7 +3948,7 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
                 };
               };
               return [
-                { label: "Open Assets", onSelect: () => void openAssetsView() },
+                { label: tr('editor.openAssets'), onSelect: () => void openAssetsView() },
                 { kind: "separator" as const },
                 sortItem("name", "name"),
                 sortItem("type", "type"),
@@ -3961,15 +4008,19 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
             y={sortMenu.y}
             items={[
               {
-                label: `Auto-reveal: ${autoReveal ? "on" : "off"}`,
+                label: labelMode === 'title' ? tr('editor.showFilenames') : tr('editor.showNoteTitles'),
+                onSelect: () => useStore.getState().setSidebarNoteLabelMode(labelMode === 'title' ? 'filename' : 'title'),
+              },
+              {
+                label: tr('editor.autoReveal0', {0: autoReveal ? "on" : "off"}),
                 onSelect: () => setAutoReveal(!autoReveal),
               },
-              { label: "Expand all", onSelect: expandAll },
-              { label: "Collapse all", onSelect: collapseAll },
+              { label: tr('editor.expandAll'), onSelect: expandAll },
+              { label: tr('editor.collapseAll'), onSelect: collapseAll },
               ...(hasAssetsDir && canRevealInFileManager
                 ? [
                     {
-                      label: "Reveal assets folder",
+                      label: tr('editor.revealAssetsFolder'),
                       onSelect: () => void revealAssetsDir(),
                     },
                   ]
@@ -3977,14 +4028,14 @@ export function Sidebar({ narrow }: { narrow: boolean }): JSX.Element {
               { kind: "separator" as const },
               ...(
                 [
-                  ["none", "No sorting"],
-                  ["manual", "Manual (drag to reorder)"],
-                  ["updated-desc", "Modified (newest first)"],
-                  ["updated-asc", "Modified (oldest first)"],
-                  ["created-desc", "Created (newest first)"],
-                  ["created-asc", "Created (oldest first)"],
-                  ["name-asc", "Name (A → Z)"],
-                  ["name-desc", "Name (Z → A)"],
+                  ["none", tr('editor.noSorting')],
+                  ["manual", tr('editor.manualDragToReorder')],
+                  ["updated-desc", tr('editor.modifiedNewestFirst')],
+                  ["updated-asc", tr('editor.modifiedOldestFirst')],
+                  ["created-desc", tr('editor.createdNewestFirst')],
+                  ["created-asc", tr('editor.createdOldestFirst')],
+                  ["name-asc", tr('editor.nameAZ')],
+                  ["name-desc", tr('editor.nameZA')],
                 ] as const
               ).map(([id, label]) => ({
                 label: `${noteSortOrder === id ? "✓  " : "    "}${label}`,
@@ -4198,8 +4249,8 @@ function WindowedLeafEntries({
   // selection/cursor visuals are correct the instant it scrolls into view.
   const selectedIdx = useMemo(() => {
     if (selectedPath == null) return -1;
-    const i = entries.findIndex((entry) => treeRenderEntryPath(entry) === selectedPath);
-    return i;
+    const path = assetPathFromTab(selectedPath) ?? selectedPath;
+    return entries.findIndex((entry) => treeRenderEntryPath(entry) === path);
   }, [entries, selectedPath]);
 
   return (
@@ -4211,7 +4262,7 @@ function WindowedLeafEntries({
         if (entry.type === "folder") return null;
         const inWindow = i >= range.start && i < range.end;
         const forced =
-          i === selectedIdx || (sidebarFocused && vimCursor === idx);
+          (selectedIdx >= 0 && Math.abs(i - selectedIdx) <= 20) || (sidebarFocused && vimCursor === idx);
         if (!inWindow && !forced) {
           const path = treeRenderEntryPath(entry) ?? "";
           return (
@@ -5237,6 +5288,8 @@ const NoteLeaf = memo(function NoteLeaf({
   sidebarIdx,
   vimHighlight,
 }: NoteLeafProps): JSX.Element {
+  useLiveLocale()
+
   const strongActive = active && (!sidebarFocused || !!vimHighlight);
   const selectionKey = noteSelectionKey(note.path);
   // Zustand actions are stable references, so pulling this here keeps the
@@ -5271,6 +5324,7 @@ const NoteLeaf = memo(function NoteLeaf({
   );
   // Manual (drag-to-reorder) ordering — only in Manual sort, within a folder.
   const manualSort = useStore((s) => s.noteSortOrder === "manual");
+  const labelMode = useStore((s) => s.sidebarNoteLabelMode);
   const reorderNoteManually = useStore((s) => s.reorderNoteManually);
   const [dropPos, setDropPos] = useState<"before" | "after" | null>(null);
   const handleReorderDragOver = useCallback(
@@ -5370,6 +5424,8 @@ const NoteLeaf = memo(function NoteLeaf({
       >
         {customIconId ? (
           iconOptionById(customIconId).icon
+        ) : note.type === 'mermaid' || isMermaidPath(note.path) ? (
+          <span title="Mermaid" className="font-mono text-xs font-bold text-accent">M</span>
         ) : isExcalidrawPath(note.path) ? (
           <ExcalidrawIcon width={14} height={14} />
         ) : (
@@ -5388,13 +5444,14 @@ const NoteLeaf = memo(function NoteLeaf({
           </svg>
         )}
       </SidebarGlyph>
-      <span className={["flex-1 truncate", colorClass].filter(Boolean).join(" ")}>
-        {note.displayTitle || note.title}
+      <span className={["flex-1 truncate", colorClass].filter(Boolean).join(" ")}
+        title={sidebarNoteLabel(note, labelMode === 'title' ? 'filename' : 'title')}>
+        {sidebarNoteLabel(note, labelMode)}
       </span>
       {note.isSymlink && (
         <span
-          aria-label="Symlinked note"
-          title="Symlinked into this vault"
+          aria-label={tr('editor.symlinkedNote')}
+          title={tr('editor.symlinkedIntoThisVault')}
           className={[
             "shrink-0",
             active
@@ -5423,8 +5480,8 @@ const NoteLeaf = memo(function NoteLeaf({
       )}
       {note.hasAttachments && (
         <span
-          aria-label="Has embedded files"
-          title="Has embedded files"
+          aria-label={tr('editor.hasEmbeddedFiles')}
+          title={tr('editor.hasEmbeddedFiles')}
           className={[
             "shrink-0",
             active
@@ -5632,6 +5689,8 @@ function TreeRow({
   /** Custom resting tint for the leading glyph (folder color). */
   glyphColorClass?: string;
 }): JSX.Element {
+  useLiveLocale()
+
   const strongActive = active && (!sidebarFocused || !!vimHighlight);
 
   return (
@@ -5711,7 +5770,7 @@ function TreeRow({
               e.stopPropagation();
               onToggle();
             }}
-            aria-label={collapsed ? "Expand" : "Collapse"}
+            aria-label={collapsed ? tr('editor.expand') : tr('editor.collapse')}
             className={[
               "absolute inset-0 hidden items-center justify-center rounded transition-colors [@media(hover:hover)]:group-hover:flex",
               strongActive ? "text-ink-900" : "text-ink-500 [@media(hover:hover)]:hover:text-ink-900",
@@ -5748,8 +5807,8 @@ function TreeRow({
       </span>
       {isSymlink && (
         <span
-          aria-label="Symlinked folder"
-          title="Symlinked into this vault"
+          aria-label={tr('editor.symlinkedFolder')}
+          title={tr('editor.symlinkedIntoThisVault')}
           className={[
             "shrink-0",
             strongActive ? "text-ink-600" : selected ? "text-accent/75" : "text-ink-500",
@@ -5868,6 +5927,7 @@ function TaskSidebarRow({
 // `m` context-menu key work without special-casing.
 function FavoriteRow({
   label,
+  tooltip,
   icon,
   colorClass,
   active,
@@ -5879,6 +5939,7 @@ function FavoriteRow({
   dataAttrs,
 }: {
   label: string;
+  tooltip?: string;
   icon: JSX.Element;
   /** Custom glyph/label tint (folder color), mirroring the tree rows. */
   colorClass?: string;
@@ -5918,6 +5979,7 @@ function FavoriteRow({
       style={{ paddingLeft: 4 }}
       {...(sidebarIdx != null ? { "data-sidebar-idx": sidebarIdx } : {})}
       {...dataAttrs}
+      title={tooltip}
     >
       <SidebarGlyph active={strongActive} rowActive={active} colorClass={colorClass}>
         {icon}
@@ -6295,20 +6357,20 @@ function RowKeyHint({
 function sortOrderLabel(order: NoteSortOrder): string {
   switch (order) {
     case "none":
-      return "No sorting";
+      return tr('editor.noSorting');
     case "manual":
-      return "Manual";
+      return tr('settings.manual');
     case "updated-desc":
-      return "Modified (newest)";
+      return tr('editor.modifiedNewest');
     case "updated-asc":
-      return "Modified (oldest)";
+      return tr('editor.modifiedOldest');
     case "created-desc":
-      return "Created (newest)";
+      return tr('editor.createdNewest');
     case "created-asc":
-      return "Created (oldest)";
+      return tr('editor.createdOldest');
     case "name-asc":
-      return "Name (A → Z)";
+      return tr('editor.nameAZ');
     case "name-desc":
-      return "Name (Z → A)";
+      return tr('editor.nameZA');
   }
 }

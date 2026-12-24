@@ -4,6 +4,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NoteMeta } from '@shared/ipc'
+import { setLocale } from '@shared/i18n'
 import { useStore } from '../store'
 import { HomeView } from './HomeView'
 
@@ -56,6 +57,7 @@ describe('HomeView: opening a note hands the keyboard to the editor (#863)', () 
 
   afterEach(() => {
     act(() => root.unmount())
+    setLocale('zh-CN')
     host.remove()
     useStore.setState(originalState, true)
   })
@@ -82,7 +84,13 @@ describe('HomeView: opening a note hands the keyboard to the editor (#863)', () 
 
   it('names a new note first: New note focuses its title field, like every other New note button', async () => {
     const createAndOpen = vi.fn(async () => {})
-    act(() => useStore.setState({ createAndOpen }))
+    act(() => {
+      useStore.setState({ createAndOpen, notes: [note('Support', Date.now() - 86_400_000)] })
+      root.render(createElement(HomeView, { sidebarOpen: false, onShowSidebar: () => {} }))
+    })
+    for (const text of ['侧边栏', '新建笔记', '数据库', '绘图', '昨天']) expect(host.textContent).toContain(text)
+    act(() => setLocale('en-US'))
+    for (const text of ['Sidebar', 'New note', 'Database', 'Drawing', 'yesterday']) expect(host.textContent).toContain(text)
     const button = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'New note')
     expect(button).toBeDefined()
     await act(async () => {

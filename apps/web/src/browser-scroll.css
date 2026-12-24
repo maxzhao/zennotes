@@ -20,7 +20,8 @@
     body,
     #root {
       height: auto;
-      overflow: visible;
+      overflow-x: clip;
+      overflow-y: visible;
     }
 
     .zn-app-shell {
@@ -43,7 +44,8 @@
 
     [data-preview-surfaces],
     [data-preview-scroll] {
-      overflow: visible;
+      overflow-x: clip;
+      overflow-y: visible;
     }
 
     [data-preview-header] {

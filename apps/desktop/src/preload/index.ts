@@ -63,6 +63,8 @@ import type {
 import type {
   AppUpdateState,
   AssetMeta,
+  AssetsQueryParams,
+  AssetsQueryResult,
   CliInstallStatus,
   CliUpdateCheckRequest,
   CliUpdateState,
@@ -120,6 +122,8 @@ import type {
 
 const DESKTOP_CAPABILITIES: ZenCapabilities = {
   supportsHarper: true,
+  supportsBundles: false,
+  supportsBundleReview: false,
   supportsUpdater: true,
   supportsNativeMenus: true,
   supportsFloatingWindows: true,
@@ -497,6 +501,7 @@ const api: ZenBridge = {
     ipcRenderer.invoke(IPC.VAULT_LIST_NOTES_STREAM, request),
   listFolders: (): Promise<FolderEntry[]> => ipcRenderer.invoke(IPC.VAULT_LIST_FOLDERS),
   listAssets: (): Promise<AssetMeta[]> => ipcRenderer.invoke(IPC.VAULT_LIST_ASSETS),
+  queryAssets: (params: AssetsQueryParams): Promise<AssetsQueryResult> => ipcRenderer.invoke(IPC.VAULT_QUERY_ASSETS, params),
   hasAssetsDir: (): Promise<boolean> => ipcRenderer.invoke(IPC.VAULT_HAS_ASSETS_DIR),
   generateDemoTour: (): Promise<VaultDemoTourResult> =>
     ipcRenderer.invoke(IPC.VAULT_GENERATE_DEMO_TOUR),
@@ -584,6 +589,8 @@ const api: ZenBridge = {
     ipcRenderer.invoke(IPC.VAULT_APPEND_NOTE, relPath, body, position),
   createNote: (folder: NoteFolder, title?: string, subpath?: string): Promise<NoteMeta> =>
     ipcRenderer.invoke(IPC.VAULT_CREATE_NOTE, folder, title, subpath),
+  createMermaid: (folder: NoteFolder, subpath?: string, title?: string): Promise<NoteMeta> =>
+    ipcRenderer.invoke(IPC.VAULT_CREATE_MERMAID, folder, subpath, title),
   createExcalidraw: (folder: NoteFolder, subpath?: string, title?: string): Promise<NoteMeta> =>
     ipcRenderer.invoke(IPC.VAULT_CREATE_EXCALIDRAW, folder, subpath, title),
   convertObsidianExcalidraw: (relPath: string): Promise<NoteMeta> =>

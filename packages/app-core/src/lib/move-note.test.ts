@@ -42,7 +42,7 @@ describe('moveNoteVocabulary', () => {
     expect(inboxVault.rootLabel).toBe('Inbox')
     expect(rootVault.rootLabel).toBe('Vault root')
     expect(moveNoteVocabulary(settingsFor('inbox'), { inbox: 'Notes' }, FOLDERS).rootLabel).toBe('Notes')
-    expect(inboxVault.archiveLabel).toBe('Archive')
+    expect(inboxVault.archiveLabel).toBe('归档')
   })
 
   it('knows the Archive by its directory name too', () => {
@@ -115,7 +115,7 @@ describe('buildMoveNotePrompt', () => {
     expect(prompt.suggestions?.[0].label).toBe('Inbox')
     expect(prompt.suggestions?.find((row) => row.value === 'Work/Research')?.detail).toBe('Work')
     expect(prompt.suggestions?.find((row) => row.value === 'Areas')?.detail).toBe('Inbox')
-    expect(prompt.suggestions?.find((row) => row.value === 'archive')?.detail).toBe('Archive')
+    expect(prompt.suggestions?.find((row) => row.value === 'archive')?.detail).toBe('归档')
     expect(prompt.allowEmptySubmit).toBe(true)
     expect(prompt.description).toContain('empty = Inbox')
   })

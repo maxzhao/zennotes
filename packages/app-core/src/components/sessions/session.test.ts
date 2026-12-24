@@ -1,0 +1,2195 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { expect, it, vi, afterEach } from 'vitest'
+import { chatTabPath, chatKey, readOnlyReason } from '@shared/web-chat'
+import { makeLeaf } from '../../lib/pane-layout'
+import { useStore } from '../../store'
+import { acquire, SessionChannel, projectEvent } from './channel'
+import { observeNotices, useSettled } from './summary'
+import { utf16Offset } from './Composer'
+import { trackChatScroll, type ChatScrollAnchor } from './chat-scroll'
+import { readFileSync } from 'node:fs'
+import { URL as NodeURL } from 'node:url'
+import { RichText, closeStream } from './RichContent'
+import { sourceBadge } from './SessionsPanel'
+import { togglePanel } from '../../lib/knowledge-panel'
+import type { MeetingGroup, WebSession } from '@zennotes/bridge-contract/web-chat'
+const session: WebSession = {
+  title: '会话',
+  session_key: 'a',
+  channel: 'web',
+  archived: false,
+  checkout: '/alpha',
+  checkout_branch: 'main',
+  is_primary_checkout: true,
+  execution_state: 'idle',
+  locked_by_local_nvim: false,
+  action_permissions: {
+    can_send: true,
+    can_cancel: true,
+    can_answer_ask: true,
+    read_only_reason: null,
+    external_reply_target: null,
+  },
+  session_mode: 'chat',
+  project_id: 'alpha',
+  origin_kind: 'manual',
+}
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+it('roundtrips opaque keys and does not confuse notes with chat tabs', () => {
+  for (const key of ['a:1', '中文 题目', 'a/b?x=2#1']) expect(chatKey(chatTabPath(key))).toBe(key)
+  for (const path of ['a.md', 'zen://chat/', 'zen://chat/%xx', 'zen://chat/../a'])
+    expect(chatKey(path)).toBeNull()
+  useStore.setState({ sidebarPanel: 'knowledge', sidebarOpen: true })
+  togglePanel('sessions')
+  expect(useStore.getState()).toMatchObject({ sidebarPanel: 'sessions', sidebarOpen: true })
+  togglePanel('sessions')
+  expect(useStore.getState().sidebarOpen).toBe(false)
+})
+it('keeps exactly one session connection through selection and splits until the last tab closes', () => {
+  const connect = vi.spyOn(SessionChannel.prototype, 'dispose')
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(() => new Promise(() => {})),
+  )
+  const path = chatTabPath('test')
+  useStore.setState({ paneLayout: makeLeaf([path], path) })
+  const first = acquire('test', '/api')
+  first.draft = '保留草稿'
+  useStore.setState({ paneLayout: makeLeaf([path, 'a.md'], 'a.md') })
+  expect(acquire('test', '/api').draft).toBe('保留草稿')
+  expect(fetch).toHaveBeenCalledOnce()
+  expect(connect).not.toHaveBeenCalled()
+  useStore.setState({ paneLayout: makeLeaf(['a.md'], 'a.md') })
+  expect(connect).toHaveBeenCalledOnce()
+})
+it('renders transient tools only before settlement and never renders reasoning', () => {
+  const c = new SessionChannel('a', '/api'),
+    s = c.state
+  const initial = s.getState()
+  expect(
+    projectEvent(initial, {
+      sessionKey: 'a',
+      seq: 0,
+      type: 'stream.delta',
+      kind: 'reasoning',
+      delta: 'private',
+    }),
+  ).toEqual({})
+  s.setState(
+    projectEvent(initial, { sessionKey: 'a', seq: 1, type: 'stream.delta', kind: 'text', delta: 'working' }),
+  )
+  s.setState(
+    projectEvent(s.getState(), {
+      sessionKey: 'a',
+      seq: 2,
+      type: 'activity.tool_upsert',
+      tools: [{ callId: 't', name: 'list', status: 'running' }],
+    }),
+  )
+  expect(s.getState()).toMatchObject({ stream: '', running: true })
+  const message = { cycle: 1, id: 'm', role: 'assistant' as const, content: '完成' }
+  for (let i = 0; i < 2; i++)
+    s.setState(projectEvent(s.getState(), { sessionKey: 'a', seq: 3, type: 'message.committed', message }))
+  s.setState(projectEvent(s.getState(), { sessionKey: 'a', seq: 4, type: 'activity.cleared' }))
+  expect(s.getState()).toMatchObject({ messages: [message], running: false, tools: [] })
+})
+it('recognizes channel, cron and single-writer boundaries', () => {
+  expect(readOnlyReason({ ...session, locked_by_local_nvim: true })).toContain('Neovim')
+  expect(readOnlyReason({ ...session, channel: 'wecom' })).toBeUndefined()
+  expect(
+    readOnlyReason({
+      ...session,
+      action_permissions: { ...session.action_permissions, can_send: false, read_only_reason: '渠道只读' },
+    }),
+  ).toBe('渠道只读')
+  expect(sourceBadge({ ...session, origin_kind: 'channel', channel: 'telegram' })).toBe('TG')
+  expect(sourceBadge({ ...session, origin_kind: 'cron', cron_name: '检查' })).toBe('定时 · 检查')
+})
+it('translates a Lua byte column after a CJK + astral prefix to CM6 UTF-16', () => {
+  expect(utf16Offset('文🌿 #a', 8)).toBe(4)
+})
+it('renders markdown and invokes decision selections without a synthetic network action', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const host = document.createElement('div'),
+    root = createRoot(host),
+    click = vi.fn(),
+    c = new SessionChannel('a', '/api')
+  const text = closeStream('::decision{title="方案"}\n- 开始\n- 取消')
+  await act(async () => root.render(createElement(RichText, { channel: c, text, onSelect: click })))
+  const item = host.querySelector<HTMLElement>('.zen-mdxcn-item')
+  expect(item, host.textContent || 'empty').toBeTruthy()
+  item!.click()
+  expect(click).toHaveBeenCalledWith('> [方案] 开始', true)
+  act(() => root.unmount())
+})
+it('mounts the external runtime for a locked history and never requests a writer ticket', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  )
+  const path = chatTabPath('read-test')
+  useStore.setState({ paneLayout: makeLeaf([path], path) })
+  const { default: SessionTab } = await import('./SessionTab')
+  const host = document.createElement('div'),
+    root = createRoot(host)
+  const request = vi.fn(async () =>
+    Response.json({
+      session: { ...session, session_key: 'read-test', locked_by_local_nvim: true },
+      messages: [
+        { role: 'user', id: '1', cycle: 1, content: '问题' },
+        { role: 'assistant', id: '2', cycle: 1, content: '回复' },
+      ],
+    }),
+  )
+  vi.stubGlobal('fetch', request)
+  await act(async () => root.render(createElement(SessionTab, { sessionKey: 'read-test', paneId: 'one' })))
+  expect(host.textContent).toContain('问题')
+  expect(host.textContent).toContain('回复')
+  expect(host.querySelector('.cm-content')).toBeNull()
+  expect(request.mock.calls.some((args) => String(args).includes('/ticket'))).toBe(false)
+  act(() => root.unmount())
+  useStore.setState({ paneLayout: makeLeaf() })
+})
+
+it('preserves paged handoffs and their oldest cursor through hydration, but removes rewound turns', () => {
+  const c = new SessionChannel('handoff', '/api')
+  const turn = (id: string, cycle: number) => ({ id, cycle, role: 'user' as const, content: id })
+  const past = turn('first:5:0', 5)
+  const boundary = {
+    ...turn('handoff:first->next', 6),
+    kind: 'handoff_boundary' as const,
+    role: 'system' as const,
+  }
+  const last = turn('next:1:0', 7)
+  c.state.setState({ messages: [past, boundary, last, turn('next:2:0', 8)], before: 5 })
+  c.receive({
+    type: 'session.hydrated',
+    sessionKey: 'handoff',
+    seq: 1,
+    oldestCycle: 7,
+    hasEarlier: true,
+    messages: [last, last],
+    meta: { role: 'manager', leaf_save_id: 'next', loop_active: true },
+  })
+  expect(c.state.getState()).toMatchObject({
+    before: 5,
+    info: { roleId: 'manager', saveId: 'next' },
+    running: true,
+  })
+  c.receive({
+    type: 'session.hydrated',
+    sessionKey: 'handoff',
+    seq: 2,
+    hasEarlier: false,
+    messages: [{ ...last, cycle: 1, content: '新版' }],
+    meta: { context: { used: 100 } },
+  })
+  expect(c.state.getState().messages.map((m) => m.content)).toEqual([past.content, boundary.content, '新版'])
+  expect(c.state.getState().before).toBe(5)
+  expect(c.state.getState().info).toMatchObject({ roleId: 'manager', saveId: 'next', context: { used: 100 } })
+})
+
+class ChatSocket {
+  static OPEN = 1
+  readyState = 1
+  frames: Array<{ op: string; sessionKey: string; clientId: string; reqId?: string; focused?: boolean }> = []
+  send = (raw: string) => this.frames.push(JSON.parse(raw))
+  close = vi.fn()
+  onopen?: () => void
+  onmessage?: (event: { data: string }) => void
+  onclose?: (event: { wasClean: boolean; code?: number }) => void
+  constructor() {
+    sockets.push(this)
+  }
+}
+const sockets: ChatSocket[] = []
+function webSession(key: string, group?: MeetingGroup) {
+  sockets.length = 0
+  const path = chatTabPath(key)
+  const pane = makeLeaf([path, 'other.md'], path)
+  useStore.setState({ paneLayout: pane, activePaneId: pane.id, projectDirectoryOpen: false })
+  vi.stubGlobal('WebSocket', ChatSocket)
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addListener() {}, removeListener() {} }))
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => {
+      if (url.includes('/overview'))
+        return Response.json({
+          needs_you: [],
+          triggers: [],
+          active_mandates: [],
+          roles_catalog: [
+            { role_id: '@chair', tags: ['groupmanager'] },
+            { role_id: 'other-chair', tags: ['groupmanager'] },
+            { role_id: '@writer', display_name: '作者' },
+            { role_id: 'reviewer', display_name: '审阅' },
+            { role_id: '@designer', display_name: '设计' },
+          ],
+          fleet: [
+            {
+              project_id: 'alpha',
+              checkouts: [
+                { path: '/alpha', available: true, host_state: 'sleeping', occupancy: null },
+                { path: '/dev', branch: 'dev', available: true, host_state: 'ready', occupancy: null },
+              ],
+            },
+          ],
+        })
+      if (url.endsWith('/ticket')) return Response.json({ ticket: 'test' })
+      return Response.json({
+        session: { ...session, session_key: key },
+        group,
+        messages: [{ role: 'user', id: '1', cycle: 1, content: '历史问题' }],
+      })
+    }),
+  )
+  return pane
+}
+
+it('scopes subscribe, register, foreground changes and tool execution to this window and slot', async () => {
+  const pane = webSession('focus')
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  const c = acquire('focus', '/api')
+  try {
+    await vi.waitFor(() => expect(sockets).toHaveLength(1))
+    const socket = sockets[0]
+    socket.onopen!()
+    const scope = { sessionKey: 'focus', clientId: socket.frames[0].clientId, focused: true }
+    expect(scope.clientId).toBeTruthy()
+    expect(socket.frames[0]).toEqual({ op: 'session.subscribe', ...scope })
+    expect(socket.frames[1]).toMatchObject({
+      op: 'client_tool.register',
+      ...scope,
+      tools: expect.arrayContaining(['media_viewer']),
+    })
+    window.dispatchEvent(new Event('blur'))
+    window.dispatchEvent(new Event('focus'))
+    hidden.mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    useStore.setState({ paneLayout: { ...pane, activeTab: 'other.md' } })
+    useStore.setState({ paneLayout: pane })
+    expect(socket.frames.slice(2)).toEqual(
+      [false, true, false, true, false, true].map((focused) => ({ ...scope, op: 'session.focus', focused })),
+    )
+    const invoke = {
+      type: 'client_tool.invoke' as const,
+      seq: 1,
+      sessionKey: 'focus',
+      targetClientId: scope.clientId,
+      call: { name: 'missing', args: {}, callId: 'tool-1' },
+    }
+    c.receive({ ...invoke, targetClientId: 'another-window' })
+    c.receive({ ...invoke, sessionKey: 'another-session' })
+    await Promise.resolve()
+    expect(socket.frames).toHaveLength(8)
+    c.receive(invoke)
+    await vi.waitFor(() =>
+      expect(socket.frames.at(-1)).toMatchObject({
+        op: 'client_tool.result',
+        sessionKey: 'focus',
+        callId: 'tool-1',
+        ok: false,
+      }),
+    )
+    await c.connect()
+    sockets[1].onopen!()
+    expect(sockets[1].frames[0]).toMatchObject(scope)
+  } finally {
+    useStore.setState({ paneLayout: makeLeaf() })
+  }
+  expect(sockets[1].frames.at(-1)?.op).toBe('session.unsubscribe')
+})
+
+it('coalesces foreground events, skips short active switches, and recovers stale or dead sockets once', async () => {
+  vi.useFakeTimers()
+  const pane = webSession('resume')
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  const channel = new SessionChannel('resume', '/api')
+  const resume = async (sleep: number) => {
+    visibility.mockReturnValue('hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(sleep)
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    for (const event of ['online', 'pageshow', 'focus']) window.dispatchEvent(new Event(event))
+    await vi.advanceTimersByTimeAsync(100)
+  }
+  try {
+    await channel.connect()
+    sockets[0].onopen!()
+    channel.draft = 'keep me'
+    channel.scrollAnchor = { atBottom: false, messageId: '1', offsetRatio: 0.4, scrollRatio: 0.5 }
+    await resume(2_000)
+    expect(sockets).toHaveLength(1)
+    await resume(15_000)
+    expect(sockets).toHaveLength(2)
+    expect(sockets[0].close).toHaveBeenCalledOnce()
+    expect(channel.draft).toBe('keep me')
+    expect(channel.scrollAnchor?.messageId).toBe('1')
+    sockets[1].onopen!()
+    channel.receive({ type: 'session.hydrated', sessionKey: 'resume', seq: 1, messages: [] })
+    sockets[1].readyState = 3
+    await resume(500)
+    expect(sockets).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(12_000)
+    await resume(100)
+    expect(sockets).toHaveLength(3)
+    sockets[2].onopen!()
+    channel.receive({ type: 'session.hydrated', sessionKey: 'resume', seq: 2, messages: [] })
+    await vi.advanceTimersByTimeAsync(61_000)
+    sockets[2].onmessage!({ data: JSON.stringify({ type: 'pong' }) })
+    await resume(100)
+    expect(sockets).toHaveLength(3)
+    await vi.advanceTimersByTimeAsync(61_000)
+    await resume(100)
+    expect(sockets).toHaveLength(4)
+    sockets[3].onopen!()
+    channel.receive({ type: 'session.hydrated', sessionKey: 'resume', seq: 3, messages: [] })
+    useStore.setState({ paneLayout: { ...pane, activeTab: 'other.md' } })
+    await resume(20_000)
+    expect(sockets).toHaveLength(4)
+  } finally {
+    channel.dispose()
+    useStore.setState({ paneLayout: makeLeaf() })
+    vi.useRealTimers()
+  }
+})
+
+it('backs off on clean 1012 restarts and dirty closes, but never on clean idle or disposal', async () => {
+  vi.useFakeTimers()
+  webSession('restart')
+  const channel = new SessionChannel('restart', '/api')
+  try {
+    await channel.connect()
+    sockets[0].onopen!()
+    sockets[0].onclose!({ wasClean: true, code: 1012 })
+    await vi.advanceTimersByTimeAsync(999)
+    expect(sockets).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(sockets).toHaveLength(2)
+    sockets[1].onclose!({ wasClean: false, code: 1006 })
+    await vi.advanceTimersByTimeAsync(1999)
+    expect(sockets).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(sockets).toHaveLength(3)
+    sockets[2].onclose!({ wasClean: true, code: 1000 })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(sockets).toHaveLength(3)
+    await channel.connect()
+    sockets[3].onclose!({ wasClean: true, code: 1012 })
+    channel.dispose()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(sockets).toHaveLength(4)
+  } finally {
+    channel.dispose()
+    useStore.setState({ paneLayout: makeLeaf() })
+    vi.useRealTimers()
+  }
+})
+
+it.each(['running', 'waiting_ask'])('reconnects once on matching %s SSE while disconnected', async (execution_state) => {
+  stubSessionTab()
+  vi.useFakeTimers()
+  let emit!: (message: object) => void
+  vi.stubGlobal('EventSource', class {
+    onmessage?: (e: { data: string }) => void
+    constructor() { emit = (message) => this.onmessage?.({ data: JSON.stringify(message) }) }
+    close() {}
+  })
+  webSession('resumed')
+  const channel = new SessionChannel('resumed', '/api')
+  const { useSupervisor } = await import('../supervisor/feed')
+  function Subscriber() { useSupervisor(); return null }
+  const root = createRoot(document.createElement('div'))
+  try {
+    await act(async () => root.render(createElement(Subscriber)))
+    await channel.connect()
+    sockets[0].onopen!()
+    sockets[0].onclose!({ wasClean: true, code: execution_state === 'running' ? 1012 : 1000 })
+    const event = { type: 'session_runtime_changed', project_id: 'alpha', checkout: '/alpha', session_key: 'resumed', execution_state }
+    emit({ ...event, session_key: 'other' })
+    emit({ ...event, checkout: '/dev' })
+    emit({ ...event, execution_state: 'idle' })
+    expect(channel.state.getState().network).toBe('disconnected')
+    emit(event)
+    emit(event)
+    expect(channel.state.getState().network).toBe('loading')
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500) })
+    expect(sockets).toHaveLength(2)
+    sockets[1].onopen!()
+    emit(event)
+    expect(channel.state.getState().network).toBe('online')
+    expect(sockets[1].frames.map((frame) => frame.op)).toEqual(['session.subscribe', 'client_tool.register'])
+  } finally {
+    channel.dispose()
+    act(() => root.unmount())
+    useStore.setState({ paneLayout: makeLeaf() })
+    vi.useRealTimers()
+  }
+})
+
+it('reconnects after clean idle reclamation only on send and enforces updated action permissions', async () => {
+  webSession('cold')
+  const c = new SessionChannel('cold', '/api')
+  try {
+    await c.connect()
+    sockets[0].onopen!()
+    const ticketFlags = () =>
+      vi
+        .mocked(fetch)
+        .mock.calls.filter(([url]) => String(url).endsWith('/ticket'))
+        .map(([, init]) => JSON.parse(String(init?.body)).wake_if_needed)
+    expect(ticketFlags()).toEqual([false])
+    sockets[0].onclose!({ wasClean: true })
+    expect(sockets).toHaveLength(1)
+    const pending = c.submit('继续', [], 'send')
+    expect(c.state.getState().preparing).toBe(true)
+    await vi.waitFor(() => expect(sockets).toHaveLength(2))
+    expect(ticketFlags()).toEqual([false, true])
+    sockets[1].onopen!()
+    await Promise.resolve()
+    const sent = sockets[1].frames.at(-1)!
+    expect(sent.op).toBe('chat.send')
+    c.receive({ type: 'ack', sessionKey: 'cold', reqId: sent.reqId, ok: true })
+    expect(await pending).toBe(true)
+    c.receive({
+      type: 'session.runtime_changed',
+      sessionKey: 'cold',
+      seq: 1,
+      execution_state: 'running',
+      action_permissions: {
+        ...session.action_permissions,
+        can_cancel: false,
+        can_answer_ask: false,
+        can_send: false,
+      },
+    })
+    expect(await c.submit('只读', [], 'queue')).toBe(false)
+    await expect(c.rpc({ op: 'chat.cancel', mode: 'hard' })).rejects.toThrow('权限')
+    await expect(c.rpc({ op: 'interaction.ask_reply', requestId: '1', payload: 'x' })).rejects.toThrow('权限')
+    expect(sockets[1].frames.at(-1)).toBe(sent)
+  } finally {
+    c.dispose()
+    useStore.setState({ paneLayout: makeLeaf() })
+  }
+})
+
+it('publishes a settlement only after a successful ask reply acknowledgement', async () => {
+  webSession('answers')
+  const channel = new SessionChannel('answers', '/api')
+  const notice = vi.fn()
+  const stop = observeNotices(notice)
+  try {
+    await channel.connect()
+    const socket = sockets[0]
+    socket.onopen!()
+    const send = () => channel.rpc({ op: 'interaction.ask_reply', requestId: 'answer-id', payload: 'yes' })
+    const failed = send()
+    channel.receive({ type: 'error', reqId: socket.frames.at(-1)?.reqId, error: 'rejected' })
+    await expect(failed).rejects.toThrow('rejected')
+    const accepted = send()
+    expect(notice).not.toHaveBeenCalled()
+    channel.receive({ type: 'ack', reqId: socket.frames.at(-1)?.reqId, ok: true })
+    expect(notice).toHaveBeenCalledWith({ type: 'approval_settled', request_id: 'answer-id', session_key: 'answers' })
+    expect(useSettled.getState().has('answer-id')).toBe(true)
+    await accepted
+  } finally {
+    stop()
+    channel.dispose()
+    useStore.setState({ paneLayout: makeLeaf() })
+  }
+})
+
+function stubSessionTab() {
+  // jsdom does not implement layout; CodeMirror schedules selection geometry reads.
+  Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList
+  Range.prototype.getBoundingClientRect ??= () => new DOMRect()
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  )
+  vi.stubGlobal('zen', {
+    getAppInfo: () => ({ runtime: 'web' }),
+    getServerCapabilities: async () => ({ supportsSupervisor: true }),
+  })
+}
+
+async function withChat(key: string, test: (host: HTMLElement, channel: SessionChannel) => Promise<void>) {
+  stubSessionTab()
+  const pane = webSession(key)
+  const { default: SessionTab } = await import('./SessionTab')
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(createElement(SessionTab, { sessionKey: key, paneId: pane.id })))
+    await act(async () => sockets[0].onopen!())
+    await test(host, acquire(key, '/api'))
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+    useStore.setState({ paneLayout: makeLeaf() })
+  }
+}
+
+it.each([false, true])('collapses on dispatch only when enabled (%s) and refocuses on expansion', (enabled) =>
+  withChat(`collapse-${enabled}`, async (host, channel) => {
+    const { useChatDisplayPrefs } = await import('./chat-display-prefs')
+    const { EditorView } = await import('@codemirror/view')
+    const content = host.querySelector<HTMLElement>('.zn-composer .cm-content')!
+    const editor = EditorView.findFromDOM(content)!
+    const toggle = host.querySelector<HTMLButtonElement>('button[aria-label="收起输入框"]')!
+    const region = document.getElementById(toggle.getAttribute('aria-controls')!)!
+    try {
+      act(() => useChatDisplayPrefs.getState().setPref('autoCollapseComposer', enabled))
+      act(() => editor.dispatch({ changes: { from: 0, insert: 'hello' } }))
+      act(() => { content.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+      const sent = sockets[0].frames.at(-1)!
+      expect(sent.op).toBe('chat.send')
+      expect(channel.state.getState().sending).toBe(true)
+      expect(region.hidden).toBe(enabled)
+      expect(toggle.getAttribute('aria-expanded')).toBe(String(!enabled))
+      await act(async () => channel.receive({ type: 'ack', reqId: sent.reqId, ok: true }))
+      expect(channel.draft).toBe('')
+      expect(region.hidden).toBe(enabled)
+      if (enabled) {
+        expect(toggle.getAttribute('aria-label')).toBe('展开输入框')
+        act(() => { toggle.focus(); toggle.click() })
+        expect(region.hidden).toBe(false)
+        expect(document.activeElement).toBe(content)
+        act(() => editor.dispatch({ changes: { from: 0, insert: 'retry me' } }))
+        act(() => Array.from(host.querySelectorAll('button')).find((b) => b.textContent === '发送')!.click())
+        expect(region.hidden).toBe(true)
+        await act(async () => channel.receive({ type: 'error', reqId: sockets[0].frames.at(-1)!.reqId, error: 'offline' }))
+        expect(region.hidden).toBe(false)
+        expect(channel.draft).toBe('retry me')
+      }
+    } finally {
+      act(() => useChatDisplayPrefs.getState().setPref('autoCollapseComposer', false))
+    }
+  }))
+
+it('merges live backend and billing fields and retains the footer across collapse and read-only history', () =>
+  withChat('footer-http', async (host, c) => {
+    act(() => c.receive({ type: 'session.hydrated', sessionKey: c.key, seq: 1, messages: [], meta: {
+      backend: { kind: 'http', service: 'Gateway', model: 'id', displayName: 'Atlas', modelLabel: 'Reasoner' },
+      usage: { kind: 'http_billing', balanceText: '$4.90', balanceValue: 4.9 },
+      context: { percent: 60 }, cacheTtl: 0, queue: { pending: 2 },
+    } }))
+    act(() => c.receive({ type: 'session.meta_updated', sessionKey: c.key, seq: 2, meta: {
+      backend: { state: 'ready' }, usage: { kind: 'http_billing', subscriptionRatio: 0.09, subscriptionText: '9%' },
+    } }))
+    act(() => host.querySelector<HTMLButtonElement>('[aria-label="收起输入框"]')!.click())
+    const bar = host.querySelector<HTMLElement>('.zn-chat-status')!
+    expect(bar.closest('.zn-composer-dock,[hidden]')).toBeNull()
+    expect(bar.textContent).toContain('Atlas · Reasoner')
+    expect(bar.textContent).toContain('缓存 0s')
+    expect(bar.textContent).toContain('排队 2')
+    const tones = (level: string) => Array.from(bar.querySelectorAll(`[data-tone=${level}]`), el => el.textContent)
+    expect(tones('warn')).toEqual(['上下文 60%', '余额 $4.90'])
+    expect(tones('danger')).toEqual(['订阅 9%'])
+    act(() => c.state.setState({ session: { ...session, archived: true, session_mode: 'meeting' } }))
+    act(() => c.receive({ type: 'session.meta_updated', sessionKey: c.key, seq: 3, meta: {
+      context: { used: 80, limit: 100 }, usage: { kind: 'http_billing', balanceValue: 0, balanceText: '$0',
+        subscriptionRatio: 0.10, subscriptionText: '10%' },
+    } }))
+    expect(host.querySelector('.zn-composer')).toBeNull()
+    expect(bar.isConnected).toBe(true)
+    expect(bar.querySelector('[title*="Group Manager"]')?.textContent).toBe('主持 · Atlas · Reasoner')
+    expect(tones('danger')).toEqual(['上下文 80%', '余额 $0'])
+    expect(tones('warn')).toEqual(['订阅 10%'])
+  }))
+
+it('uses only the matched ACP pool and account and publishes a refresh through the shared supervisor feed', () =>
+  withChat('footer-acp', async (host, c) => {
+    const { currentOverview } = await import('../supervisor/feed')
+    const { supervisorUsage } = await import('./SessionFooter')
+    const quota = {
+      status: 'complete' as const, default_account_id: 'main', accounts: [
+        { account_id: 'main', status: 'complete' as const, is_default: true, stale: false, groups: [], pools: {
+          gemini: { '5h': { id: 'gemini-5h', window: '5h' as const, remaining_fraction: 0.8 } },
+        } },
+        { account_id: 'other', status: 'complete' as const, is_default: false, stale: false, groups: [
+          { name: '3p', buckets: [
+            { id: '3p-5h', window: '5h' as const, remaining_fraction: 0.1 },
+            { id: '3p-weekly', window: 'weekly' as const, remaining_fraction: 0.05 },
+          ] },
+        ] },
+      ],
+    }
+    expect(supervisorUsage({ model: 'gemini-pro' }, quota)?.pool).toBe('gemini')
+    expect(supervisorUsage({ model: 'gpt-5', account: 'other' }, quota)?.pool).toBe('3p')
+    expect(supervisorUsage({ model: 'gemini-pro', account: 'unknown' }, quota)).toBeUndefined()
+    expect(supervisorUsage({ model: 'unknown', account: 'other' }, quota)).toBeUndefined()
+    act(() => c.receive({ type: 'session.hydrated', sessionKey: c.key, seq: 1, messages: [], meta: {
+      backend: { kind: 'acp', service: 'Agy', model: 'claude-opus', account: 'other' },
+      usage: { kind: 'acp_windows', windows: [{ window: '5h', remainingPercent: 25 }, { window: 'weekly', ratio: 0.24 }] },
+    } }))
+    const bar = host.querySelector('.zn-chat-status')!
+    expect(bar.textContent).toContain('Agy · claude-opus')
+    expect(bar.textContent).toContain('5h 25% · weekly 24%')
+    expect(bar.querySelector('[data-tone=warn]')?.textContent).toBe('weekly 24%')
+    act(() => c.receive({ type: 'session.meta_updated', sessionKey: c.key, seq: 2, meta: {
+      usage: { kind: 'acp_windows', stale: true },
+    } }))
+    const request = vi.mocked(fetch).mockClear().mockResolvedValueOnce(Response.json(quota))
+    const sent = sockets[0].frames.length
+    await act(async () => bar.querySelector<HTMLButtonElement>('[aria-label="刷新配额"]')!.click())
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(request).toHaveBeenCalledWith(expect.stringMatching(/\/v1\/quota\/refresh$/), expect.objectContaining({ method: 'POST' }))
+    expect(sockets[0].frames).toHaveLength(sent)
+    expect(currentOverview()?.agy_quota.accounts).toEqual(quota.accounts)
+    expect(bar.querySelector('[data-tone=warn]')?.textContent).toBe('5h 10%')
+    expect(bar.querySelector('[data-tone=danger]')?.textContent).toBe('weekly 5%')
+    act(() => c.state.setState({ info: { backend: { kind: 'acp', model: 'gemini-pro' } } }))
+    expect(bar.textContent).toContain('5h 80% · weekly —')
+  }))
+
+it('uses the document status frame without intrinsic height or a second set of dividers', () =>
+  withChat('status-frame', async (host) => {
+    const footer = host.querySelector<HTMLElement>('.zn-chat-status[role=status]')!
+    expect(footer.classList.contains('zn-status-bar')).toBe(true)
+    expect(footer.className).not.toMatch(/\b(py-|border-t|text-ink-)/)
+    const css = readFileSync(new NodeURL('../../styles/index.css', import.meta.url), 'utf8')
+    const frame = css.match(/\.zn-status-bar\s*\{([^}]+)\}/)?.[1]
+    expect(frame).toContain('h-8 shrink-0 items-center gap-2 px-3 text-xs text-ink-500 sm:gap-5 sm:px-6')
+    expect(frame).toContain('border-top: 1px solid var(--glass-stroke)')
+    const status = readFileSync(new NodeURL('../StatusBar.tsx', import.meta.url), 'utf8')
+    expect(status).toMatch(/data-editor-status\s+className="zn-status-bar /)
+  }))
+
+it('keeps the Vim transcript inset and wheel-scrollable without covering the opaque composer', () =>
+  withChat('inset', async (host) => {
+    const css = readFileSync(new NodeURL('./sessions.css', import.meta.url), 'utf8')
+    const rule = css.match(/\.zn-chat-transcript\s*\{([^}]+)\}/)?.[1]
+    expect(rule).toContain('position: absolute')
+    expect(rule).toContain('inset: 0')
+    expect(rule).toContain('overflow-y: auto')
+    expect(css).toMatch(/\.zn-composer\s*\{[^}]*bg-paper-50\b/)
+    const timeline = host.querySelector<HTMLElement>('.zn-chat-transcript')!
+    expect(timeline.classList.contains('relative')).toBe(false)
+    expect(timeline.parentElement?.classList.contains('relative')).toBe(true)
+    expect(timeline.querySelector('.pointer-events-none.absolute')).not.toBeNull()
+    const wheel = new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true })
+    act(() => { timeline.querySelector('[data-message]')!.dispatchEvent(wheel) })
+    expect(wheel.defaultPrevented).toBe(false)
+    const content = host.querySelector<HTMLElement>('.zn-composer .cm-content')!
+    act(() => { timeline.focus(); content.click() })
+    expect(document.activeElement).toBe(content)
+    expect(host.textContent).toContain('输入框 INSERT')
+  }))
+
+it('focuses the end of the draft from blank composer space but leaves text selection and controls alone', () =>
+  withChat('composer-focus', async (host) => {
+    const { EditorView } = await import('@codemirror/view')
+    const box = host.querySelector<HTMLElement>('.zn-composer')!
+    const content = box.querySelector<HTMLElement>('.cm-content')!
+    const editor = EditorView.findFromDOM(content)!
+    act(() => editor.dispatch({ changes: { from: 0, insert: 'first\nlast' } }))
+    for (const space of [box, editor.dom, editor.scrollDOM, content]) {
+      act(() => {
+        content.blur()
+        editor.dispatch({ selection: { anchor: 1 } })
+        space.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+      })
+      expect(document.activeElement).toBe(content)
+      expect(editor.state.selection.main.head).toBe(editor.state.doc.length)
+    }
+    act(() => {
+      editor.dispatch({ selection: { anchor: 1, head: 4 } })
+      content.querySelector<HTMLElement>('.cm-line')!.click()
+      box.querySelector('button')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    })
+    expect(editor.state.selection.main).toMatchObject({ anchor: 1, head: 4 })
+    act(() => box.click())
+    expect(editor.state.selection.main.head).toBe(editor.state.doc.length)
+  }))
+
+it('inserts a line on Shift+Enter, ignores IME and modified Enter, and sends only on plain Enter', () =>
+  withChat('keyboard', async (host, channel) => {
+    const before = useStore.getState().vimMode
+    act(() => useStore.setState({vimMode:false}))
+    try {
+    const { EditorView } = await import('@codemirror/view')
+    const content = host.querySelector<HTMLElement>('.zn-composer .cm-content')!
+    const editor = EditorView.findFromDOM(content)!
+    const submit = vi.spyOn(channel, 'submit').mockResolvedValue(false)
+    const enter = (options: KeyboardEventInit) => {
+      const event = new KeyboardEvent('keydown', {
+        key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true, ...options,
+      })
+      act(() => { content.dispatchEvent(event) })
+      return event.defaultPrevented
+    }
+    act(() => editor.dispatch({ changes: { from: 0, insert: 'first' }, selection: { anchor: 5 } }))
+    expect(enter({ shiftKey: true })).toBe(true)
+    expect(channel.draft).toBe('first\n')
+    expect(enter({ isComposing: true })).toBe(false)
+    expect(enter({ keyCode: 229 })).toBe(false)
+    for (const modifier of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) enter(modifier)
+    expect(submit).not.toHaveBeenCalled()
+    expect(enter({})).toBe(true)
+    expect(submit).toHaveBeenCalledExactlyOnceWith('first\n', [], 'send')
+    } finally { act(() => useStore.setState({vimMode:before})) }
+  }))
+
+it('refreshes history, ticket and subscription once and keeps the editor draft through hydration', () =>
+  withChat('manual-refresh', async (host, channel) => {
+    const { EditorView } = await import('@codemirror/view')
+    const editor = EditorView.findFromDOM(host.querySelector<HTMLElement>('.cm-content')!)!
+    act(() => editor.dispatch({ changes: { from: 0, insert: 'unsent draft' } }))
+    const button = host.querySelector<HTMLButtonElement>('button[aria-label="刷新会话状态"]')!
+    const first = sockets[0]
+    await act(async () => {
+      button.click()
+      await channel.refresh()
+    })
+    expect(button.disabled).toBe(true)
+    expect(first.close).toHaveBeenCalledOnce()
+    expect(sockets).toHaveLength(2)
+    const paths = vi.mocked(fetch).mock.calls.map(([url]) => String(url))
+    expect(paths.filter((url) => url.endsWith('/sessions/manual-refresh'))).toHaveLength(2)
+    expect(paths.filter((url) => url.endsWith('/ticket'))).toHaveLength(2)
+    const next = sockets[1]
+    await act(async () => next.onopen!())
+    expect(next.frames[0].op).toBe('session.subscribe')
+    expect(button.getAttribute('aria-busy')).toBe('true')
+    act(() => next.onmessage!({ data: JSON.stringify({
+      type: 'session.hydrated', sessionKey: 'manual-refresh', seq: 1,
+      messages: [{ id: '2', role: 'assistant', cycle: 2, content: 'fresh answer' }],
+      meta: { execution_state: 'running' },
+    }) }))
+    expect(button.disabled).toBe(false)
+    expect(host.textContent).toContain('fresh answer')
+    expect(channel.state.getState().running).toBe(true)
+    expect(editor.state.doc.toString()).toBe('unsent draft')
+    expect(channel.draft).toBe('unsent draft')
+    expect(next.frames.some((frame) => frame.op === 'chat.send')).toBe(false)
+    act(() => next.onclose!({ wasClean: true }))
+    await act(async () => button.click())
+    expect(sockets).toHaveLength(3)
+  }))
+
+it('jumps from history to bottom on send without waiting for the server', () =>
+  withChat('jump-on-send', async (host, channel) => {
+    const timeline = host.querySelector<HTMLElement>('.zn-chat-transcript')!
+    Object.defineProperties(timeline, { clientHeight: { value: 250 }, scrollHeight: { value: 1200 } })
+    timeline.scrollTop = 100
+    act(() => { timeline.dispatchEvent(new Event('scroll')) })
+    expect(channel.scrollAnchor?.atBottom).toBe(false)
+    let pending!: Promise<boolean>
+    act(() => { pending = channel.submit('next', [], 'send') })
+    expect(channel.scrollAnchor?.atBottom).toBe(true)
+    expect(timeline.scrollTop).toBe(timeline.scrollHeight)
+    expect(host.textContent).not.toContain('回到底部')
+    const sent = sockets[0].frames.at(-1)!
+    expect(sent.op).toBe('chat.send')
+    await act(async () => {
+      channel.receive({ type: 'ack', reqId: sent.reqId, ok: true })
+      expect(await pending).toBe(true)
+    })
+  }))
+
+it.each(['chat', 'meeting'] as const)('hard-stops a running %s via the composer and respects permissions', (mode) =>
+  withChat(`stop-${mode}`, async (host, channel) => {
+    const current = { ...channel.state.getState().session!, session_mode: mode }
+    act(() => channel.state.setState({ session: current, running: true }))
+    const stop = () => host.querySelector<HTMLButtonElement>('[aria-label="停止生成"]')
+    expect(stop()?.title).toBe('打断当前执行 (Ctrl+C)')
+    act(() => stop()!.click())
+    const cancel = sockets[0].frames.at(-1)!
+    expect(cancel).toMatchObject({ op: 'chat.cancel', reqId: expect.any(String), mode: 'hard' })
+    channel.receive({ type: 'ack', reqId: cancel.reqId, ok: true })
+    act(() => channel.state.setState({ session: {
+      ...current, action_permissions: { ...current.action_permissions, can_send: false, can_cancel: false },
+    } }))
+    expect(stop()).toBeNull()
+    await expect(channel.cancel()).rejects.toThrow('权限')
+    expect(sockets[0].frames.at(-1)).toBe(cancel)
+  }))
+
+it('keeps the same visible message and relative offset across remounts and in-place width changes', () => {
+  let resize!: () => void
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: () => void) { resize = callback }
+    observe() {}
+    disconnect() {}
+  })
+  const owner: { scrollAnchor?: ChatScrollAnchor } = {}
+  const viewport = document.createElement('div')
+  const content = viewport.appendChild(document.createElement('div'))
+  let width = 900
+  let expanded = false
+  const height = () => width === 900 ? 100 : width === 420 ? 240 : 180
+  Object.defineProperties(viewport, {
+    clientHeight: { get: () => expanded ? height() * 8 : 200 }, clientWidth: { get: () => width }, scrollHeight: { get: () => height() * 8 },
+  })
+  for (let i = 0; i < 8; i++) {
+    const row = content.appendChild(document.createElement('div'))
+    row.dataset.message = `turn-${i}`
+    row.getBoundingClientRect = () => new DOMRect(0, i * height() - viewport.scrollTop, width, height())
+  }
+  const unmount = trackChatScroll(owner, viewport, content)
+  expect(viewport.scrollTop).toBe(600)
+  viewport.scrollTop = 225
+  viewport.dispatchEvent(new Event('scroll'))
+  expect(owner.scrollAnchor).toMatchObject({ messageId: 'turn-2', offsetRatio: 0.25 })
+  // Sibling Preview reflow can briefly expand a viewport to its content height.
+  expanded = true
+  viewport.scrollTop = 0
+  viewport.dispatchEvent(new Event('scroll'))
+  resize()
+  expanded = false
+  resize()
+  expect(viewport.scrollTop).toBe(225)
+  viewport.scrollTop = 285
+  resize()
+  expect(viewport.scrollTop).toBe(285)
+  viewport.scrollTop = 225
+  unmount()
+  width = 420
+  viewport.scrollTop = 0
+  const stop = trackChatScroll(owner, viewport, content)
+  expect(viewport.scrollTop).toBe(540)
+  width = 520
+  resize()
+  expect(viewport.scrollTop).toBe(405)
+  viewport.scrollTop = viewport.scrollHeight - viewport.clientHeight
+  viewport.dispatchEvent(new Event('scroll'))
+  width = 900
+  resize()
+  expect(viewport.scrollTop).toBe(600)
+  // A layout switch can unmount before the last scroll event is delivered.
+  viewport.scrollTop = 300
+  stop()
+  expect(owner.scrollAnchor?.messageId).toBe('turn-3')
+  content.querySelector('[data-message="turn-3"]')!.remove()
+  width = 420
+  const detach = trackChatScroll(owner, viewport, content)
+  expect(viewport.scrollTop).toBe((viewport.scrollHeight - viewport.clientHeight) / 2)
+  detach()
+})
+
+it('allows desktop and touch selection on chat Markdown, raw text, and code', () =>
+  withChat('selection', async (host, channel) => {
+    act(() => channel.receive({
+      type: 'session.hydrated', sessionKey: 'selection', seq: 1,
+      messages: [{ id: '2', role: 'assistant', cycle: 2, content: 'copy this\n\n```js\nconst x = 1\n```' }],
+    }))
+    const chatCss = readFileSync(new NodeURL('./sessions.css', import.meta.url), 'utf8')
+    const selectionRule = chatCss.match(/[^{}]+\{[^{}]*-webkit-touch-callout:\s*default;[^{}]*\}/)?.[0] ?? ''
+    expect(selectionRule).toContain('-webkit-user-select: text')
+    expect(selectionRule).toMatch(/\suser-select:\s*text/)
+    const selectors = selectionRule.split('{')[0].replace(/\/\*[\s\S]*?\*\//g, '').trim()
+    const message = host.querySelector<HTMLElement>('[data-message="2"]')!
+    for (const selector of ['.zn-chat-body', '.zn-chat-markdown', 'pre', 'code']) {
+      const node = message.querySelector<HTMLElement>(selector)!
+      expect(node.matches(selectors)).toBe(true)
+      for (const type of ['pointerdown', 'touchstart', 'mousedown']) {
+        const event = new Event(type, { bubbles: true, cancelable: true })
+        act(() => { node.dispatchEvent(event) })
+        expect(event.defaultPrevented).toBe(false)
+      }
+    }
+    act(() => Array.from(message.querySelectorAll('button')).find((b) => b.textContent === '显示原文')!.click())
+    expect(message.querySelector('.zn-chat-raw-source')?.matches(selectors)).toBe(true)
+  }))
+
+it.each(['web:meeting:new', 'hydrated-mode', 'group-flag', 'offline-seats'])(
+  'exposes a collapsible meeting roster for %s', async (key) => {
+    stubSessionTab()
+    const pane = webSession(key, key === 'offline-seats' ? {
+      members: [],
+      seats: [{ role_id: '@chair', display_name: '历史主持', seat_kind: 'manager', save_id: 'old' }],
+    } : undefined)
+    const { default: SessionTab } = await import('./SessionTab')
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    const toggle = () => host.querySelector<HTMLButtonElement>('button.zn-chat-header-btn[aria-expanded]')
+    const roster = () => host.querySelector('aside[aria-label="会议成员"]')
+    try {
+      await act(async () => root.render(createElement(SessionTab, { sessionKey: key, paneId: pane.id })))
+      const channel = acquire(key, '/api')
+      if (key === 'hydrated-mode' || key === 'group-flag') {
+        expect(toggle()).toBeNull()
+        act(() => channel.receive({
+          type: 'session.hydrated', seq: 1, sessionKey: key, messages: [],
+          meta: key === 'hydrated-mode' ? { session_mode: 'meeting' } : { is_group: true },
+        }))
+      }
+      expect(toggle()?.textContent).toBe('成员')
+      act(() => toggle()!.click())
+      expect(toggle()?.getAttribute('aria-expanded')).toBe('true')
+      expect(roster()).not.toBeNull()
+      if (key === 'offline-seats') {
+        expect(roster()?.querySelector('[aria-label="主持"]')?.textContent).toContain('历史主持')
+        expect(channel.state.getState().seats[0].childSaveId).toBe('old')
+      }
+      act(() => toggle()!.click())
+      expect(roster()).toBeNull()
+    } finally {
+      act(() => root.unmount())
+      useStore.setState({ paneLayout: makeLeaf() })
+    }
+  },
+)
+
+it('invites checked non-manager roles in a batch (including active roles with optional alias) and allows departed members to rejoin', () =>
+  withChat('web:meeting:membership', async (host, channel) => {
+    Object.assign(HTMLDialogElement.prototype, {
+      showModal(this: HTMLDialogElement) { this.open = true },
+      close(this: HTMLDialogElement) { this.open = false },
+    })
+    const slash = vi.spyOn(channel, 'slash').mockResolvedValue({ mode: 'executed' })
+    const button = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+    const dialog = () => host.querySelector<HTMLDialogElement>('dialog[open]')!
+    try {
+      act(() => channel.state.setState({ seats: [
+        { seatKind: 'manager', role: 'chair' },
+        { seatKind: 'member', role: 'writer', displayName: '作者' },
+        { seatKind: 'departed', role: 'designer' },
+      ] }))
+      act(() => host.querySelector<HTMLButtonElement>('.zn-chat-header-btn[aria-expanded]')!.click())
+      expect(host.textContent).not.toContain('成员管理')
+      act(() => button('添加成员').click())
+      const checks = Array.from(dialog().querySelectorAll<HTMLInputElement>('input[type="checkbox"]'))
+      expect(checks.map((c) => c.value)).toEqual(['writer', 'reviewer', 'designer'])
+      const confirm = dialog().querySelector<HTMLButtonElement>('footer button:last-child')!
+      expect(confirm.disabled).toBe(true)
+      for (const check of checks) act(() => check.click())
+      const aliasInput = dialog().querySelector<HTMLInputElement>('input[aria-label^="writer "]')!
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(aliasInput, '审稿')
+        aliasInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      expect(slash).not.toHaveBeenCalled()
+      await act(async () => confirm.click())
+      expect(slash.mock.calls).toEqual([['/invite', 'writer:审稿'], ['/invite', 'reviewer'], ['/invite', 'designer']])
+      expect(dialog()).toBeNull()
+    } finally {
+      Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
+      Reflect.deleteProperty(HTMLDialogElement.prototype, 'close')
+    }
+  }))
+
+it('shows context or turn share only as a fill and accessible percentage, and highlights live meeting seats', () =>
+  withChat('web:meeting:usage', async (host, channel) => {
+    act(() => channel.state.setState({ seats: [
+      { seatKind: 'manager', role: 'chair', status: 'thinking', contextPercent: 62.5, turnsTaken: 3 },
+      { seatKind: 'member', role: 'writer', status: 'running_tool', contextPercent: null, turnsTaken: 1 },
+      { seatKind: 'member', role: 'reviewer', status: 'speaking', contextPercent: 0 },
+      { seatKind: 'member', role: 'editor', status: 'running', contextPercent: 105 },
+      { seatKind: 'member', role: 'designer', status: 'idle' },
+      { seatKind: 'departed', role: 'former', status: 'thinking' },
+    ] }))
+    act(() => host.querySelector<HTMLButtonElement>('.zn-chat-header-btn[aria-expanded]')!.click())
+    const rows = Array.from(host.querySelectorAll<HTMLElement>('.zn-meeting-seat'))
+    expect(rows.map((row) => row.dataset.running)).toEqual(['true', 'true', 'true', 'true', 'false', 'false'])
+    expect(rows.map((row) => row.querySelector<HTMLElement>('.zn-seat-usage')!.style.width))
+      .toEqual(['62.5%', '25%', '0%', '100%', '0%', '0%'])
+    expect(rows[0].title).toContain('62.5%')
+    expect(rows[1].querySelector('button')!.getAttribute('aria-label')).toContain('25%')
+    expect(host.querySelector('aside[aria-label="会议成员"]')!.textContent).not.toContain('%')
+    act(() => channel.state.setState({ network: 'disconnected' }))
+    expect(host.querySelector('[aria-label="添加成员"], [aria-label="移出成员"]')).toBeNull()
+  }))
+
+it('keeps a passive history send preparing through a 45s host wake and accepts its single ack', async () => {
+  stubSessionTab()
+  const pane = webSession('passive')
+  const { default: SessionTab } = await import('./SessionTab')
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(createElement(SessionTab, { sessionKey: 'passive', paneId: pane.id })))
+    const channel = acquire('passive', '/api')
+    const socket = sockets[0]
+    await act(async () => socket.onopen!())
+    expect(channel.state.getState()).toMatchObject({ network: 'online', hostState: 'sleeping' })
+    const ticket = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith('/ticket'))
+    expect(JSON.parse(String(ticket?.[1]?.body)).wake_if_needed).toBe(false)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let pending!: Promise<boolean>
+    await act(async () => {
+      pending = channel.submit('继续', [], 'send')
+      await vi.advanceTimersByTimeAsync(45_000)
+    })
+    expect(host.textContent).toContain('正在准备运行环境')
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+    expect(await channel.submit('重复', [], 'send')).toBe(false)
+    const sends = socket.frames.filter((frame) => frame.op === 'chat.send')
+    expect(sends).toHaveLength(1)
+    await act(async () => {
+      channel.receive({ type: 'ack', sessionKey: 'passive', reqId: sends[0].reqId, ok: true })
+      expect(await pending).toBe(true)
+    })
+    expect(host.textContent).not.toContain('正在准备运行环境')
+    expect(channel.state.getState()).toMatchObject({ sending: false, preparing: false, problem: undefined })
+  } finally {
+    vi.useRealTimers()
+    act(() => root.unmount())
+    useStore.setState({ paneLayout: makeLeaf() })
+  }
+})
+
+it('allows drafts and history while occupied, routes both actions, and releases only on matching SSE', async () => {
+  stubSessionTab()
+  let emit!: (message: object) => void
+  vi.stubGlobal(
+    'EventSource',
+    class {
+      onmessage?: (e: { data: string }) => void
+      constructor() {
+        emit = (message) => this.onmessage?.({ data: JSON.stringify(message) })
+      }
+      close() {}
+    },
+  )
+  const pane = webSession('bar')
+  const { default: SessionTab } = await import('./SessionTab')
+  const host = document.createElement('div'),
+    root = createRoot(host)
+  const button = (text: string) =>
+    Array.from(host.querySelectorAll('button')).find((b) => b.textContent === text)!
+  try {
+    await act(async () => root.render(createElement(SessionTab, { sessionKey: 'bar', paneId: pane.id })))
+    const c = acquire('bar', '/api')
+    expect(host.textContent).toContain('历史问题')
+    expect(host.textContent).not.toContain('激活会话')
+    expect(host.querySelector('.cm-content')).not.toBeNull()
+    expect(button('发送').disabled).toBe(false)
+    const original = c.state.getState().session!
+    for (const target of [{ channel: 'telegram', label: 'Telegram' }, 'Telegram']) {
+      act(() =>
+        c.state.setState({
+          session: {
+            ...original,
+            origin_kind: 'channel',
+            channel: 'telegram',
+            action_permissions: { ...original.action_permissions, external_reply_target: target },
+          },
+        }),
+      )
+      expect(host.textContent).toContain('发送并同步至 Telegram')
+    }
+    act(() => c.state.setState({ session: original }))
+    let pending!: Promise<boolean>
+    act(() => {
+      pending = c.submit('准备', [], 'send')
+    })
+    expect(button('正在准备运行环境').disabled).toBe(true)
+    const socket = sockets[0]
+    await act(async () => socket.onopen!())
+    expect(socket.frames.filter((frame) => frame.op === 'chat.send')).toHaveLength(1)
+    await act(async () => {
+      c.receive({
+        type: 'error',
+        reqId: socket.frames.at(-1)?.reqId,
+        sessionKey: 'bar',
+        error: 'worktree_busy',
+        occupying_session_key: 'a',
+        occupying_title: '评审',
+      })
+      expect(await pending).toBe(false)
+    })
+    const update = {
+      type: 'session_runtime_changed',
+      project_id: 'alpha',
+      checkout: '/alpha',
+      session_key: 'a',
+      execution_state: 'waiting_ask',
+      title: '评审',
+    }
+    act(() => emit(update))
+    expect(host.textContent).not.toContain('当前工作树正在执行')
+    expect(c.state.getState().occupancy?.session_key).toBe('a')
+    expect(button('发送').disabled).toBe(false)
+    const editor = host.querySelector('.cm-content')!
+    const { EditorView } = await import('@codemirror/view')
+    const view = EditorView.findFromDOM(editor as HTMLElement)!
+    act(() => view.dispatch({ changes: { from: 0, insert: '草稿' } }))
+    expect(c.draft).toBe('草稿')
+    act(() => emit({ ...update, execution_state: 'idle' }))
+    expect(c.state.getState().occupancy).toBeNull()
+    expect(host.textContent).not.toContain('当前工作树正在执行')
+    expect(button('发送').disabled).toBe(false)
+    expect(host.querySelector('.cm-content')).toBe(editor)
+    expect(c.draft).toBe('草稿')
+    expect(socket.frames.filter((frame) => frame.op === 'chat.send')).toHaveLength(1)
+  } finally {
+    act(() => root.unmount())
+    useStore.setState({ paneLayout: makeLeaf() })
+  }
+})
+
+it('confirms concurrency for one submit only and keeps a cancelled draft', () =>
+  withChat('concurrency', async (host, c) => {
+    Object.assign(HTMLDialogElement.prototype, {
+      showModal(this: HTMLDialogElement) { this.open = true },
+      close(this: HTMLDialogElement) { this.open = false },
+    })
+    try {
+      const { EditorView } = await import('@codemirror/view')
+      const view = EditorView.findFromDOM(host.querySelector<HTMLElement>('.zn-composer .cm-content')!)!
+      const click = (text: string) => act(async () => Array.from(host.querySelectorAll('button')).find(b => b.textContent === text)!.click())
+      const sends = () => sockets[0].frames.filter(f => f.op === 'chat.send')
+      act(() => {
+        c.state.setState({ occupancy: { session_key: 'other', execution_state: 'running', title: '评审', origin_kind: 'manual' } })
+        view.dispatch({ changes: { from: 0, insert: '草稿' } })
+      })
+      await click('发送')
+      expect(host.querySelector('dialog[open]')?.textContent).toMatch(/评审.*工作树文件冲突/)
+      await click('取消')
+      expect(sends()).toHaveLength(0)
+      expect(c.draft).toBe('草稿')
+      await click('发送')
+      await click('忽略警告继续')
+      expect(sends()).toHaveLength(1)
+      expect(sends()[0]).toMatchObject({ text: '草稿', delivery: 'send', allowConcurrent: true })
+      await act(async () => c.receive({ type: 'ack', reqId: sends()[0].reqId, ok: true }))
+      expect(c.draft).toBe('')
+      act(() => { c.state.setState({ occupancy: null }); void c.submit('normal', [], 'send') })
+      expect(sends()[1]).not.toHaveProperty('allowConcurrent')
+      await act(async () => c.receive({ type: 'ack', reqId: sends()[1].reqId, ok: true }))
+    } finally {
+      Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
+      Reflect.deleteProperty(HTMLDialogElement.prototype, 'close')
+    }
+  }))
+
+it('keeps main and docked chat editors mounted when a document changes mode', async () => {
+  stubSessionTab()
+  const { ChatSide } = await import('./ChatSide')
+  const { default: SessionTab } = await import('./SessionTab')
+  const { clearChatLayout, useChatLayout } = await import('./layout')
+  const { paneModeForPath, PREFERRED_PANE_MODE_KEY } = await import('../../lib/pane-mode')
+  const previous = useStore.getState()
+  const pane = webSession('main-chat')
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const oldPreference = localStorage.getItem(PREFERRED_PANE_MODE_KEY)
+  try {
+    useChatLayout.setState({ visible: 'dock-chat', sides: { 'dock-chat': 'dock' } })
+    await act(async () => {
+      root.render(createElement('div', null,
+        createElement(SessionTab, { paneId: pane.id, sessionKey: 'main-chat' }), createElement(ChatSide)))
+    })
+    await act(async () => { await vi.dynamicImportSettled() })
+    const editors = () => Array.from(host.querySelectorAll('.zn-chat .cm-content'))
+    const original = editors()
+    expect(original).toHaveLength(2)
+    const dock = host.querySelector('[data-chat-side="dock"]')
+    expect(dock).not.toBeNull()
+    for (const mode of ['edit', 'split', 'preview'] as const) {
+      act(() => useStore.getState().setPaneModeForPath('note-pane', 'article.md', mode))
+      const state = useStore.getState()
+      expect(state.preferredPaneMode).toBe(mode)
+      expect(paneModeForPath({}, pane.activeTab, 'preview', mode)).toBe('edit')
+      act(() => state.setPaneModeForPath(pane.id, pane.activeTab, 'split'))
+      expect(useStore.getState()).toBe(state)
+      expect(editors()[0]).toBe(original[0])
+      expect(editors()[1]).toBe(original[1])
+      expect(host.querySelector('[data-chat-side="dock"]')).toBe(dock)
+    }
+    expect(sockets).toHaveLength(2)
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+    clearChatLayout()
+    useStore.setState(previous, true)
+    if (oldPreference == null) localStorage.removeItem(PREFERRED_PANE_MODE_KEY)
+    else localStorage.setItem(PREFERRED_PANE_MODE_KEY, oldPreference)
+  }
+})
+
+it('retains a single channel and its draft, file and reading anchor through all three owners', async () => {
+  const { chatRefs, moveMain, moveSide, hideSide, showSide, clearChatLayout } = await import('./layout')
+  const key = 'move',
+    pane = webSession(key)
+  const path = chatTabPath(key)
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  vi.spyOn(useStore.getState(), 'closeTabInPane').mockImplementation(async () => {
+    expect(chatRefs(key)).toBe(2)
+    useStore.setState({ paneLayout: { ...pane, tabs: ['other.md'], activeTab: 'other.md' } })
+  })
+  vi.spyOn(useStore.getState(), 'openNoteInPane').mockImplementation(async (_, tab) => {
+    expect(tab).toBe(path)
+    useStore.setState({ paneLayout: pane })
+    expect(chatRefs(key)).toBe(2)
+  })
+  const c = acquire(key, '/api')
+  try {
+    await vi.waitFor(() => expect(sockets).toHaveLength(1))
+    sockets[0].onopen!()
+    c.draft = 'draft'
+    const anchor = { atBottom: false, messageId: '1', offsetRatio: 0.25, scrollRatio: 0.1 }
+    c.scrollAnchor = anchor
+    const file = new File(['hello'], 'test.txt')
+    c.state.setState({ files: [file], running: true })
+    await moveSide(key, 'dock')
+    expect(chatRefs(key)).toBe(1)
+    expect(acquire(key, '/api')).toBe(c)
+    await moveSide(key, 'overlay')
+    hideSide()
+    expect(sockets[0].frames.at(-1)).toMatchObject({ op: 'session.focus', focused: false })
+    expect(chatRefs(key)).toBe(1)
+    showSide(key)
+    expect(sockets[0].frames.at(-1)).toMatchObject({ op: 'session.focus', focused: true })
+    await moveMain(key)
+    expect(chatRefs(key)).toBe(1)
+    const current = acquire(key, '/api')
+    expect(current).toBe(c)
+    expect(current.draft).toBe('draft')
+    expect(current.scrollAnchor).toEqual(anchor)
+    expect(current.state.getState().files[0]).toBe(file)
+    expect(sockets).toHaveLength(1)
+    expect(sockets[0].close).not.toHaveBeenCalled()
+  } finally {
+    clearChatLayout()
+    useStore.setState({ paneLayout: makeLeaf() })
+  }
+  expect(sockets[0].close).toHaveBeenCalledOnce()
+})
+
+function pressChatKey(key: string, ctrlKey = false) {
+  const event = new KeyboardEvent('keydown', { key, ctrlKey, bubbles: true, cancelable: true })
+  act(() => { document.activeElement!.dispatchEvent(event) })
+  return event.defaultPrevented
+}
+
+it('places the Vim block on a clicked message glyph, preserves mouse selections and yanks back into Insert', () =>
+  withChat('vim-click', async (host) => {
+    const { EditorView } = await import('@codemirror/view')
+    const { getCM, Vim } = await import('@replit/codemirror-vim')
+    const content = host.querySelector<HTMLElement>('.zn-composer .cm-content')!
+    const messages = host.querySelector<HTMLElement>('.session-messages')!
+    const bubble = messages.querySelector<HTMLElement>('[data-message]')!
+    const text = bubble.querySelector<HTMLElement>('.zn-chat-body p')!
+    const node = text.firstChild!
+    const cursor = messages.querySelector<HTMLElement>('.zn-chat-vim-cursor')!
+    const range = document.createRange()
+    range.setStart(node, 2)
+    range.collapse(true)
+    const caret = vi.fn(() => range)
+    Object.defineProperty(document, 'caretRangeFromPoint', { value: caret, configurable: true })
+    try {
+      vi.spyOn(messages, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 20, 200, 240))
+      vi.spyOn(Range.prototype, 'getBoundingClientRect').mockImplementation(function (this: Range) {
+        return new DOMRect(40 + this.startOffset * 10, 60, 10, 18)
+      })
+      messages.scrollLeft = 8
+      messages.scrollTop = 90
+      const click = () => text.dispatchEvent(new MouseEvent('click', { clientX: 61, clientY: 64, bubbles: true, detail: 1 }))
+      act(() => { bubble.focus(); click() })
+      expect(caret).toHaveBeenCalledWith(61, 64)
+      expect(document.activeElement).toBe(messages)
+      expect(content.closest('[hidden]')).not.toBeNull()
+      expect(host.querySelector('.zn-chat-status')!.closest('[hidden]')).toBeNull()
+      expect(cursor.hidden).toBe(false)
+      expect([cursor.style.left, cursor.style.top, cursor.style.width, cursor.style.height]).toEqual(['58px', '130px', '10px', '18px'])
+      pressChatKey('v'); pressChatKey('l'); pressChatKey('o')
+      expect(window.getSelection()?.toString()).toBe('问题')
+      pressChatKey('y')
+      expect(Vim.getRegisterController().unnamedRegister.toString()).toBe('问题')
+      pressChatKey('i')
+      expect(document.activeElement).toBe(content)
+      expect(getCM(EditorView.findFromDOM(content)!)?.state.vim?.insertMode).toBe(true)
+      expect(cursor.hidden).toBe(true)
+      act(() => {
+        bubble.focus()
+        window.getSelection()?.setBaseAndExtent(node, 0, node, 2)
+        click()
+      })
+      expect(window.getSelection()?.toString()).toBe('历史')
+      expect(caret).toHaveBeenCalledTimes(1)
+    } finally {
+      window.getSelection()?.removeAllRanges()
+      Reflect.deleteProperty(document, 'caretRangeFromPoint')
+    }
+  }))
+
+it('temporarily hides only the Vim input on reader focus and restores focus for keys and the expand control', () =>
+  withChat('vim-dock', async (host, channel) => {
+    const { EditorView } = await import('@codemirror/view')
+    const { getCM } = await import('@replit/codemirror-vim')
+    const content = host.querySelector<HTMLElement>('.zn-composer .cm-content')!
+    const messages = host.querySelector<HTMLElement>('.session-messages')!
+    const view = EditorView.findFromDOM(content)!
+    const toggle = host.querySelector<HTMLButtonElement>('[aria-label="收起输入框"]')!
+    act(() => view.focus())
+    for (const [enter, leave] of [['k', 'i'], ['[[', 'a'], ['[u', 'o'], ['k', 'gi'], ['k', 'button']]) {
+      for (const key of enter) pressChatKey(key)
+      expect(document.activeElement).toBe(messages)
+      expect(content.closest('[hidden]')).not.toBeNull()
+      expect(toggle.getAttribute('aria-label')).toBe('展开输入框')
+      expect(host.querySelector('.zn-chat-status')!.closest('[hidden]')).toBeNull()
+      expect(localStorage.getItem(`zen:chat:composer:${channel.key}:collapsed`)).toBeNull()
+      if (leave === 'button') act(() => { toggle.focus(); toggle.click() })
+      else for (const key of leave) pressChatKey(key)
+      expect(document.activeElement).toBe(content)
+      expect(content.closest('[hidden]')).toBeNull()
+      expect(!!getCM(view)?.state.vim?.insertMode).toBe(leave !== 'button')
+      pressChatKey('Escape')
+    }
+    act(() => messages.focus())
+    try {
+      act(() => useStore.setState({ vimMode: false }))
+      expect(toggle.getAttribute('aria-expanded')).toBe('true')
+      act(() => messages.dispatchEvent(new FocusEvent('focusin', { bubbles: true })))
+      expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    } finally { act(() => useStore.setState({ vimMode: true })) }
+  }))
+
+it('crosses the first composer line into the last rendered line with k/Up and navigates by message', () =>
+  withChat('vim-entry', async (host, c) => {
+    const { EditorView } = await import('@codemirror/view')
+    const { getCM, Vim } = await import('@replit/codemirror-vim')
+    act(() => c.receive({ type: 'message.committed', sessionKey: c.key, seq: 1,
+      message: { id: '2', cycle: 2, role: 'assistant', content: 'alpha\n\nomega' } }))
+    const content = host.querySelector<HTMLElement>('.zn-composer .cm-content')!
+    const messages = host.querySelector<HTMLElement>('.session-messages')!
+    const view = EditorView.findFromDOM(content)!
+    act(() => {
+      view.dispatch({ changes: { from: 0, insert: 'ab\ncd' }, selection: { anchor: 4 } })
+      view.focus()
+    })
+    pressChatKey('k')
+    expect(document.activeElement).toBe(content)
+    expect(view.state.doc.lineAt(view.state.selection.main.head).number).toBe(1)
+    expect(pressChatKey('k')).toBe(true)
+    expect(document.activeElement).toBe(messages)
+    pressChatKey('y'); pressChatKey('y')
+    expect(Vim.getRegisterController().unnamedRegister.toString()).toBe('omega\n')
+    pressChatKey('k'); pressChatKey('V')
+    expect(window.getSelection()?.toString()).toBe('alpha')
+    pressChatKey('Escape'); pressChatKey('['); pressChatKey('['); pressChatKey('V')
+    expect(window.getSelection()?.toString()).toBe('历史问题')
+    pressChatKey('Escape'); pressChatKey(']'); pressChatKey(']'); pressChatKey('v')
+    expect(window.getSelection()?.toString()).toBe('a')
+    pressChatKey('Escape'); pressChatKey('a')
+    expect(document.activeElement).toBe(content)
+    expect(getCM(view)?.state.vim?.insertMode).toBe(true)
+    pressChatKey('Escape'); pressChatKey('ArrowUp')
+    expect(document.activeElement).toBe(messages)
+    pressChatKey('v')
+    expect(window.getSelection()?.toString()).toBe('a')
+    pressChatKey('Escape'); pressChatKey('o')
+    expect(getCM(view)?.state.vim?.insertMode).toBe(true)
+    expect(c.draft).toBe('ab\ncd')
+  }))
+
+it('moves the Visual endpoint and scrolls with half-page and first/last motions', () =>
+  withChat('vim-page', async (host, c) => {
+    act(() => c.receive({ type: 'session.hydrated', sessionKey: c.key, seq: 1, messages: [
+      { id: '1', cycle: 1, role: 'assistant', content: 'a\n\nb\n\nc\n\nd\n\ne\n\nf' },
+    ] }))
+    const messages = host.querySelector<HTMLElement>('.session-messages')!
+    const cursor = messages.querySelector<HTMLElement>('.zn-chat-vim-cursor')!
+    const rows: Node[] = Array.from(messages.querySelectorAll('.zn-chat-body p'), p => p.firstChild!)
+    Object.defineProperties(messages, { clientHeight: { value: 80 }, clientWidth: { value: 240 } })
+    vi.spyOn(messages, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 240, 80))
+    vi.spyOn(Range.prototype, 'getBoundingClientRect').mockImplementation(function (this: Range) {
+      return new DOMRect(10, rows.indexOf(this.startContainer) * 20 - messages.scrollTop, 8, 16)
+    })
+    act(() => messages.focus())
+    pressChatKey('v'); pressChatKey('d', true)
+    expect(cursor.style.top).toBe('40px')
+    expect(messages.scrollTop).toBe(40)
+    expect(window.getSelection()?.focusNode).toBe(rows[2])
+    pressChatKey('u', true)
+    expect(messages.scrollTop).toBe(0)
+    expect(window.getSelection()?.focusNode).toBe(rows[0])
+    pressChatKey('Escape'); pressChatKey('G')
+    expect(cursor.style.top).toBe('100px')
+    expect(messages.scrollTop).toBeGreaterThan(20)
+    pressChatKey('g'); pressChatKey('g')
+    expect(cursor.style.top).toBe('0px')
+    expect(messages.scrollTop).toBeLessThanOrEqual(0)
+  }))
+
+it('isolates chat Vim mode from document shortcuts and preserves insert newlines, delivery and read-only selection', () =>
+  withChat('vim', async (host, c) => {
+    const { EditorView } = await import('@codemirror/view')
+    const { getCM, Vim } = await import('@replit/codemirror-vim')
+    const content = host.querySelector<HTMLElement>('.zn-composer .cm-content')!
+    const view = EditorView.findFromDOM(content)!
+    const messages = host.querySelector<HTMLElement>('.session-messages')!
+    const submit = vi.spyOn(c, 'submit').mockResolvedValue(false)
+    const cancel = vi.spyOn(c,'cancel').mockResolvedValue({})
+    const writeText=vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator',Object.assign(Object.create(navigator),{clipboard:{writeText}}))
+    const key=(element:HTMLElement,key:string,ctrlKey=false)=>{
+      const e=new KeyboardEvent('keydown',{key,ctrlKey,bubbles:true,cancelable:true})
+      act(()=>{element.dispatchEvent(e)})
+      return e.defaultPrevented
+    }
+    expect(getCM(view)?.state.vim?.insertMode).toBeFalsy()
+    act(()=>{content.click()})
+    expect(getCM(view)?.state.vim?.insertMode).toBe(true)
+    key(content,'Enter')
+    expect(c.draft).toBe('\n')
+    expect(submit).not.toHaveBeenCalled()
+    key(content,'Escape');key(content,'Enter')
+    expect(submit).toHaveBeenCalledWith('\n',[],'send')
+    expect(key(content,'r',true)).toBe(true)
+    act(()=>c.state.setState({running:true}))
+    key(content,'g');key(content,'I');expect(key(content,'s',true)).toBe(true)
+    expect(submit).toHaveBeenLastCalledWith('\n',[],'interrupt')
+    key(content,'c',true);expect(cancel).toHaveBeenCalledWith('hard')
+    const body=document.createElement('div');body.className='zn-chat-body';body.innerHTML='<p>alpha beta</p><button>skip</button><pre><code>code</code></pre>';messages.append(body)
+    act(()=>{messages.focus()})
+    key(messages,'G');key(messages,'k');key(messages,'0')
+    key(messages,'v');key(messages,'i');key(messages,'w')
+    expect(window.getSelection()?.toString()).toBe('alpha')
+    key(messages,'y');expect(writeText).toHaveBeenCalledWith('alpha')
+    expect(Vim.getRegisterController().unnamedRegister.toString()).toBe('alpha')
+    key(messages,'V');expect(window.getSelection()?.toString()).toBe('alpha beta')
+    key(messages,'Escape');key(messages,'g');key(messages,'y')
+    expect(writeText).toHaveBeenCalledWith('code')
+    const before=body.innerHTML
+    for(const k of ['d','c','x','s','r','p','P','u','.','Backspace','Delete','Enter']) expect(key(messages,k)).toBe(true)
+    expect(body.innerHTML).toBe(before)
+    expect(submit).toHaveBeenCalledTimes(2)
+    key(messages,'g');key(messages,'y');key(messages,'i')
+    expect(getCM(view)?.state.vim?.insertMode).toBe(true)
+    key(content,'p');expect(c.draft).toContain('code')
+    body.remove()
+  }))
+
+it('projects nested tree deltas, limits hard stop to one child and unsubscribes before switching preview', async()=>{
+  await withChat('web:meeting:tree',async(host,c)=>{
+    const member={nodeId:'seat:dev',role:'dev',kind:'member',canStop:true,status:'running'} as const
+    const child={nodeId:'sub:a',parentNodeId:member.nodeId,role:'qa',kind:'subagent',childSaveId:'a',canStop:true,status:'tool',handoffGeneration:3} as const
+    const key=c.key
+    act(()=>c.receive({type:'session.hydrated',seq:1,sessionKey:key,loopActive:true,tree:[member],messages:[]}))
+    act(()=>c.receive({type:'session.tree_delta',sessionKey:key,nodes:[child]}))
+    act(()=>host.querySelector<HTMLButtonElement>('.zn-chat-header-btn[aria-expanded]')!.click())
+    const row=host.querySelector<HTMLElement>('[data-node-id="seat:dev"] [data-node-id="sub:a"]')!
+    expect(row.textContent).toContain('G3')
+    expect(host.querySelector<HTMLButtonElement>('[aria-label="添加成员"]')?.disabled).toBe(true)
+    expect(host.querySelector('[aria-label="移出成员"]')).toBeNull()
+    const {frames}=sockets[0]
+    const previews=()=>frames.filter(f=>f.op.startsWith('child.preview.'))
+    expect(previews()).toEqual([])
+    act(()=>row.querySelector<HTMLButtonElement>('[aria-label^="强制停止"]')!.click())
+    expect(frames.at(-1)).toMatchObject({op:'chat.cancel',targetNodeId:'sub:a',targetSaveId:'a',mode:'hard'})
+    expect(c.state.getState().running).toBe(true)
+    act(()=>row.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click())
+    expect(previews()[0]).toMatchObject({op:'child.preview.subscribe',targetNodeId:'sub:a',childSaveId:'a'})
+    const frame={type:'child.preview.hydrated',sessionKey:key,clientId:frames[0].clientId,targetNodeId:'sub:a',messages:[{role:'assistant',content:'visible-tail'},{role:'assistant',kind:'reasoning',content:'private-tail'}]} as const
+    act(()=>c.receive({...frame,messages:[...frame.messages]}))
+    expect(host.textContent).toContain('visible-tail');expect(host.textContent).not.toContain('private-tail')
+    act(()=>host.querySelector<HTMLButtonElement>('[data-node-id="seat:dev"] button[aria-label^="dev"]')!.click())
+    expect(previews().map(f=>f.op)).toEqual(['child.preview.subscribe','child.preview.unsubscribe','child.preview.subscribe'])
+    act(()=>c.receive({...frame,messages:[...frame.messages]}))
+    expect(host.textContent).not.toContain('visible-tail')
+    act(()=>host.querySelector<HTMLButtonElement>('[aria-label="上下文预览"] button')!.click())
+    expect(previews().at(-1)?.op).toBe('child.preview.unsubscribe')
+    act(()=>c.receive({type:'session.tree_delta',sessionKey:key,nodes:[],removedNodeIds:['sub:a']}))
+    expect(host.contains(row)).toBe(false)
+  })
+})
+
+it('opens a child at the latest Markdown and respects manual scroll during streaming', () =>
+  withChat('child-markdown', async (host, c) => {
+    const nodeId = 'sub:md'
+    act(() => c.receive({ type: 'session.tree_delta', sessionKey: c.key, nodes: [
+      { nodeId, role: 'qa', kind: 'subagent', childSaveId: 'md', status: 'running' },
+    ] }))
+    act(() => host.querySelector<HTMLButtonElement>('.zn-chat-header-btn[aria-expanded]')!.click())
+    act(() => host.querySelector<HTMLButtonElement>('[data-node-id="sub:md"] button[aria-expanded]')!.click())
+    const list = host.querySelector<HTMLElement>('[aria-label="上下文预览"] > div')!
+    Object.defineProperties(list, { scrollHeight: { value: 900 }, clientHeight: { value: 250 } })
+    const frame = { sessionKey: c.key, targetNodeId: nodeId, clientId: sockets[0].frames[0].clientId }
+    act(() => c.receive({ ...frame, type: 'child.preview.hydrated', messages: [
+      { role: 'assistant', content: '# Title\n\n- first\n\n```js\nlet x\n```\n\n|A|B|\n|---|---|\n|1|2|' },
+    ] }))
+    expect(list.scrollTop).toBe(900)
+    for (const selector of ['h1', 'li', 'pre code', 'table'])
+      expect(list.querySelector('.zn-chat-markdown ' + selector), selector).not.toBeNull()
+    list.scrollTop = 27
+    list.dispatchEvent(new Event('scroll'))
+    act(() => c.receive({ ...frame, type: 'child.preview.delta', deltaKind: 'stream', delta: '**new**' }))
+    expect(list.querySelector('.zn-chat-markdown strong')?.textContent).toBe('new')
+    expect(list.scrollTop).toBe(27)
+  }))
+
+it('loads completed children only on demand via /preview?limit=8 and displays only public text',()=>withChat('child-history',async(host,c)=>{
+  const fetch=vi.fn(async()=>Response.json({messages:[{id:'m1',cycle:1,role:'assistant',content:'public trace'},{id:'m2',cycle:1,role:'thinking',content:'hidden trace'}]}))
+  vi.stubGlobal('fetch',fetch)
+  expect(host.querySelector('.zn-chat-header-btn[aria-expanded]')).toBeNull()
+  act(()=>c.receive({type:'session.tree_delta',sessionKey:c.key,nodes:[{nodeId:'sub:one',role:'dev',kind:'subagent',childSaveId:'a:b',status:'completed'}]}))
+  act(()=>host.querySelector<HTMLButtonElement>('.zn-chat-header-btn[aria-expanded]')!.click())
+  expect(fetch).not.toHaveBeenCalled()
+  await act(async()=>host.querySelector<HTMLButtonElement>('[data-node-id="sub:one"] button[aria-expanded]')!.click())
+  expect(fetch).toHaveBeenCalledWith(expect.stringMatching(/children\/a%3Ab\/preview\?limit=8$/),expect.anything())
+  expect(host.textContent).toContain('public trace');expect(host.textContent).not.toContain('hidden trace')
+}))
+
+it('falls back to /preview?limit=8 when a preview subscription reports a sleeping host',()=>withChat('sleep',async(host,c)=>{
+  const fetch=vi.fn(async()=>Response.json({messages:[{id:'m1',cycle:1,role:'assistant',content:'offline tail'}]}))
+  vi.stubGlobal('fetch',fetch)
+  act(()=>c.receive({type:'session.tree_delta',sessionKey:c.key,nodes:[{nodeId:'sub:a',role:'qa',kind:'subagent',childSaveId:'a',status:'running'}]}))
+  act(()=>host.querySelector<HTMLButtonElement>('.zn-chat-header-btn[aria-expanded]')!.click())
+  act(()=>host.querySelector<HTMLButtonElement>('[data-node-id="sub:a"] button[aria-expanded]')!.click())
+  const request=sockets[0].frames.at(-1)!
+  expect(request.op).toBe('child.preview.subscribe')
+  await act(async()=>c.receive({type:'ack',reqId:request.reqId,ok:false,error:'host_sleeping_use_http_trace'}))
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/children\/a\/preview\?limit=8$/),expect.anything())
+  expect(host.textContent).toContain('offline tail')
+  expect(sockets[0].frames.at(-1)?.op).toBe('child.preview.unsubscribe')
+}))
+
+it('renders source in a transaction-filtered read-only Vim view',()=>withChat('raw',async(host)=>{
+  const { EditorView }=await import('@codemirror/view')
+  const button=[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('显示原文'))!
+  act(()=>button.click())
+  const source=host.querySelector<HTMLElement>('.zn-chat-raw-source .cm-content')!
+  const view=EditorView.findFromDOM(source)!
+  expect(view.state.readOnly).toBe(true)
+  expect(view.state.facet(EditorView.editable)).toBe(false)
+  const doc=view.state.doc
+  act(()=>view.dispatch({changes:{from:0,insert:'must not appear'}}))
+  expect(view.state.doc).toBe(doc)
+}))
+
+it('derives live stop, interrupt and ask from writable idle history, and revokes them on read-only runtime updates', () =>
+  withChat('live-permissions', async (host, c) => {
+    const sessionKey = c.key
+    const permissions = { ...session.action_permissions, can_cancel: false, can_answer_ask: false }
+    act(() => c.receive({type:'session.runtime_changed', sessionKey, seq:1, execution_state:'idle', action_permissions:permissions}))
+    expect(host.querySelector('[aria-label="停止生成"]')).toBeNull()
+    act(() => c.receive({type:'session.runtime_changed', sessionKey, seq:2, execution_state:'running'}))
+    act(() => c.receive({type:'session.tree_delta', sessionKey, nodes:[{
+      nodeId:'sub:test', childSaveId:'test', role:'dev', kind:'subagent', canStop:true, status:'running',
+    }]}))
+    const frames = sockets[0].frames
+    const acknowledge = () => c.receive({type:'ack', reqId:frames.at(-1)?.reqId, ok:true})
+    act(() => host.querySelector<HTMLButtonElement>('.zn-chat-header-btn[aria-expanded]')!.click())
+    act(() => host.querySelector<HTMLButtonElement>('[aria-label^="强制停止"]')!.click())
+    expect(frames.at(-1)).toMatchObject({op:'chat.cancel', mode:'hard', targetNodeId:'sub:test', targetSaveId:'test'})
+    acknowledge()
+    expect(host.querySelector('[aria-label="停止生成"]')).toBeTruthy()
+    const input = host.querySelector<HTMLElement>('.zn-composer .cm-content')!
+    const before = frames.length
+    act(() => { input.dispatchEvent(new KeyboardEvent('keydown', {key:'c', ctrlKey:true, bubbles:true, cancelable:true})) })
+    expect(frames).toHaveLength(before+1)
+    expect(frames.at(-1)).toMatchObject({op:'chat.cancel',mode:'hard'})
+    expect(frames.at(-1)).not.toHaveProperty('targetNodeId')
+    acknowledge()
+    await act(async () => {
+      const submitted = c.submit('interrupt', [], 'interrupt')
+      expect(frames.at(-1)).toMatchObject({ op:'chat.send', delivery:'interrupt' })
+      acknowledge()
+      expect(await submitted).toBe(true)
+    })
+    act(() => c.receive({type:'interaction.ask_opened',sessionKey,seq:3,ask:{requestId:'live-question',id:'question',mode:'input',message:'answer now'}}))
+    expect(host.textContent).toContain('answer now')
+    const reply = c.rpc({op:'interaction.ask_reply', requestId:'live-question', payload:'ok'})
+    expect(frames.at(-1)?.op).toBe('interaction.ask_reply')
+    await act(async () => { acknowledge(); await reply })
+    act(() => c.receive({type:'session.runtime_changed', sessionKey, seq:4, execution_state:'running', action_permissions:{...permissions,can_send:false}}))
+    expect(host.querySelector('[aria-label="停止生成"]')).toBeNull()
+    await expect(c.cancel()).rejects.toThrow('权限')
+  }))
+
+it('shows a tab dot for running only, without changing sidebar statuses', async () => {
+  const { SessionIndicator } = await import('./SessionIndicator')
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  try {
+    for (const fallback of [{}, { completed_unread: true }, { execution_state: 'idle' }, { execution_state: 'failed' },
+      { execution_state: 'queued' }, { execution_state: 'waiting_ask' }, { execution_state: 'running' }] as const) {
+      act(() => root.render(createElement(SessionIndicator, { sessionKey: 'tab-dot', fallback, runningOnly: true })))
+      expect(!!host.querySelector('.zn-session-dot')).toBe('execution_state' in fallback && fallback.execution_state === 'running')
+    }
+    act(() => root.render(createElement(SessionIndicator, { sessionKey: 'tab-dot', fallback: { completed_unread: true } })))
+    expect(host.querySelector('[data-state=completed_unread]')).not.toBeNull()
+  } finally { act(() => root.unmount()) }
+})
+
+it('tracks and reopens the actual collapsed chat even with multiple retained sessions', async () => {
+  stubSessionTab()
+  const { WorktreeSwitcher } = await import('../WorktreeSwitcher')
+  const { hideSide, clearChatLayout, useChatLayout } = await import('./layout')
+  const { summarize } = await import('./summary')
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  try {
+    useChatLayout.setState({ sides: { older: 'dock', floating: 'overlay' }, visible: 'floating' })
+    hideSide()
+    await act(async () => root.render(createElement(WorktreeSwitcher)))
+    const expand = Array.from(host.querySelectorAll('button')).find(b => b.textContent === '展开聊天')!
+    expect(expand.querySelector('.zn-session-dot')).toBeNull()
+    act(() => summarize('floating', { execution_state: 'running' }))
+    expect(expand.firstElementChild?.matches('.zn-session-dot[data-state=running]')).toBe(true)
+    act(() => summarize('floating', { execution_state: 'idle', completed_unread: true }))
+    expect(expand.querySelector('.zn-session-dot')).toBeNull()
+    act(() => expand.click())
+    expect(useChatLayout.getState().visible).toBe('floating')
+  } finally {
+    act(() => root.unmount())
+    clearChatLayout()
+  }
+})
+
+it('applies live camelCase metadata to the summary, tab badge and header', () =>
+  withChat('generation', async (host, c) => {
+    const { useSummaries } = await import('./summary')
+    const { Generation } = await import('./SessionIndicator')
+    const badge = document.createElement('div')
+    const root = createRoot(badge)
+    try {
+      act(() => root.render(createElement(Generation, {sessionKey:c.key})))
+      expect(badge.textContent).toBe('')
+      act(() => c.receive({type:'session.meta_updated',sessionKey:c.key,seq:1,meta:{
+        handoffGeneration:2, meetingIcon:'clipboard-check', meetingType:'review', handoff_generation:1,
+      }}))
+      expect(useSummaries.getState()[c.key]).toMatchObject({handoff_generation:2,meeting_icon:'clipboard-check',meeting_type:'review'})
+      expect(host.querySelector('.zn-chat-header')?.textContent).toContain('第 2 代')
+      expect(badge.textContent).toBe('G2')
+    } finally { act(()=>root.unmount()) }
+  }))
+
+it('discards preview text on reset, null streams and plural committed messages', () =>
+  withChat('stream-reset', async (host, c) => {
+    const targetNodeId = 'sub:reset'
+    act(()=>c.receive({type:'session.tree_delta',sessionKey:c.key,nodes:[{nodeId:targetNodeId,role:'dev',kind:'subagent',status:'running'}]}))
+    act(()=>host.querySelector<HTMLButtonElement>('.zn-chat-header-btn[aria-expanded]')!.click())
+    act(()=>host.querySelector<HTMLButtonElement>('[data-node-id] button[aria-expanded]')!.click())
+    const frame = {type:'child.preview.delta',sessionKey:c.key,targetNodeId,clientId:sockets[0].frames[0].clientId,deltaKind:'stream'} as const
+    const text = () => host.querySelector('[aria-label="上下文预览"]')!.textContent!
+    for (const reset of [{reset:true, activeStream:null},{reset:true},{activeStream:null}]) {
+      act(()=>c.receive({...frame,streamTail:'old tail'}))
+      expect(text()).toContain('old tail')
+      act(()=>c.receive({...frame,...reset}))
+      expect(text()).not.toContain('old tail')
+    }
+    act(()=>c.receive({...frame,delta:'one copy'}))
+    act(()=>c.receive({...frame,deltaKind:'message',messages:[{role:'assistant',content:'one copy'}]}))
+    expect(text().match(/one copy/g)).toHaveLength(1)
+  }))
+
+it('preserves both Composer cursor offset and ReadonlyVimSurface position across k/ArrowUp/[[/[u and i/a/o/gi', () =>
+  withChat('vim-roundtrip', async (host, c) => {
+    const { EditorView } = await import('@codemirror/view')
+    const { getCM } = await import('@replit/codemirror-vim')
+    act(() => c.receive({
+      type: 'message.committed',
+      sessionKey: c.key,
+      seq: 1,
+      message: { id: '2', cycle: 2, role: 'assistant', content: 'first line\n\nlast line' },
+    }))
+    const content = host.querySelector<HTMLElement>('.zn-composer .cm-content')!
+    const messages = host.querySelector<HTMLElement>('.session-messages')!
+    const view = EditorView.findFromDOM(content)!
+    // Place composer cursor in the middle of line 1 (offset 3 of 'abcdef').
+    act(() => {
+      view.dispatch({ changes: { from: 0, insert: 'abcdef' }, selection: { anchor: 3, head: 3 } })
+      view.focus()
+    })
+    // First visit via k lands on last line ('l' of 'last line').
+    pressChatKey('k')
+    expect(document.activeElement).toBe(messages)
+    // Move up to 'first line' and right to 'i' (index 1).
+    pressChatKey('k'); pressChatKey('l'); pressChatKey('v')
+    expect(window.getSelection()?.toString()).toBe('i')
+    pressChatKey('Escape')
+    // Jump back to Composer with i -> restores offset 3 (not 0 or end!).
+    pressChatKey('i')
+    expect(document.activeElement).toBe(content)
+    expect(getCM(view)?.state.vim?.insertMode).toBe(true)
+    expect(view.state.selection.main.head).toBe(3)
+    // Exit insert mode (vim moves left 1 to offset 2), jump via [[ -> restores 'i' in reader!
+    pressChatKey('Escape')
+    expect(view.state.selection.main.head).toBe(2)
+    pressChatKey('['); pressChatKey('[')
+    expect(document.activeElement).toBe(messages)
+    pressChatKey('v')
+    expect(window.getSelection()?.toString()).toBe('i')
+    // Jump back with gi -> restores Composer offset 2 in insert mode!
+    pressChatKey('Escape'); pressChatKey('g'); pressChatKey('i')
+    expect(document.activeElement).toBe(content)
+    expect(getCM(view)?.state.vim?.insertMode).toBe(true)
+    expect(view.state.selection.main.head).toBe(2)
+  }))
+
+it('shows subagent title (truncated with hover title) when idle while meeting seats keep status labels', () =>
+  withChat('web:meeting:subagent-title', async (host, c) => {
+    const longTitle = 'Investigate authentication refresh token timeout on mobile Safari'
+    act(() => c.receive({
+      type: 'session.hydrated',
+      seq: 1,
+      sessionKey: c.key,
+      messages: [],
+      tree: [
+        { nodeId: 'seat:mgr', role: 'chair', kind: 'manager', status: 'idle', displayName: '主持' },
+        { nodeId: 'seat:dev', role: 'dev', kind: 'member', status: 'done', displayName: '开发' },
+        { nodeId: 'sub:idle', parentNodeId: 'seat:dev', role: 'explorer', kind: 'subagent', status: 'completed', title: longTitle },
+        { nodeId: 'sub:run', parentNodeId: 'seat:dev', role: 'qa', kind: 'subagent', status: 'running', title: '运行测试' },
+      ],
+    }))
+    act(() => host.querySelector<HTMLButtonElement>('.zn-chat-header-btn[aria-expanded]')!.click())
+    expect(host.querySelector('[data-node-id="seat:mgr"] [data-status="idle"]')?.textContent).toBe('待命')
+    expect(host.querySelector('[data-node-id="seat:dev"] [data-status="done"]')?.textContent).toBe('完成')
+    const idleSub = host.querySelector<HTMLElement>('[data-node-id="sub:idle"] [data-status="completed"]')!
+    expect(idleSub.textContent).toBe(longTitle)
+    expect(idleSub.className).toContain('truncate')
+    expect(idleSub.getAttribute('title')).toBe(longTitle)
+    expect(host.querySelector('[data-node-id="sub:run"] [data-status="running"]')?.textContent).toBe('思考中')
+  }))
+
+it('formats ACP quota remaining-time units like Neovim (D/H/M) from reset_at and keeps period fallback', async () => {
+  const { formatQuotaCountdown, supervisorUsage } = await import('./SessionFooter')
+  const now = 1_800_000_000
+  expect(formatQuotaCountdown(now + 5 * 86400 + 30, now)).toBe('5D')
+  expect(formatQuotaCountdown(now + 3 * 3600 + 120, now)).toBe('3H')
+  expect(formatQuotaCountdown(now + 45 * 60 + 5, now)).toBe('45M')
+  expect(formatQuotaCountdown(now - 10, now)).toBe('0M')
+  expect(formatQuotaCountdown(null, now)).toBe('')
+  const quota = {
+    status: 'complete' as const,
+    default_account_id: 'main',
+    accounts: [{
+      account_id: 'main',
+      status: 'complete' as const,
+      is_default: true,
+      stale: false,
+      groups: [],
+      pools: {
+        gemini: {
+          '5h': { id: 'gemini-5h', window: '5h' as const, remaining_fraction: 0.82, reset_at: now + 3 * 3600 + 60 },
+          weekly: { id: 'gemini-weekly', window: 'weekly' as const, remaining_fraction: 0.91, reset_at: now + 5 * 86400 + 60 },
+        },
+      },
+    }],
+  }
+  const usage = supervisorUsage({ model: 'gemini-pro' }, quota)
+  expect(usage?.windows).toEqual([
+    { window: '5h', remainingPercent: undefined, remainingFraction: 0.82, resetAt: now + 3 * 3600 + 60 },
+    { window: 'weekly', remainingPercent: undefined, remainingFraction: 0.91, resetAt: now + 5 * 86400 + 60 },
+  ])
+  await withChat('footer-countdown', async (host, c) => {
+    const liveNow = Math.floor(Date.now() / 1000)
+    act(() => c.receive({
+      type: 'session.hydrated',
+      sessionKey: c.key,
+      seq: 1,
+      messages: [],
+      meta: {
+        backend: { kind: 'acp', service: 'Agy', model: 'gemini-pro' },
+        usage: {
+          kind: 'acp_windows',
+          windows: [
+            { window: '5h', remainingPercent: 82, resetAt: liveNow + 3 * 3600 + 60 },
+            { window: 'weekly', remainingPercent: 91, resetAt: liveNow + 5 * 86400 + 60 },
+          ],
+        },
+      },
+    }))
+    expect(host.querySelector('.zn-chat-status')?.textContent).toContain('3H 82% · 5D 91%')
+    act(() => c.receive({
+      type: 'session.meta_updated',
+      sessionKey: c.key,
+      seq: 2,
+      meta: {
+        usage: {
+          kind: 'acp_windows',
+          windows: [
+            { window: '5h', remainingPercent: 82, resetAt: liveNow + 45 * 60 + 10 },
+            { window: 'weekly', remainingPercent: 91 },
+          ],
+        },
+      },
+    }))
+    expect(host.querySelector('.zn-chat-status')?.textContent).toContain('45M 82% · weekly 91%')
+  })
+})
+
+it('renders ChildPreview header with full title, backend/model, immediate Markdown, and leaves dialog Escape alone', () =>
+  withChat('child-header-md', async (host, c) => {
+    const nodeId = 'sub:meta'
+    const fullTitle = 'Audit full session tree rendering and Markdown pipeline latency'
+    act(() => c.receive({
+      type: 'session.tree_delta',
+      sessionKey: c.key,
+      nodes: [{ nodeId, role: 'explorer', kind: 'subagent', childSaveId: 'meta', status: 'running', handoffGeneration: 2 }],
+    }))
+    act(() => host.querySelector<HTMLButtonElement>('.zn-chat-header-btn[aria-expanded]')!.click())
+    act(() => host.querySelector<HTMLButtonElement>('[data-node-id="sub:meta"] button[aria-expanded]')!.click())
+    const preview = host.querySelector<HTMLElement>('[aria-label="上下文预览"]')!
+    const frame = { sessionKey: c.key, targetNodeId: nodeId, clientId: sockets[0].frames[0].clientId }
+    act(() => c.receive({
+      ...frame,
+      type: 'child.preview.hydrated',
+      title: fullTitle,
+      backend: { displayName: 'Antigravity', service: 'acp', model: 'gemini-3-pro' },
+      messages: [{ role: 'assistant', content: '### Summary\n\n> Quoted\n\nInline `code` and **bold**' }],
+    }))
+    const header = preview.querySelector('header')!
+    expect(header.textContent).toContain(fullTitle)
+    expect(header.textContent).toContain('G2')
+    expect(header.querySelector('[data-child-backend]')?.textContent).toBe('Antigravity · gemini-3-pro')
+    expect(preview.querySelector('.zn-chat-markdown h3')?.textContent).toBe('Summary')
+    expect(preview.querySelector('.zn-chat-markdown blockquote')?.textContent).toContain('Quoted')
+    expect(preview.querySelector('.zn-chat-markdown code')?.textContent).toBe('code')
+    // Escape originating inside a modal dialog (e.g. ProjectTerminal) must not close ChildPreview.
+    const modal = document.body.appendChild(document.createElement('dialog'))
+    modal.open = true
+    const inner = modal.appendChild(document.createElement('div'))
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    act(() => { inner.dispatchEvent(esc) })
+    expect(host.querySelector('[aria-label="上下文预览"]')).not.toBeNull()
+    modal.remove()
+  }))
+
+it('hydrates ChildPreview title and backend/model from completed HTTP ChildTrace', () =>
+  withChat('child-trace-backend', async (host, c) => {
+    const fetch = vi.fn(async () => Response.json({
+      title: 'Trace Title Full',
+      backend: { service: 'Gateway', model: 'claude-sonnet' },
+      handoff_generation: 3,
+      messages: [{ role: 'assistant', content: '# Done\n\n- item' }],
+    }))
+    vi.stubGlobal('fetch', fetch)
+    act(() => c.receive({
+      type: 'session.tree_delta',
+      sessionKey: c.key,
+      nodes: [{ nodeId: 'sub:done', role: 'qa', kind: 'subagent', childSaveId: 'done:1', status: 'completed' }],
+    }))
+    act(() => host.querySelector<HTMLButtonElement>('.zn-chat-header-btn[aria-expanded]')!.click())
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-node-id="sub:done"] button[aria-expanded]')!.click())
+    const preview = host.querySelector<HTMLElement>('[aria-label="上下文预览"]')!
+    expect(preview.querySelector('header')?.textContent).toContain('Trace Title Full')
+    expect(preview.querySelector('header')?.textContent).toContain('G3')
+    expect(preview.querySelector('[data-child-backend]')?.textContent).toBe('Gateway · claude-sonnet')
+    expect(preview.querySelector('.zn-chat-markdown h1')?.textContent).toBe('Done')
+  }))
+
+it('renders ChildPreview role name from alias/displayName/catalog plus distinct full title and immediate streaming Markdown without tools', () =>
+  withChat('child-role-and-stream', async (host, c) => {
+    const { applyRoleIcons, resetSummaries } = await import('./summary')
+    try {
+      act(() => applyRoleIcons([{ role_id: 'frontend', display_name: '前端工程师' }]))
+      act(() => c.receive({
+        type: 'session.tree_delta',
+        sessionKey: c.key,
+        nodes: [
+          { nodeId: 'sub:cat', role: 'frontend', kind: 'subagent', childSaveId: 'cat', status: 'running' },
+          { nodeId: 'sub:alias', role: 'frontend', alias: '主程', displayName: '前端工程师', title: '主程', kind: 'subagent', childSaveId: 'alias', status: 'completed' },
+        ],
+      }))
+      act(() => host.querySelector<HTMLButtonElement>('.zn-chat-header-btn[aria-expanded]')!.click())
+      act(() => host.querySelector<HTMLButtonElement>('[data-node-id="sub:cat"] button[aria-expanded]')!.click())
+      const preview = host.querySelector<HTMLElement>('[aria-label="上下文预览"]')!
+      const frame = { sessionKey: c.key, targetNodeId: 'sub:cat', clientId: sockets[0].frames[0].clientId }
+      act(() => c.receive({
+        ...frame,
+        type: 'child.preview.hydrated',
+        title: '重构预览组件样式与标题栏',
+        backend: { service: 'Antigravity', model: 'Gemini Pro' },
+        messages: [],
+        liveTools: [],
+        activeStream: { text: '### 实时计划\n\n- 第一步 **核查**\n- 第二步 `修复`' },
+      }))
+      expect(preview.querySelector('[data-child-role]')?.textContent).toBe('前端工程师')
+      expect(preview.querySelector('[data-child-title]')?.textContent).toBe('重构预览组件样式与标题栏')
+      expect(preview.querySelector('[data-child-backend]')?.textContent).toBe('Antigravity · Gemini Pro')
+      expect(preview.querySelector('.zn-chat-markdown h3')?.textContent).toBe('实时计划')
+      expect(preview.querySelector('.zn-chat-markdown strong')?.textContent).toBe('核查')
+      expect(preview.querySelector('.zn-chat-markdown code')?.textContent).toBe('修复')
+      const fetch = vi.fn(async () => Response.json({
+        title: '主程',
+        messages: [{ role: 'assistant', content: '## 完成总结\n\n1. 已验证' }],
+      }))
+      vi.stubGlobal('fetch', fetch)
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-node-id="sub:alias"] button[aria-expanded]')!.click())
+      const aliasPreview = host.querySelector<HTMLElement>('[aria-label="上下文预览"]')!
+      expect(aliasPreview.querySelector('[data-child-role]')?.textContent).toBe('主程')
+      expect(aliasPreview.querySelector('[data-child-title]')).toBeNull()
+      expect(aliasPreview.querySelector('.zn-chat-markdown h2')?.textContent).toBe('完成总结')
+    } finally {
+      resetSummaries()
+    }
+  }))
+
+it('preserves persisted contextPercent across channel tree_delta, session.hydrated, and SessionTree treeNodes', async () => {
+  const { treeNodes } = await import('./SessionTree')
+  const c = new SessionChannel('ctx-keep', '/api')
+  c.receive({
+    type: 'session.hydrated',
+    sessionKey: 'ctx-keep',
+    seq: 1,
+    messages: [],
+    group: { members: [{ nodeId: 'seat:mgr', role: 'group_manager', seatKind: 'manager', contextPercent: 55 }] },
+    tree: [{ nodeId: 'sub:1', role: 'dev', kind: 'subagent', status: 'completed', contextPercent: 37 }],
+  })
+  c.receive({
+    type: 'session.tree_delta',
+    sessionKey: 'ctx-keep',
+    nodes: [{ nodeId: 'sub:1', role: 'dev', kind: 'subagent', status: 'idle', contextPercent: null }],
+  })
+  expect(c.state.getState().tree[0].contextPercent).toBe(37)
+  c.receive({
+    type: 'session.hydrated',
+    sessionKey: 'ctx-keep',
+    seq: 2,
+    messages: [],
+    group: { members: [{ nodeId: 'seat:mgr', role: 'group_manager', seatKind: 'manager', contextPercent: null }] },
+    tree: [{ nodeId: 'sub:1', role: 'dev', kind: 'subagent', status: 'completed' }],
+  })
+  expect(c.state.getState().seats[0].contextPercent).toBe(55)
+  expect(c.state.getState().tree[0].contextPercent).toBe(37)
+  const merged = treeNodes(
+    [{ nodeId: 'seat:mgr', role: 'group_manager', seatKind: 'manager', contextPercent: 55 }],
+    [{ nodeId: 'seat:mgr', role: 'group_manager', kind: 'manager', contextPercent: null }],
+  )
+  expect(merged[0].contextPercent).toBe(55)
+})
+
+it('renders Markdown in TraceDrawer, PublicSteps, and ChildCard stageTail immediately', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  Object.assign(HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) { this.open = true },
+    close(this: HTMLDialogElement) { this.open = false },
+  })
+  const { ChildCards, TraceAction } = await import('./TurnActivity')
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const c = new SessionChannel('trace-md', '/api')
+  const fetch = vi.fn(async () => Response.json({
+    messages: [{ role: 'assistant', content: '### 结论\n\n- **要点**\n\n`done`' }],
+    traces: [{ cycle: 1, save_id: 'sub:1', steps: [{ kind: 'assistant_intermediate', content: '> 阶段说明' }] }],
+  }))
+  vi.stubGlobal('fetch', fetch)
+  try {
+    act(() => root.render(createElement('div', null,
+      createElement(TraceAction, { channel: c, message: { id: 'm1', cycle: 1, role: 'assistant', content: 'ok', hasTrace: true } }),
+      createElement(ChildCards, {
+        channel: c,
+        items: [{
+          id: 'child-1',
+          role: 'qa',
+          title: '核查',
+          status: 'completed',
+          childSaveId: 'sub:1',
+          steps: [{ kind: 'assistant_intermediate', content: '**步骤摘要**' }],
+          stageTail: '#### 尾部\n\n`tail`',
+        }],
+      }),
+    )))
+    const expandBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent === '展开过程')!
+    act(() => expandBtn.click())
+    expect(host.querySelector('.zn-chat-markdown strong')?.textContent).toBe('步骤摘要')
+    expect(host.querySelector('.zn-chat-markdown h4')?.textContent).toBe('尾部')
+    expect(host.querySelector('.zn-chat-markdown code')?.textContent).toBe('tail')
+    const viewBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent === '查看过程')!
+    await act(async () => viewBtn.click())
+    const dialog = host.querySelector<HTMLDialogElement>('dialog.zn-trace-dialog')!
+    expect(dialog.querySelector('.zn-chat-markdown h3')?.textContent).toBe('结论')
+    expect(dialog.querySelector('.zn-chat-markdown strong')?.textContent).toBe('要点')
+    expect(dialog.querySelector('.zn-chat-markdown code')?.textContent).toBe('done')
+    expect(dialog.querySelector('.zn-chat-markdown blockquote')?.textContent).toContain('阶段说明')
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+    Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
+    Reflect.deleteProperty(HTMLDialogElement.prototype, 'close')
+  }
+})
+
+it('shows display names (never raw @group_manager/@group-manager) before execution status in SessionTab header', () =>
+  withChat('header-role-labels', async (host, c) => {
+    const { applyRoleIcons, resetSummaries } = await import('./summary')
+    try {
+      const chip = () => host.querySelector('[data-header-role]')?.textContent
+      const statusPill = () => host.querySelector('.zn-chat-status-pill')
+      expect(host.querySelector('[data-header-role]')?.nextElementSibling).toBe(statusPill())
+      expect(chip()).toBe('默认角色')
+      act(() => applyRoleIcons([
+        { role_id: 'frontend', display_name: '前端工程师' },
+        { role_id: 'group_manager', display_name: '群聊主持' },
+      ]))
+      act(() => c.state.setState({ info: { ...c.state.getState().info, roleId: 'frontend' } }))
+      expect(chip()).toBe('前端工程师')
+      act(() => c.state.setState({
+        session: { ...c.state.getState().session!, session_mode: 'meeting', is_group: true, role: 'group-manager' },
+        info: { ...c.state.getState().info, roleId: '@group_manager' },
+        seats: [],
+        tree: [],
+      }))
+      expect(chip()).toBe('群聊主持')
+      act(() => c.state.setState({
+        seats: [{ role: 'group_manager', seatKind: 'manager', alias: '评审主控', displayName: '群聊主持' }],
+      }))
+      expect(chip()).toBe('评审主控')
+    } finally {
+      resetSummaries()
+    }
+  }))
+
+it('renders settled ChildPreview messages and inline tools from /preview?limit=8 with zero details dumps or trace button', () =>
+  withChat('child-preview-settled', async (host, c) => {
+    const fetch = vi.fn(async (url: string) => {
+      if (url.endsWith('/preview?limit=8')) {
+        return Response.json({
+          title: 'Fix ChildPreview trace cards and compact header layout across viewports',
+          backend: { displayName: 'Antigravity', model: 'gemini-3-pro' },
+          context_percent: 42.6,
+          status: 'completed',
+          handoff_generation: 2,
+          leaf_child_save_id: 'leaf:cards',
+          messages: [
+            { id: 'u1', role: 'user', cycle: 1, content: 'Inspect `ChildPreview.tsx`' },
+            {
+              id: 'a1',
+              role: 'assistant',
+              cycle: 1,
+              content: '### Round 1\n\nFound **root cause**.',
+              hasTrace: true,
+              traceToolCount: 2,
+              tools: [
+                { callId: 'c1', name: 'read_file', summary: '读取 ChildPreview.tsx', status: 'done' },
+                { callId: 'c2', name: 'run', summary: 'build failed', status: 'failed' },
+              ],
+            },
+            { id: 'u2', role: 'user', cycle: 2, content: 'Apply fix' },
+            { id: 'a2', role: 'assistant', cycle: 2, content: '### Round 2\n\nDeployed cleanly.' },
+            { id: 'r1', role: 'assistant', cycle: 3, kind: 'reasoning', content: 'hidden reasoning msg' },
+          ],
+          tools: [{ callId: 'c3', name: 'run', summary: 'cancelled check', status: 'cancelled' }],
+        })
+      }
+      return Response.json({ messages: [], steps: [] })
+    })
+    vi.stubGlobal('fetch', fetch)
+    act(() => c.receive({
+      type: 'session.tree_delta',
+      sessionKey: c.key,
+      nodes: [{ nodeId: 'sub:cards', role: 'frontend', displayName: '前端工程师', kind: 'subagent', childSaveId: 'done:cards', status: 'completed' }],
+    }))
+    act(() => host.querySelector<HTMLButtonElement>('.zn-chat-header-btn[aria-expanded]')!.click())
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-node-id="sub:cards"] button[aria-expanded]')!.click())
+    expect(fetch).toHaveBeenCalledWith(expect.stringMatching(/children\/done%3Acards\/preview\?limit=8$/), expect.anything())
+    expect(fetch.mock.calls.some(([u]) => String(u).includes('tail_turns'))).toBe(false)
+    const preview = host.querySelector<HTMLElement>('[aria-label="上下文预览"]')!
+    const header = preview.querySelector('header')!
+    expect(header.children).toHaveLength(2)
+    expect(header.querySelector('[data-child-role]')?.textContent).toBe('前端工程师')
+    const titleEl = header.querySelector('[data-child-title]')!
+    expect(titleEl.className).toContain('truncate')
+    expect(titleEl.getAttribute('title')).toBe('Fix ChildPreview trace cards and compact header layout across viewports')
+    expect(header.querySelector('[data-child-status]')?.textContent).toBe('完成')
+    expect(header.querySelector('[data-child-backend]')?.textContent).toBe('Antigravity · gemini-3-pro')
+    expect(header.querySelector('[data-child-context]')?.textContent).toBe('上下文 43%')
+    expect(header.textContent).toContain('G2')
+    expect(preview.querySelectorAll('details')).toHaveLength(0)
+    expect(preview.querySelector('[data-child-trace-btn]')).toBeNull()
+    expect(preview.textContent).not.toContain('查看过程')
+    expect(preview.querySelector('.zn-chat-markdown h3')?.textContent).toBe('Round 1')
+    expect(preview.querySelector('.zn-chat-markdown strong')?.textContent).toBe('root cause')
+    expect(preview.textContent).toContain('用户')
+    expect(preview.textContent).toContain('助手')
+    expect(preview.textContent).not.toContain('hidden reasoning')
+    const toolItems = Array.from(preview.querySelectorAll<HTMLElement>('[data-preview-tool]'))
+    expect(toolItems.map((el) => el.textContent)).toEqual([
+      '⚡ 读取 ChildPreview.tsx',
+      '❌ build failed',
+      '⊘ cancelled check',
+    ])
+    const assistantSection = preview.querySelectorAll('section')[1]
+    const reply = assistantSection.querySelector('.zn-chat-markdown')!
+    expect(toolItems[0].compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(host.querySelector('dialog.zn-trace-dialog')).toBeNull()
+  }))
+
+it('renders all live ChildPreview tools flattened in order without icon duplication or raw details and omits empty header row 2', () =>
+  withChat('child-live-strip', async (host, c) => {
+    const nodeId = 'sub:live-tools'
+    act(() => c.receive({
+      type: 'session.tree_delta',
+      sessionKey: c.key,
+      nodes: [{ nodeId, role: 'explorer', kind: 'subagent', childSaveId: 'live-tools', status: 'running' }],
+    }))
+    act(() => host.querySelector<HTMLButtonElement>('.zn-chat-header-btn[aria-expanded]')!.click())
+    act(() => host.querySelector<HTMLButtonElement>('[data-node-id="sub:live-tools"] button[aria-expanded]')!.click())
+    const preview = host.querySelector<HTMLElement>('[aria-label="上下文预览"]')!
+    expect(preview.querySelector('header')!.children).toHaveLength(1)
+    const frame = { sessionKey: c.key, targetNodeId: nodeId, clientId: sockets[0].frames[0].clientId }
+    act(() => c.receive({
+      ...frame,
+      type: 'child.preview.hydrated',
+      contextPercent: 18,
+      liveTools: [
+        { callId: 't1', name: 'search', summary: '搜索文件', view: { summary: 'view fallback' }, status: 'running' },
+        {
+          callId: 'batch',
+          name: 'multicall',
+          summary: '⚡ batch',
+          status: 'running',
+          members: [
+            { callId: 'm1', name: 'read', summary: '⚡ read ChildPreview.tsx L1-80', status: 'done' },
+            { callId: 'm2', name: 'thinking', summary: 'hidden member', status: 'done' },
+            { callId: 'm3', name: 'run', summary: '🔗 @ability:check', status: 'done' },
+          ],
+        },
+        { callId: 't-async', name: 'run', summary: '📨 bg job', status: 'running' },
+        { callId: 't-wait', name: 'wait', summary: '✅ wait done', status: 'done' },
+      ],
+      messages: [],
+    }))
+    expect(preview.querySelector('header')!.children).toHaveLength(2)
+    expect(preview.querySelector('[data-child-context]')?.textContent).toBe('上下文 18%')
+    act(() => c.receive({
+      ...frame,
+      type: 'child.preview.delta',
+      deltaKind: 'tool',
+      tool: { callId: 't1', name: 'search', summary: '搜索完成', status: 'done', detail: '3 matches' },
+    }))
+    act(() => c.receive({
+      ...frame,
+      type: 'child.preview.delta',
+      deltaKind: 'tool',
+      tool: { callId: 't2', name: 'reasoning', summary: 'hide me', status: 'done' },
+    }))
+    act(() => c.receive({
+      ...frame,
+      type: 'child.preview.delta',
+      deltaKind: 'tool',
+      tool: { callId: 't-err', name: 'run', summary: 'command failed', status: 'error' },
+    }))
+    expect(preview.querySelectorAll('details')).toHaveLength(0)
+    expect(preview.querySelector('[data-child-trace-btn]')).toBeNull()
+    const liveRows = Array.from(preview.querySelectorAll<HTMLElement>('[data-live-tool]'))
+    expect(liveRows.map((el) => el.textContent)).toEqual([
+      '⚡ 搜索完成',
+      '⚡ read ChildPreview.tsx L1-80',
+      '🔗 @ability:check',
+      '📨 bg job',
+      '✅ wait done',
+      '❌ command failed',
+    ])
+    expect(preview.textContent).not.toContain('⚡ ⚡')
+    expect(preview.textContent).not.toContain('view fallback')
+    expect(preview.textContent).not.toContain('3 matches')
+    expect(preview.textContent).not.toContain('hide me')
+    expect(preview.textContent).not.toContain('hidden member')
+  }))

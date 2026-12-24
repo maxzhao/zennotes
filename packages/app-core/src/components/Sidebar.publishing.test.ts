@@ -1,3 +1,7 @@
+import { setLocale } from '@shared/i18n'
+import { beforeEach as useEnglish, afterEach as restoreLocale } from 'vitest'
+useEnglish(()=>setLocale('en-US'))
+restoreLocale(()=>setLocale('zh-CN'))
 import { describe, expect, it, vi } from "vitest";
 import { getPublishedNoteContextMenuItems } from "./Sidebar";
 

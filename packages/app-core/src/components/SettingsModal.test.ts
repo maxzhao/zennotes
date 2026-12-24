@@ -1,4 +1,8 @@
 // @vitest-environment jsdom
+import { setLocale } from '@shared/i18n'
+import { beforeEach as useEnglish, afterEach as restoreLocale } from 'vitest'
+useEnglish(()=>setLocale('en-US'))
+restoreLocale(()=>setLocale('zh-CN'))
 
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -263,6 +267,17 @@ describe("SettingsModal date note directories", () => {
     expect(host.querySelector('[role="dialog"]')?.hasAttribute("data-settings-target")).toBe(false);
   });
 
+  it("bounds Settings by the dynamic viewport and scrolls the body above the bottom inset", async () => {
+    await act(async () => root.render(createElement(SettingsModal)));
+    const panel = host.querySelector("[data-settings-dialog]")!;
+    expect(panel.classList.contains("max-h-[calc(100dvh-2rem)]")).toBe(true);
+    expect(panel.parentElement?.classList.contains("items-center")).toBe(true);
+    const body = panel.querySelector("[data-settings-body]")!;
+    expect(Array.from(body.classList)).toEqual(
+      expect.arrayContaining(["min-h-0", "flex-1", "overflow-y-auto", "pb-8"]),
+    );
+  });
+
   it("is the window the close shortcut closes, not a dialog in front of it (#893)", async () => {
     await act(async () => root.render(createElement(SettingsModal)));
     const panel = host.querySelector('[aria-modal="true"]');
@@ -278,6 +293,21 @@ describe("SettingsModal date note directories", () => {
     await act(async () => changeInput(input!, "Zotero://, obsidian:, zotero"));
     await act(async () => blurInput(input!));
     expect(mocks.state.setExternalApplicationSchemes).toHaveBeenCalledWith(["zotero", "obsidian"]);
+  });
+
+  it("finds and persists the opt-in chat composer collapse setting", async () => {
+    const { useChatDisplayPrefs } = await import('./sessions/chat-display-prefs');
+    await act(async () => root.render(createElement(SettingsModal)));
+    const search = host.querySelector<HTMLInputElement>('input[placeholder="Search settings…"]')!;
+    await act(async () => changeInput(search, '发送消息后自动折叠输入窗'));
+    const toggle = host.querySelector<HTMLButtonElement>('[data-settings-search-id="chat-auto-collapse-composer"] [role="switch"]')!;
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(JSON.parse(localStorage.getItem('zen:chat:display-prefs')!).autoCollapseComposer).toBe(true);
+    act(() => { window.dispatchEvent(new Event('zn:workspace-logout')); });
+    expect(useChatDisplayPrefs.getState().autoCollapseComposer).toBe(false);
+    expect(JSON.parse(localStorage.getItem('zen:chat:display-prefs')!).autoCollapseComposer).toBe(false);
   });
 
   it("finds the title bar setting by Hyprland and toggles it", async () => {
@@ -802,5 +832,26 @@ describe("SettingsModal date note directories", () => {
     expect(newTemplateButton()).toBeUndefined();
     expect(host.textContent).toContain("need ZenNotes server 2.46 or later");
     expect(host.textContent).toContain("reconnect this workspace");
+  });
+
+  it("renders the three-size Activity bar size control under Appearance and updates preference state", async () => {
+    const { useActivityBarPrefs } = await import("../lib/activity-bar-prefs");
+    useActivityBarPrefs.setState({ size: "medium" });
+    await act(async () => {
+      root.render(createElement(SettingsModal));
+    });
+    const appearanceButton = [
+      ...host.querySelectorAll<HTMLButtonElement>("button"),
+    ].find((button) => button.textContent?.trim() === "Appearance");
+    expect(appearanceButton).toBeTruthy();
+    await act(async () => appearanceButton!.click());
+    const section = host.querySelector('[data-settings-search-id="activity-bar-size"]');
+    expect(section).toBeTruthy();
+    const buttons = [...section!.querySelectorAll<HTMLButtonElement>("button")];
+    expect(buttons.map((b) => b.textContent?.trim())).toEqual(["Small", "Medium", "Large"]);
+    expect(buttons[1].getAttribute("aria-pressed")).toBe("true");
+    await act(async () => buttons[2].click());
+    expect(useActivityBarPrefs.getState().size).toBe("large");
+    useActivityBarPrefs.setState({ size: "medium" });
   });
 });

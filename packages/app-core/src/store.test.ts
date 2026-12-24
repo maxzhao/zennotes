@@ -648,7 +648,32 @@ describe('local vault shortcuts', () => {
     expect(useStore.getState().localVaults).toEqual(localVaults)
   })
 
-  it('loads asset files during local vault switches', async () => {
+  it('shares a directory probe only while pending in the same workspace', async () => {
+    const old = deferred<boolean>()
+    const current = deferred<boolean>()
+    const hasAssetsDir = vi.fn().mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise).mockResolvedValue(false)
+    installZen({ hasAssetsDir })
+    const { useStore } = await loadStore()
+    const vault = { root: '/Users/test/Work', name: 'Work' }
+    useStore.setState({ vault })
+    const oldListing = useStore.getState().refreshAssets()
+    useStore.setState({ vault: { ...vault } })
+    const notes = useStore.getState().refreshNotes()
+    expect(hasAssetsDir).toHaveBeenCalledTimes(2)
+    old.resolve(false)
+    await oldListing
+    // The old finally handler must not clear the new vault's pending probe.
+    const assets = useStore.getState().refreshAssets()
+    expect(hasAssetsDir).toHaveBeenCalledTimes(2)
+    current.resolve(true)
+    await Promise.all([notes, assets])
+    expect(useStore.getState().hasAssetsDir).toBe(true)
+    await useStore.getState().refreshAssets()
+    expect(hasAssetsDir).toHaveBeenCalledTimes(3)
+    expect(useStore.getState().hasAssetsDir).toBe(false)
+  })
+
+  it('loads asset files once during local vault switches, including after the old two-second timer', async () => {
     const assetFiles = [
       {
         path: 'assets/photo.png',
@@ -660,13 +685,14 @@ describe('local vault shortcuts', () => {
       }
     ]
     const listAssets = vi.fn().mockResolvedValue(assetFiles)
+    const hasAssetsDir = vi.fn().mockResolvedValue(true)
     installZen({
       openLocalVault: vi.fn().mockResolvedValue({ root: '/Users/test/Work', name: 'Work' }),
       getRemoteWorkspaceInfo: vi.fn().mockResolvedValue(null),
       getVaultSettings: vi.fn().mockResolvedValue({}),
       listLocalVaults: vi.fn().mockResolvedValue([]),
       listAssets,
-      hasAssetsDir: vi.fn().mockResolvedValue(true)
+      hasAssetsDir
     })
 
     const { useStore } = await loadStore()
@@ -681,9 +707,15 @@ describe('local vault shortcuts', () => {
       if (state.vault !== prev.vault) listedWhenVaultChanged.push(state.assetFilesListed)
     })
 
-    await useStore.getState().openLocalVault('/Users/test/Work')
+    await onFakeClock(2100, async () => {
+      await useStore.getState().openLocalVault('/Users/test/Work')
+      expect(useStore.getState().assetFilesListed).toBe(true)
+      expect(listAssets).toHaveBeenCalledTimes(1)
+      expect(hasAssetsDir).toHaveBeenCalledTimes(1)
+    })
     unsubscribe()
 
+    expect(hasAssetsDir).toHaveBeenCalledTimes(1)
     expect(listAssets).toHaveBeenCalledTimes(1)
     expect(useStore.getState().assetFiles).toEqual(assetFiles)
     expect(useStore.getState().hasAssetsDir).toBe(true)
@@ -1562,6 +1594,29 @@ describe('database deletion', () => {
 
     expect(useStore.getState().databases[csvPath]).toBeUndefined()
     expect(findLeaf(useStore.getState().paneLayout, paneId)?.tabs ?? []).not.toContain(tabPath)
+  })
+})
+
+describe('per-workspace folder tree', () => {
+  it('starts folded and distinguishes Expand All from an uninitialized workspace', async () => {
+    const { restoreFolderTree, useStore } = await loadStore()
+    const settings = { ...useStore.getState().vaultSettings, primaryNotesLocation: 'root' as const }
+    const first = restoreFolderTree({}, settings, null, [{ folder: 'inbox', subpath: 'A/B' }])
+    expect(first.collapsedFolders).toEqual(['inbox:', 'quick:', 'archive:', 'trash:', 'inbox:A', 'inbox:A/B'])
+    expect(first.dateNavExpanded).toEqual([])
+    const expanded = { ...first, collapsedFolders: [] }
+    const refreshed = restoreFolderTree(expanded, settings, null, [{ folder: 'inbox', subpath: 'A/B/C' }])
+    expect(refreshed.collapsedFolders).toEqual(['inbox:A/B/C'])
+    const assets = restoreFolderTree(refreshed, settings, null, [], [{ path: 'A/media/image.png' }])
+    expect(assets.collapsedFolders).toEqual(['inbox:A/B/C', 'inbox:A/media'])
+    expect(restoreFolderTree({}, settings, null).collapsedFolders).toContain('inbox:')
+  })
+
+  it('reveals only ancestors of an asset when auto-reveal supplies its tab path', async () => {
+    const { restoreFolderTree, useStore } = await loadStore()
+    const settings = { ...useStore.getState().vaultSettings, primaryNotesLocation: 'root' as const }
+    const first = restoreFolderTree({}, settings, assetTabPath('A/img.png'), [], [{ path: 'A/img.png' }, { path: 'B/img.png' }])
+    expect(first.collapsedFolders).toEqual(['quick:', 'archive:', 'trash:', 'inbox:B'])
   })
 })
 

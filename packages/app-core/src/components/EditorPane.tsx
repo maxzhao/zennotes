@@ -1,10 +1,14 @@
-import { ExtensionTab, useExtensions } from './ExtensionHost'
+import { t as tr } from '@shared/i18n'
+import { useI18n as useLiveLocale } from '../lib/i18n'
+import { ExtensionTab, resolveExtensionTab, useExtensions } from './ExtensionHost'
 import { isExtensionTabPath, parseExtensionTab } from '../lib/extension-path'
 import { GrabButton } from '../lib/context-copy'
 import { useEditorContext } from '../lib/context-markdown'
 import { TranslationButton } from './TranslationButton'
 import { usePaneTranslation } from '../lib/maxa-panels'
 import { LazyCanvasView as CanvasView } from './CanvasEmbed'
+import { lazy, Suspense } from 'react'
+import { isMermaidPath } from '@shared/ipc'
 import { MaxaSidePanes } from './MaxaPanels'
 import { VersionConflictBanner } from './VersionConflictBanner'
 import { noteEditingSync, noteEditingLockExtension, refreshNoteEditingLock } from '../lib/note-lifecycle-lock'
@@ -203,6 +207,14 @@ import { isWorkflowsTabPath } from '@shared/workflows-view'
 import { isAtlasTabPath } from '@shared/atlas-view'
 import { LazyWorkflowsView } from './LazyWorkflowsView'
 import { LazyAtlasView } from './LazyAtlasView'
+import { LazyScheduleView } from './schedule/LazyScheduleView'
+import { isScheduleTabPath } from '@shared/schedule'
+import { parseProjectTab } from '@shared/workbench'
+import { isChatTabPath, chatKey } from '@shared/web-chat'
+import { useSessionTitles } from './sessions/navigation'
+import { useChatLayout } from './sessions/layout'
+import { Generation, SessionIcon, SessionIndicator } from './sessions/SessionIndicator'
+import { isWorkspaceTool, workspaceToolTitle, PIPELINE_TAB_PATH } from '@shared/workspace-tools'
 import { isDatabaseTabPath, databaseTitleFromTab, databaseTabPath, isDatabaseCsvPath } from '@shared/databases'
 import { isTagsTabPath } from '@shared/tags'
 import { isHelpTabPath } from '@shared/help'
@@ -234,8 +246,10 @@ import {
   forgetTabScroll,
   rememberTabScroll,
   recallTabScroll,
+  tabScrollKey,
   type TabScrollPosition
 } from '../lib/tab-scroll-memory'
+import { PaneScrollContext, restoreWhenReady } from '../lib/use-tab-scroll-memory'
 import { activeOutlineLineForCursor, parseOutline } from '../lib/outline'
 import {
   editorLandingTopMargin,
@@ -268,6 +282,7 @@ import {
   ArrowRightIcon,
   ArrowUpRightIcon,
   CalendarIcon,
+  TargetIcon,
   CheckSquareIcon,
   CloseIcon,
   PaperclipIcon,
@@ -358,7 +373,7 @@ import {
   diagramTitleFromTabPath,
   isDiagramTabPath
 } from '../lib/diagram-tabs'
-import { classifyLocalAssetHref } from '../lib/local-assets'
+import { AssetPreview } from './asset-previews/AssetPreview'
 import {
   formatKeyToken,
   getKeymapBinding,
@@ -378,12 +393,12 @@ const MODE_OPTIONS: Array<{
   tooltipLabel: string
   keymapId: KeymapId
 }> = [
-  { mode: 'edit', label: 'Edit', tooltipLabel: 'Editor mode', keymapId: 'global.modeEdit' },
-  { mode: 'split', label: 'Split', tooltipLabel: 'Split mode', keymapId: 'global.modeSplit' },
+  { mode: 'edit', get label() { return tr('settings.edit') }, get tooltipLabel() { return tr('editor.editorMode') }, keymapId: 'global.modeEdit' },
+  { mode: 'split', get label() { return tr('settings.split') }, get tooltipLabel() { return tr('editor.splitMode') }, keymapId: 'global.modeSplit' },
   {
     mode: 'preview',
-    label: 'Preview',
-    tooltipLabel: 'Preview mode',
+    get label() { return tr('settings.preview') },
+    get tooltipLabel() { return tr('editor.previewMode') },
     keymapId: 'global.modePreview'
   }
 ]
@@ -773,9 +788,9 @@ class CommentMarkerWidget extends WidgetType {
       ? 'cm-comment-marker cm-comment-marker-active'
       : 'cm-comment-marker'
     button.dataset.commentId = this.commentId
-    button.title = 'Open comment'
+    button.title = tr('editor.openComment')
     button.tabIndex = -1
-    button.setAttribute('aria-label', 'Open comment')
+    button.setAttribute('aria-label', tr('editor.openComment'))
 
     const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
     icon.setAttribute('viewBox', '0 0 24 24')
@@ -926,8 +941,11 @@ function getEditorContextMenuPosition(view: EditorView): { x: number; y: number 
 const EMPTY_PANE_MODES: PaneModesByPath = {}
 
 export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
+  useLiveLocale()
+
   const paneId = pane.id
   const isActive = useStore((s) => s.activePaneId === paneId)
+  const chatTitles = useSessionTitles()
   const tabs = pane.tabs
   const pinnedTabs = pane.pinnedTabs
   const previewTab = pane.previewTab ?? null
@@ -976,7 +994,11 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
     isActive ? s.editorCursorPosition : null
   )
   const sidebarOpen = useStore((s) => s.sidebarOpen)
+  // Browser document scrolling releases the height of the entire app shell.
+  // A docked chat is a sibling of the editor, not a leaf in its pane tree.
   const singlePane = useStore((s) => s.paneLayout.kind === 'leaf')
+  const chatVisible = useChatLayout((s) => !!s.visible)
+  const documentScroll = singlePane && !chatVisible
   const zenMode = useStore((s) => s.zenMode)
   // With the title bar off, the top pane's chrome is what moves the window.
   const runtime = window.zen.getAppInfo().runtime
@@ -1031,16 +1053,14 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
   // setting is on, Typst is the renderer, and the note's tags match a preamble.
   const typstPreamble = useStore((s) => selectTypstPreambleFor(s, content?.path ?? null))
 
-  const modesByPath = useStore((s) => s.paneModes[paneId]) ?? EMPTY_PANE_MODES
   const setPaneModeForPath = useStore((s) => s.setPaneModeForPath)
-  const keepViewModeAcrossNotes = useStore((s) => s.keepViewModeAcrossNotes)
-  const defaultPaneMode = useStore((s) => s.defaultPaneMode)
-  const paneStickyMode = useStore((s) => s.paneStickyModes[paneId])
-  const preferredPaneMode = useStore((s) => s.preferredPaneMode)
-  // The latest explicit choice wins globally, including already-open tabs.
-  // Until one is chosen, retain the upstream per-note/default behavior.
-  const mode = paneModeForPath(modesByPath, activeTab, defaultPaneMode,
-    preferredPaneMode ?? (keepViewModeAcrossNotes ? paneStickyMode : null))
+  // Only document panes subscribe to view preferences. Chat has its own
+  // renderer, focus and width; a note's Split mode must not change its layout.
+  const documentTab = !!activeTab && !isWorkspaceVirtualTabPath(activeTab)
+  const mode = useStore((s) => documentTab ? paneModeForPath(
+    s.paneModes[paneId] ?? EMPTY_PANE_MODES, activeTab, s.defaultPaneMode,
+    s.preferredPaneMode ?? (s.keepViewModeAcrossNotes ? s.paneStickyModes[paneId] : null)
+  ) : 'edit')
   // One sticky set per pane, or one per note when "Keep panels when switching
   // notes" is off (#794). Same names and setter shape as the four `useState`s
   // this replaced, so every toggle and auto-open below is unchanged.
@@ -1269,21 +1289,15 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
     return true
   }, [paneId, setActivePane, setFocusedPanel])
 
-  const rememberCurrentTabScroll = useCallback((path = viewPathRef.current): void => {
-    if (!path) return
-    const prev = recallTabScroll(path)
-    const view = viewRef.current
-    const previewEl = previewScrollRef.current
-    const next: TabScrollPosition = {
-      editor: view?.scrollDOM.scrollTop ?? prev?.editor ?? 0,
-      preview: previewEl ? previewScrollElement(previewEl).scrollTop : prev?.preview ?? 0
-    }
-    const selection = view && viewPathRef.current === path ? view.state.selection.main : null
-    if (selection) {
-      next.editorSelectionAnchor = selection.anchor
-      next.editorSelectionHead = selection.head
-    }
-    rememberTabScroll(path, next)
+  const deferredScrollRef = useRef<{ path: string; top: number } | null>(null)
+  const calibrateDeferredScroll = useCallback((view: EditorView, path: string) => {
+    const target = deferredScrollRef.current
+    if (!target || target.path !== path) return
+    requestAnimationFrame(() => {
+      if (viewRef.current !== view || viewPathRef.current !== path || deferredScrollRef.current !== target) return
+      view.scrollDOM.scrollTop = target.top
+      deferredScrollRef.current = null
+    })
   }, [])
 
   const toggleConnectionsPanel = useCallback(() => {
@@ -1323,8 +1337,8 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
     return () => window.removeEventListener('zen:toggle-connections', handler)
   }, [panelShortcutsApply, toggleConnectionsPanel])
 
-  // Mirror `set clipboard=unnamed`: when enabled, Vim yank/delete/change also
-  // copy to the system clipboard, and `p` / `P` paste from it. The patch is
+  // Yanks always copy. The preference also mirrors deletes and changes
+  // to the system clipboard and makes `p` / `P` paste from it. The patch is
   // global, so any pane can drive it. Also install the highlight-on-yank
   // handler (idempotent). (#144, #357)
   useEffect(() => {
@@ -1376,7 +1390,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
     nextMode: PaneMode,
     options: { landing?: EditorLanding } = {}
   ) => {
-    if (translationMode) return
+    if (!documentTab || translationMode) return
     // Capture the cursor's line NOW, while the editor is still mounted:
     // preview-only mode tears the editor down, and "continue reading where I
     // was editing" needs this anchor to land the preview there. (#543)
@@ -1425,6 +1439,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
     })
   }, [
     activeTab,
+    documentTab,
     translationMode,
     lockOutlinePreviewSync,
     paneId,
@@ -1536,7 +1551,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
   // vim ex commands that switch the current note between Edit / Split /
   // Preview without touching the toolbar.
   useEffect(() => {
-    if (!isActive) return
+    if (!isActive || !documentTab) return
     const handler = (event: Event): void => {
       const nextMode = (event as CustomEvent<{ mode?: PaneMode }>).detail?.mode
       if (nextMode !== 'edit' && nextMode !== 'split' && nextMode !== 'preview') return
@@ -1544,7 +1559,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
     }
     window.addEventListener(ZEN_SET_PANE_MODE_EVENT, handler)
     return () => window.removeEventListener(ZEN_SET_PANE_MODE_EVENT, handler)
-  }, [applyPaneMode, isActive])
+  }, [applyPaneMode, documentTab, isActive])
 
   const scrollPreviewToOutlineLine = useCallback((line: number): boolean => {
     // Works wherever the preview is mounted (split or preview), not in edit.
@@ -2021,7 +2036,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
         richMarkdownDeferredRef.current = false
         setSelectionCommentAction(null)
         const existingView = viewRef.current
-        rememberCurrentTabScroll()
+        deferredScrollRef.current = null
         // The editor is torn down whenever the pane shows something that is
         // not a note (Trash, Tasks, an asset), so this is a way of leaving a
         // note too. (#793)
@@ -2392,13 +2407,14 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
             )
           }
           view.dispatch({ effects: restoreEffects })
+          calibrateDeferredScroll(view, initialPath)
         }, LARGE_DOC_LIVE_PREVIEW_DEFER_MS)
       }
     },
     [
       openEditorContextMenu,
       paneId,
-      rememberCurrentTabScroll,
+      calibrateDeferredScroll,
       schedulePreviewSyncFromEditorViewport,
       scheduleSelectionCommentAction,
       setActiveCommentId,
@@ -2491,9 +2507,9 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
       // below must not run for this path change at all: it re-applies the
       // remembered offsets on the next frame too, by which time the rename's
       // heading rewrite has usually shifted the text under them.
-      const remembered = recallTabScroll(prevPath)
-      if (remembered) rememberTabScroll(nextPath, remembered)
-      forgetTabScroll(prevPath)
+      const remembered = recallTabScroll(tabScrollKey(paneId, prevPath))
+      if (remembered) rememberTabScroll(tabScrollKey(paneId, nextPath), remembered)
+      forgetTabScroll(tabScrollKey(paneId, prevPath))
       lastRestoredPathRef.current = nextPath
       // A history saved under the old name would never be asked for again.
       forgetNoteUndoFile(prevPath)
@@ -2617,12 +2633,8 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
         )
       }
     }
-    if (switched && pendingJumpLocation?.path !== nextPath) {
-      // Clear scroll on a genuine tab switch; the activation effect below
-      // restores a remembered position afterward when there is one.
-      view.scrollDOM.scrollTop = 0
-      previewScrollRef.current?.scrollTo({ top: 0, behavior: 'auto' })
-    }
+    // The activation layout effect below applies the destination offset after
+    // this dispatch. Don't reset the shared surface in between.
     recordRendererPerf('editor.doc.sync', performance.now() - dispatchStartedAt, {
       chars: nextBody.length,
       deferred: deferRichMarkdown,
@@ -2663,6 +2675,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
         view.dispatch({
           effects: restoreEffects
         })
+        calibrateDeferredScroll(view, nextPath)
       }, LARGE_DOC_LIVE_PREVIEW_DEFER_MS)
     }
   }, [content?.body, content?.path, livePreview, pendingJumpLocation?.path])
@@ -3240,7 +3253,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
       if (fileDrop) e.preventDefault()
       if (sourcePaths.length === 0) {
         if (fileDrop) {
-          window.alert('Could not read the dropped file path. Restart the app and try again.')
+          window.alert(tr('editor.couldNotReadTheDroppedFilePath'))
         }
         return
       }
@@ -3318,6 +3331,8 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
 
   /* ---------- Tab rendering ---------- */
   const extensions = useExtensions((s) => s.extensions)
+  const globalExtensions = useExtensions((s) => s.globalExtensions)
+  const bundleIndex = useStore(currentBundleIndex)
   const tabItems = useMemo(
     () => {
       const pinnedSet = new Set(pinnedTabs)
@@ -3329,6 +3344,9 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
           isQuick: false,
           isTasks: false,
           isWorkflows: false,
+          isChat:false,
+          isWorkspaceTool: false,
+          isSchedule: false,
           isTag: false,
           isHelp: false,
           isArchive: false,
@@ -3339,24 +3357,34 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
           isDiagram: false,
           isDatabase: false
         }
-        if (isExtensionTabPath(path)) {
-          const parsed = parseExtensionTab(path)!
-          const extension = extensions.find((e) => e.name === parsed.name)
+        const parsed = parseExtensionTab(path)
+        if (parsed) {
+          const extension = resolveExtensionTab(parsed, extensions, globalExtensions)
           return { ...base, title: extension?.views?.find((v) => v.id === parsed.view)?.title ?? parsed.view, isWorkflows: true }
         }
         if (isWorkflowsTabPath(path)) {
           return {
             ...base,
-            title: 'Workflows',
+            title: tr('settings.workflows'),
             isWorkflows: true
           }
         }
         if (isAtlasTabPath(path)) {
           return {
             ...base,
-            title: 'Atlas',
+            title: tr('settings.atlas'),
             isWorkflows: true
           }
+        }
+        const file = parseProjectTab(path)
+        if (file) return { ...base, title: file.path.split('/').pop() + (" "+tr('supervisor.readOnly')+"") }
+        const session = chatKey(path)
+        if (session) return {...base, title: chatTitles[session] || tr('nav.sessions'), isChat:true}
+        if (isWorkspaceTool(path)) {
+          return { ...base, title: workspaceToolTitle(path), isWorkspaceTool: true }
+        }
+        if (isScheduleTabPath(path)) {
+          return { ...base, title: tr('nav.schedule'), isSchedule: true }
         }
         if (isTasksTabPath(path)) {
           return {
@@ -3375,14 +3403,14 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
         if (isTagsTabPath(path)) {
           return {
             ...base,
-            title: 'Tags',
+            title: tr('editor.tags'),
             isTag: true
           }
         }
         if (isHelpTabPath(path)) {
           return {
             ...base,
-            title: 'Help',
+            title: tr('editor.help'),
             isHelp: true
           }
         }
@@ -3403,22 +3431,21 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
         if (isAssetsViewTabPath(path)) {
           return {
             ...base,
-            title: 'Assets',
+            title: tr('editor.assets'),
             isAssetsView: true
           }
         }
         if (isUnresolvedLinksTabPath(path)) {
           return {
             ...base,
-            title: 'Unresolved Links',
+            title: tr('editor.unresolvedLinks'),
             isUnresolvedLinks: true
           }
         }
         if (isAssetTabPath(path)) {
-          const assetPath = assetPathFromTab(path)
           return {
             ...base,
-            title: assetTitleFromPath(assetPath),
+            title: assetTabTitle(path, bundleIndex),
             isAsset: true
           }
         }
@@ -3444,7 +3471,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
         }
       })
     },
-    [extensions, tabs, pinnedTabs, previewTab, content, notes, folderLabels.quick, folderLabels.archive, folderLabels.trash, folderLabels.tasks]
+    [chatTitles, extensions, globalExtensions, bundleIndex, tabs, pinnedTabs, previewTab, content, notes, folderLabels.quick, folderLabels.archive, folderLabels.trash, folderLabels.tasks]
   )
 
   const tabMenuItems = useMemo<ContextMenuItem[]>(() => {
@@ -3466,16 +3493,16 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
     // Finder", or floating-window since those only make sense for notes.
     if (isTasksTabPath(path)) {
       return [
-        { label: 'Close', onSelect: async () => closeTabInPane(paneId, path) },
+        { label: tr('editor.close'), onSelect: async () => closeTabInPane(paneId, path) },
         {
-          label: 'Close Others',
+          label: tr('editor.closeOthers'),
           disabled: closableOthers.length === 0,
           onSelect: async () => {
             for (const t of closableOthers) await closeTabInPane(paneId, t)
           }
         },
         {
-          label: 'Close Tabs to Right',
+          label: tr('editor.closeTabsToRight'),
           disabled: closableRight.length === 0,
           onSelect: async () => {
             for (const t of closableRight) await closeTabInPane(paneId, t)
@@ -3483,18 +3510,18 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
         },
         { kind: 'separator' },
         {
-          label: 'Split Right',
+          label: tr('editor.splitRight'),
           onSelect: async () =>
             splitPaneWithTab({ targetPaneId: paneId, edge: 'right', path })
         },
         {
-          label: 'Split Down',
+          label: tr('editor.splitDown'),
           onSelect: async () =>
             splitPaneWithTab({ targetPaneId: paneId, edge: 'bottom', path })
         },
         { kind: 'separator' },
         {
-          label: 'Refresh',
+          label: tr('editor.refresh'),
           onSelect: async () => {
             await useStore.getState().refreshTasks()
           }
@@ -3508,6 +3535,10 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
       isQuickNotesTabPath(path) ||
       isWorkflowsTabPath(path) ||
       isAtlasTabPath(path) ||
+      !!parseProjectTab(path) ||
+      isChatTabPath(path) ||
+      isWorkspaceTool(path) ||
+      isScheduleTabPath(path) ||
       isExtensionTabPath(path) ||
       isTagsTabPath(path) ||
       isHelpTabPath(path) ||
@@ -3519,16 +3550,16 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
       isDatabaseTabPath(path)
     ) {
       return [
-        { label: 'Close', onSelect: async () => closeTabInPane(paneId, path) },
+        { label: tr('editor.close'), onSelect: async () => closeTabInPane(paneId, path) },
         {
-          label: 'Close Others',
+          label: tr('editor.closeOthers'),
           disabled: closableOthers.length === 0,
           onSelect: async () => {
             for (const t of closableOthers) await closeTabInPane(paneId, t)
           }
         },
         {
-          label: 'Close Tabs to Right',
+          label: tr('editor.closeTabsToRight'),
           disabled: closableRight.length === 0,
           onSelect: async () => {
             for (const t of closableRight) await closeTabInPane(paneId, t)
@@ -3536,12 +3567,12 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
         },
         { kind: 'separator' },
         {
-          label: 'Split Right',
+          label: tr('editor.splitRight'),
           onSelect: async () =>
             splitPaneWithTab({ targetPaneId: paneId, edge: 'right', path })
         },
         {
-          label: 'Split Down',
+          label: tr('editor.splitDown'),
           onSelect: async () =>
             splitPaneWithTab({ targetPaneId: paneId, edge: 'bottom', path })
         }
@@ -3549,16 +3580,16 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
     }
 
     const items: ContextMenuItem[] = [
-      { label: 'Close', onSelect: async () => closeTabInPane(paneId, path) },
+      { label: tr('editor.close'), onSelect: async () => closeTabInPane(paneId, path) },
       {
-        label: 'Close Others',
+        label: tr('editor.closeOthers'),
         disabled: closableOthers.length === 0,
         onSelect: async () => {
           for (const t of closableOthers) await closeTabInPane(paneId, t)
         }
       },
       {
-        label: 'Close Tabs to Right',
+        label: tr('editor.closeTabsToRight'),
         disabled: closableRight.length === 0,
         onSelect: async () => {
           for (const t of closableRight) await closeTabInPane(paneId, t)
@@ -3566,7 +3597,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
       },
       { kind: 'separator' },
       {
-        label: isPinned ? 'Unpin Tab' : 'Pin Tab',
+        label: isPinned ? tr('editor.unpinTab') : tr('editor.pinTab'),
         onSelect: async () => {
           toggleTabPin(paneId, path)
         }
@@ -3576,24 +3607,24 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
         // Clone the tab into a new split to the right — both panes
         // continue to show the note. Omitting sourcePaneId is what
         // tells the store to skip the move-out step.
-        label: 'Split Right',
+        label: tr('editor.splitRight'),
         onSelect: async () =>
           splitPaneWithTab({ targetPaneId: paneId, edge: 'right', path })
       },
       {
-        label: 'Split Down',
+        label: tr('editor.splitDown'),
         onSelect: async () =>
           splitPaneWithTab({ targetPaneId: paneId, edge: 'bottom', path })
       },
       { kind: 'separator' },
       {
-        label: 'Pin as Reference',
+        label: tr('editor.pinAsReference'),
         onSelect: async () => {
           await useStore.getState().pinReference(path)
         }
       },
       {
-        label: 'Open in Floating Window',
+        label: tr('editor.openInFloatingWindow'),
         onSelect: async () => {
           await window.zen.openNoteWindow(path)
         }
@@ -3601,7 +3632,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
     ]
     if (window.zen.getAppInfo().runtime === 'desktop' && workspaceMode !== 'remote') {
       items.push({
-        label: 'Reveal in File Manager',
+        label: tr('editor.revealInFileManager'),
         onSelect: async () => window.zen.revealNote(path)
       })
     }
@@ -3617,6 +3648,9 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
       isQuick: boolean
       isTasks: boolean
       isWorkflows: boolean
+      isChat:boolean
+      isWorkspaceTool: boolean
+      isSchedule: boolean
       isTag: boolean
       isHelp: boolean
       isArchive: boolean
@@ -3631,6 +3665,10 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
         tab.isQuick ||
         tab.isTasks ||
         tab.isWorkflows ||
+        !!parseProjectTab(tab.path) ||
+        tab.isChat ||
+        tab.isWorkspaceTool ||
+        tab.isSchedule ||
         tab.isTag ||
         tab.isHelp ||
         tab.isArchive ||
@@ -3761,8 +3799,8 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
             {tab.pinned && (
               <button
                 type="button"
-                aria-label={`Unpin ${tab.title}`}
-                title="Unpin tab"
+                aria-label={tr('editor.unpin0', {0: tab.title})}
+                title={tr('editor.unpinTab')}
                 onClick={() => unpinTabInPane(paneId, tab.path)}
                 className="flex h-4 w-4 shrink-0 items-center justify-center rounded-sm text-accent transition-colors hover:bg-paper-200"
               >
@@ -3784,7 +3822,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
               onDoubleClick={() => {
                 if (tab.preview) promoteTabInPane(paneId, tab.path)
               }}
-              title={tab.preview ? `${tab.title} · preview (double-click to keep open)` : undefined}
+              title={tab.preview ? `${tab.title} · preview (double-click to keep open)` : tab.isAsset ? tab.title : undefined}
               className="flex min-w-0 flex-1 items-center gap-1.5 truncate px-1.5 text-left"
             >
               {tab.isTasks && (
@@ -3792,6 +3830,11 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
               )}
               {tab.isWorkflows && (
                 <WorkflowIcon width={13} height={13} className="shrink-0 text-accent" />
+              )}
+              {tab.isChat && <><SessionIcon sessionKey={chatKey(tab.path)!} /><Generation sessionKey={chatKey(tab.path)!} /></>}
+              {tab.isWorkspaceTool && <TargetIcon width={13} height={13} className="shrink-0 text-accent" />}
+              {tab.isSchedule && (
+                <CalendarIcon width={13} height={13} className="shrink-0 text-accent" />
               )}
               {tab.isQuick && (
                 <ZapIcon width={13} height={13} className="shrink-0 text-accent" />
@@ -3823,10 +3866,11 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
               <span className={['min-w-0 flex-1 truncate', tab.preview ? 'italic' : ''].join(' ')}>
                 {tab.title}
               </span>
+              {tab.isChat && <SessionIndicator sessionKey={chatKey(tab.path)!} runningOnly />}
             </button>
             <button
               type="button"
-              aria-label={`Close ${tab.title}`}
+              aria-label={tr('editor.close0', {0: tab.title})}
               onClick={() => void closeTabInPane(paneId, tab.path)}
               className={[
                 // The active tab keeps its close affordance; inactive tabs
@@ -3950,8 +3994,8 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
             <IconBtn
               title={
                 connectionsOpen && !tucked.includes('connections')
-                  ? 'Hide connections'
-                  : 'Show connections'
+                  ? tr('editor.hideConnections')
+                  : tr('editor.showConnections')
               }
               active={connectionsOpen}
               onClick={toggleConnectionsPanel}
@@ -3961,8 +4005,8 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
             <IconBtn
               title={
                 commentsOpen && !tucked.includes('comments')
-                  ? 'Hide comments'
-                  : `Show comments${openCommentCount > 0 ? ` (${openCommentCount})` : ''}`
+                  ? tr('editor.hideComments')
+                  : tr('editor.showComments0', {0: openCommentCount > 0 ? ` (${openCommentCount})` : ''})
               }
               active={commentsOpen}
               onClick={toggleCommentsPanel}
@@ -3970,7 +4014,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
               <FeedbackIcon />
             </IconBtn>
             <IconBtn
-              title={outlineOpen && !tucked.includes('outline') ? 'Hide outline' : 'Show outline'}
+              title={outlineOpen && !tucked.includes('outline') ? tr('editor.hideOutline') : tr('editor.showOutline')}
               active={outlineOpen}
               onClick={toggleOutlinePanel}
             >
@@ -3979,7 +4023,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
             {calendarAvailable && (
               <IconBtn
                 title={
-                  calendarOpen && !tucked.includes('calendar') ? 'Hide calendar' : 'Show calendar'
+                  calendarOpen && !tucked.includes('calendar') ? tr('editor.hideCalendar') : tr('editor.showCalendar')
                 }
                 active={calendarOpen}
                 onClick={toggleCalendarPanel}
@@ -3987,18 +4031,18 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
                 <CalendarIcon />
               </IconBtn>
             )}
-            <IconBtn title="Export as PDF (⇧⌘E)" onClick={() => void exportActiveNotePdf()}>
+            <IconBtn title={tr('editor.exportAsPDFE')} onClick={() => void exportActiveNotePdf()}>
               <FileDownIcon />
             </IconBtn>
           </>
         )}
         {(isDrawing || content.path.toLowerCase().endsWith('.md') || content.path.toLowerCase().endsWith('.canvas')) && !isObsidianExcalidrawPath(content.path) && <GrabButton />}
         {folder === 'trash' ? (
-          <IconBtn title="Restore" onClick={() => void restoreActive()}>
+          <IconBtn title={tr('editor.restore')} onClick={() => void restoreActive()}>
             <ArrowUpRightIcon />
           </IconBtn>
         ) : folder === 'archive' ? (
-          <IconBtn title="Unarchive" onClick={() => void unarchiveActive()}>
+          <IconBtn title={tr('editor.unarchive')} onClick={() => void unarchiveActive()}>
             <ArrowUpRightIcon />
           </IconBtn>
         ) : (
@@ -4009,11 +4053,11 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
         {folder === 'trash' ? (
           // A trashed note cannot be trashed again; here the bin icon means the
           // only thing left that it can mean (#712).
-          <IconBtn title="Delete permanently" onClick={() => void deleteActivePermanently()}>
+          <IconBtn title={tr('editor.deletePermanently')} onClick={() => void deleteActivePermanently()}>
             <TrashIcon />
           </IconBtn>
         ) : (
-          <IconBtn title={`Move to ${folderLabels.trash.toLowerCase()}`} onClick={() => void trashActive()}>
+          <IconBtn title={tr('editor.moveTo0', {0: folderLabels.trash.toLowerCase()})} onClick={() => void trashActive()}>
             <TrashIcon />
           </IconBtn>
         )}
@@ -4044,9 +4088,10 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
     exportActiveNotePdf
   ])
 
-  const showEditor = !!content && !translationMode && mode !== 'preview'
-  const showPreview = !!content && !translationMode && mode !== 'edit'
-  const splitMode = !translationMode && mode === 'split'
+  const mermaidFile = content?.type === 'mermaid' || isMermaidPath(activeTab)
+  const showEditor = !mermaidFile && !!content && !translationMode && mode !== 'preview'
+  const showPreview = !mermaidFile && !!content && !translationMode && mode !== 'edit'
+  const splitMode = documentTab && !translationMode && mode === 'split'
   const hasTabs = !zenMode && tabsEnabled && tabs.length > 0
   const tabStripMeasureKey = useMemo(
     () =>
@@ -4253,15 +4298,11 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
     outlineOpen,
     previewMarkdown,
     scheduleActiveOutlineUpdate,
-    singlePane
+    documentScroll
   ])
 
-  // Remember this tab's scroll position as the user scrolls, so switching
-  // away and back (e.g. opening another note or a diagram in a tab) restores
-  // it instead of snapping to the top. This intentionally uses a layout
-  // effect: its cleanup runs before the next tab's doc-sync layout effect
-  // resets the shared CodeMirror scroller to 0, so the outgoing tab cannot be
-  // overwritten by that programmatic reset.
+  // Sample synchronously; only the cache write is throttled. Cleanup may run
+  // after a ref was detached, so it flushes the last sample, never the DOM.
   useLayoutEffect(() => {
     const path = content?.path
     if (!path) return
@@ -4273,38 +4314,43 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
       : previewEl
     if (!editorEl && !previewEl) return
 
+    const key = tabScrollKey(paneId, path)
     let frame = 0
-    const captureNow = (): void => {
+    let pending: TabScrollPosition | null = null
+    const flush = () => {
       frame = 0
-      const prev = recallTabScroll(path)
-      const view = viewRef.current
-      const selection =
-        view && viewPathRef.current === path ? view.state.selection.main : null
-      const next: TabScrollPosition = {
-        // Keep the other surface's value when one isn't mounted (e.g.
-        // preview-only mode has no editor scroller), so we don't clobber it.
-        editor: editorEl?.scrollTop ?? prev?.editor ?? 0,
-        preview: previewScroller?.scrollTop ?? prev?.preview ?? 0
+      if (pending && findLeaf(useStore.getState().paneLayout, paneId)?.tabs.includes(path)) {
+        rememberTabScroll(key, pending)
+      }
+      pending = null
+    }
+    const scheduleCapture = (event: Event) => {
+      const prev = pending ?? recallTabScroll(key) ?? { editor: 0, preview: 0 }
+      const selection = viewPathRef.current === path ? viewRef.current?.state.selection.main : null
+      const sample = { ...prev }
+      if (event.currentTarget === editorEl && editorEl) sample.editor = editorEl.scrollTop
+      if (event.currentTarget === previewScrollTarget && previewScroller) {
+        const target = previewRestoreTargetRef.current
+        if (target?.path === path && previewScroller.scrollTop === lastProgrammaticPreviewTopRef.current &&
+            previewScroller.scrollTop < target.top - 1) return
+        sample.preview = previewScroller.scrollTop
       }
       if (selection) {
-        next.editorSelectionAnchor = selection.anchor
-        next.editorSelectionHead = selection.head
+        sample.editorSelectionAnchor = selection.anchor
+        sample.editorSelectionHead = selection.head
       }
-      rememberTabScroll(path, next)
-    }
-    const scheduleCapture = (): void => {
-      if (frame) return
-      frame = requestAnimationFrame(captureNow)
+      pending = sample
+      if (!frame) frame = requestAnimationFrame(flush)
     }
     editorEl?.addEventListener('scroll', scheduleCapture, { passive: true })
     previewScrollTarget?.addEventListener('scroll', scheduleCapture, { passive: true })
     return () => {
       if (frame) cancelAnimationFrame(frame)
-      captureNow()
+      flush()
       editorEl?.removeEventListener('scroll', scheduleCapture)
       previewScrollTarget?.removeEventListener('scroll', scheduleCapture)
     }
-  }, [content?.path, mode, editorReady, singlePane])
+  }, [paneId, content?.path, mode, editorReady, documentScroll])
 
   // Restore a note tab's remembered editor state on (re)activation. Keyed on the
   // active path, which flips note → (diagram tab) → note even though the
@@ -4316,20 +4362,34 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
   // scroll, so defer to a matching `pendingJumpLocation`.
   useLayoutEffect(() => {
     const path = content?.path ?? null
-    // Only act on a genuine activation (path change). The `pendingJumpLocation`
-    // dep keeps this closure's value fresh, but its later clearing must not
-    // re-trigger a restore that would clobber an explicit jump.
+    if (!path || (isActive && pendingJumpLocation?.path === path)) {
+      lastRestoredPathRef.current = path
+      deferredScrollRef.current = null
+      return
+    }
     if (path === lastRestoredPathRef.current) return
-    lastRestoredPathRef.current = path
+    const previewEl = previewScrollRef.current
+    const editor = viewPathRef.current === path ? viewRef.current : null
+    if (!previewEl && !editor) return
+    // A preview can be present before deferred editor hydration finishes.
+    if (editor || !showEditor) lastRestoredPathRef.current = path
     previewRestoreTargetRef.current = null
     lastProgrammaticPreviewTopRef.current = null
-    if (!path || pendingJumpLocation?.path === path) return
-    const remembered = recallTabScroll(path)
-    if (!remembered) return
+    const remembered: TabScrollPosition = recallTabScroll(tabScrollKey(paneId, path)) ?? { editor: 0, preview: 0 }
+    let interrupted = false
+    const interrupt = () => {
+      interrupted = true
+      deferredScrollRef.current = null
+      previewRestoreTargetRef.current = null
+    }
+    const inputs = ['wheel', 'touchstart', 'pointerdown', 'keydown']
+    const surfaces = [editor?.dom, previewEl]
+    for (const el of surfaces) for (const event of inputs) el?.addEventListener(event, interrupt, { passive: true })
+    if (deferredLivePreviewTimerRef.current != null) deferredScrollRef.current = { path, top: remembered.editor }
 
     const applyEditor = (): void => {
       const view = viewRef.current
-      if (!view) return
+      if (interrupted || !view || viewPathRef.current !== path) return
       let restoredHead: number | null = null
       if (
         remembered.editorSelectionAnchor != null &&
@@ -4363,23 +4423,20 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
     const raf = requestAnimationFrame(applyEditor)
     const postFocusTimeout = window.setTimeout(applyEditor, 0)
 
-    if (remembered.preview > 0) {
-      previewRestoreTargetRef.current = { path, top: remembered.preview }
-      const previewEl = previewScrollRef.current
-      if (previewEl) {
-        const scroller = previewScrollElement(previewEl)
-        scroller.scrollTop = remembered.preview
-        lastProgrammaticPreviewTopRef.current = scroller.scrollTop
-      }
-    }
+    if (previewEl && remembered.preview > 0) previewRestoreTargetRef.current = { path, top: remembered.preview }
+    const stop = previewEl && restoreWhenReady(previewScrollElement(previewEl), remembered.preview, top => {
+      lastProgrammaticPreviewTopRef.current = top
+    })
     return () => {
+      stop?.()
+      for (const el of surfaces) for (const event of inputs) el?.removeEventListener(event, interrupt)
       cancelAnimationFrame(raf)
       window.clearTimeout(postFocusTimeout)
     }
-  }, [content?.path, pendingJumpLocation?.path])
+  }, [paneId, content?.path, pendingJumpLocation?.path, editorReady, showEditor, showPreview])
 
   const paneFrameClass = [
-    'relative flex min-h-0 min-w-0 flex-1 flex-col',
+    'relative flex min-h-0 min-w-0 max-w-full flex-1 flex-col',
     isActive ? '' : 'opacity-[0.98]'
   ].join(' ')
 
@@ -4416,7 +4473,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
           <div className="flex shrink-0 items-center gap-0.5 self-center">
             <IconBtn
               title={labelWithShortcut(
-                'Go back',
+                tr('editor.goBack'),
                 getKeymapDisplay(tabNavOverrides, vimMode ? 'vim.historyBack' : 'global.historyBack')
               )}
               onClick={() => void jumpToPreviousNote()}
@@ -4427,7 +4484,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
             </IconBtn>
             <IconBtn
               title={labelWithShortcut(
-                'Go forward',
+                tr('editor.goForward'),
                 getKeymapDisplay(tabNavOverrides, vimMode ? 'vim.historyForward' : 'global.historyForward')
               )}
               onClick={() => void jumpToNextNote()}
@@ -4489,8 +4546,8 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
             )}
             {isDirty && (
               <span
-                aria-label="Unsaved changes"
-                title="Unsaved changes"
+                aria-label={tr('editor.unsavedChanges')}
+                title={tr('editor.unsavedChanges')}
                 className="ml-2 h-2 w-2 rounded-full bg-accent/80"
               />
             )}
@@ -4515,12 +4572,25 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
             <div className="pointer-events-none absolute inset-3 z-20 rounded-xl border-2 border-dashed border-accent/55 bg-accent/8" />
           )}
           {content && <VersionConflictBanner path={content.path} />}
+          <PaneScrollContext.Provider value={{ paneId, tabPath: activeTab ?? 'zen://home' }}>
           {isExtensionTabPath(activeTab) ? (
             <ExtensionTab key={activeTab} path={activeTab!} />
           ) : isWorkflowsTabPath(activeTab) ? (
             <LazyWorkflowsView />
           ) : isAtlasTabPath(activeTab) ? (
             <LazyAtlasView />
+          ) : parseProjectTab(activeTab) ? (
+            <Suspense fallback={<p role="status">{tr('supervisor.loading')}</p>}><ProjectFileTab key={activeTab} target={parseProjectTab(activeTab)!} /></Suspense>
+          ) : isChatTabPath(activeTab) ? (
+            <Suspense fallback={<div role="status" className="p-4 text-sm">{tr('sessions.openingSession')}</div>}>
+              <SessionTab key={activeTab} sessionKey={chatKey(activeTab)!} paneId={paneId}/>
+            </Suspense>
+          ) : isWorkspaceTool(activeTab) ? (
+            <Suspense fallback={<div role="status" className="p-4 text-sm">{tr('nav.loadingWorkspace2')}</div>}>
+              {activeTab === PIPELINE_TAB_PATH ? <PipelineView /> : <ApprovalsView />}
+            </Suspense>
+          ) : isScheduleTabPath(activeTab) ? (
+            <LazyScheduleView />
           ) : isTasksTabPath(activeTab) ? (
             <TasksView />
           ) : isQuickNotesTabPath(activeTab) ? (
@@ -4550,6 +4620,10 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
             <LazyDiagramTabView diagram={diagramFromTabPath(activeTab)} />
           ) : activeTab && isDatabaseTabPath(activeTab) ? (
             <DatabaseView tabPath={activeTab} isActive={isActive} />
+          ) : mermaidFile && activeTab ? (
+            <Suspense fallback={<div role="status" className="p-4 text-sm">{tr('editor.loadingMermaidEditor')}</div>}>
+              {content && <MermaidFileEditor key={activeTab} note={content} />}
+            </Suspense>
           ) : activeTab?.toLowerCase().endsWith('.canvas') ? (
             <CanvasView key={activeTab} path={activeTab} />
           ) : activeTab && isExcalidrawPath(activeTab) ? (
@@ -4562,10 +4636,10 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
           ) : content && translation !== null ? (
             <div
               data-preview-scroll
-              data-document-preview="true"
+              data-document-preview={documentScroll}
               tabIndex={0}
-              aria-label="Note translation"
-              className="min-h-0 min-w-0 flex-1 overflow-y-auto outline-none"
+              aria-label={tr('editor.noteTranslation')}
+              className="min-h-0 min-w-0 max-w-full flex-1 overflow-x-clip overflow-y-auto outline-none"
             >
               <Preview markdown={translation} notePath={content.path} readOnly />
             </div>
@@ -4591,7 +4665,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
               <div
                 data-preview-surfaces
                 className={[
-                  'min-h-0 min-w-0 flex-1 overflow-hidden',
+                  'min-h-0 min-w-0 max-w-full flex-1 overflow-hidden',
                   splitMode ? 'flex flex-row' : 'flex flex-col'
                 ].join(' ')}
               >
@@ -4647,7 +4721,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
                       />
                     ) : (
                       <div className="flex min-h-0 min-w-0 flex-1 items-center justify-center text-sm text-ink-400">
-                        Preparing editor…
+                        {tr('editor.preparingEditor')}
                       </div>
                     )}
                   </div>
@@ -4655,11 +4729,11 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
                   <div
                     ref={previewScrollRef}
                     data-preview-scroll
-                    data-document-preview={!showEditor}
+                    data-document-preview={documentScroll && !showEditor}
                     tabIndex={0}
-                    aria-label="Note preview"
+                    aria-label={tr('editor.notePreview')}
                     className={[
-                      'min-h-0 min-w-0 overflow-y-auto outline-none focus:outline-none focus-visible:outline-none',
+                      'min-h-0 min-w-0 max-w-full overflow-x-clip overflow-y-auto outline-none focus:outline-none focus-visible:outline-none',
                       splitMode
                         ? 'flex min-w-0 flex-1 flex-col bg-paper-50/10'
                         : 'flex-1'
@@ -4677,7 +4751,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
             </>
           ) : loading ? (
             <div className="flex min-h-0 flex-1 items-center justify-center text-sm text-ink-400">
-              Loading…
+              {tr('settings.loading')}
             </div>
           ) : zenMode ? (
             <EmptyPaneState
@@ -4697,6 +4771,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
               }}
             />
           )}
+          </PaneScrollContext.Provider>
         </div>
         {isActive && <MaxaSidePanes />}
         {content && sidePanelShown('connections') && (
@@ -4783,52 +4858,53 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
   )
 }
 
-function AssetTabView({
+import {BundleView,SandboxHtmlView} from '../bundles/BundleView'
+import { assetTabTitle, currentBundleIndex, isPreviewCandidate } from '../bundles'
+const ProjectFileTab = lazy(() => import('./ProjectFileTab'))
+const SessionTab = lazy(() => import('./sessions/SessionTab'))
+const PipelineView = lazy(() => import('./schedule/PipelineView'))
+const ApprovalsView = lazy(() => import('./supervisor/ApprovalsView'))
+const MermaidFileEditor = lazy(() => import('./mermaid-editor/MermaidFileEditor'))
+
+export function AssetTabView({
   tabPath,
   vaultRoot
 }: {
   tabPath: string
   vaultRoot: string | null
 }): JSX.Element {
-  const assetPath = assetPathFromTab(tabPath)
+  useLiveLocale()
+
+  const rawPath = assetPathFromTab(tabPath)
+  const anchor = rawPath?.match(/\.pdf#page=(\d+)$/i)
+  const assetPath = anchor ? rawPath!.slice(0, rawPath!.lastIndexOf('#')) : rawPath
+  const asset = useStore(s => s.assetFiles.find(item => item.path === assetPath))
+  const index = useStore(currentBundleIndex)
   const title = assetTitleFromPath(assetPath)
   const assetUrl =
     assetPath && vaultRoot ? window.zen.resolveVaultAssetUrl(vaultRoot, assetPath) : null
-  const assetKind = assetPath ? classifyLocalAssetHref(assetPath) ?? 'file' : 'file'
   const canReveal =
     !!assetPath &&
     window.zen.getAppInfo().runtime === 'desktop' &&
     useStore.getState().workspaceMode !== 'remote'
 
-  const body = !assetPath || !assetUrl ? (
+  const supported = window.zen.getCapabilities().supportsBundles === true
+  const row = assetPath ? index.paths.get(assetPath) : null
+  const candidate = !!assetPath && isPreviewCandidate(assetPath)
+  const html = !!assetPath && /\.html?$/i.test(assetPath)
+  if (supported && index.status === 'ready' && row?.valid && vaultRoot) {
+    return <BundleView key={JSON.stringify([vaultRoot, row.manifest])} vaultId={vaultRoot} manifest={row.manifest} />
+  }
+  const body = candidate && supported && index.status !== 'ready' ? (
+    <div role="status" className="p-4">{index.status === 'loading' ? tr('editor.detectingPreviewBundle') : <>{tr('editor.cannotReadBundleIndex')} <button onClick={() => void useStore.getState().refreshBundles()}>{tr('editor.retry')}</button></>}</div>
+  ) : html && assetPath ? (
+    supported && /\.html$/i.test(assetPath) ? <SandboxHtmlView key={JSON.stringify([vaultRoot,assetPath])} path={assetPath}/> : <p className="p-4">{tr('editor.sandboxPreviewUnavailableForThisHostOr')}</p>
+  ) : !assetPath || !assetUrl ? (
     <div className="flex min-h-0 flex-1 items-center justify-center text-sm text-ink-400">
-      Couldn't resolve asset path.
-    </div>
-  ) : assetKind === 'image' ? (
-    <div className="flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-auto bg-black/5 p-6">
-      <img
-        src={assetUrl}
-        alt={title}
-        className="max-h-full max-w-full rounded-lg object-contain shadow-sm"
-      />
-    </div>
-  ) : assetKind === 'video' ? (
-    <div className="flex min-h-0 min-w-0 flex-1 items-center justify-center bg-black">
-      <video src={assetUrl} controls className="max-h-full max-w-full" />
-    </div>
-  ) : assetKind === 'audio' ? (
-    <div className="flex min-h-0 min-w-0 flex-1 items-center justify-center bg-paper-100/35 p-6">
-      <div className="w-full max-w-md rounded-lg border border-paper-300/70 bg-paper-50/80 p-4 shadow-sm">
-        <div className="mb-3 truncate text-sm font-medium text-ink-900">{title}</div>
-        <audio src={assetUrl} controls className="w-full" />
-      </div>
+      {tr('editor.couldnTResolveAssetPath')}
     </div>
   ) : (
-    <iframe
-      src={assetUrl}
-      title={title}
-      className="min-h-0 min-w-0 flex-1 border-0 bg-paper-50"
-    />
+    <AssetPreview key={tabPath} path={assetPath} asset={asset} url={assetUrl} page={Number(anchor?.[1] ?? 1)} />
   )
 
   return (
@@ -4838,16 +4914,22 @@ function AssetTabView({
           <DocumentIcon width={15} height={15} className="shrink-0 text-accent" />
           <span className="truncate">{title}</span>
         </div>
+        {assetUrl && <a className="ml-auto text-xs text-accent" href={assetUrl} download={title}>{tr('editor.download')}</a>}
         {canReveal && assetPath && (
           <button
             type="button"
             className="rounded-md px-2 py-1 text-xs font-medium text-ink-500 hover:bg-paper-200 hover:text-ink-900"
             onClick={() => void window.zen.revealNote(assetPath)}
           >
-            Reveal
+            {tr('editor.reveal')}
           </button>
         )}
       </header>
+      {supported && index.status === 'ready' && row && !row.valid && row.manifest === assetPath && (
+        <div role="alert" className="shrink-0 border-b border-warning/40 bg-warning/10 px-4 py-2 text-sm text-ink-900">
+          {tr('editor.invalidManifest')}<code>{row.error}</code>
+        </div>
+      )}
       {body}
     </div>
   )
@@ -4893,20 +4975,20 @@ function buildEditorContextItems(
   const highlightItems: ContextMenuItem[] = hasSelection
     ? [
         {
-          label: 'Highlight',
+          label: tr('editor.highlight'),
           hint: formatKeyToken('Mod+Shift+H'),
           icon: <HighlighterIcon width={14} height={14} />,
           onSelect: async () => applyHighlight(view, 'yellow', selRange)
         },
         ...HIGHLIGHT_COLORS.filter((c) => c.id !== 'yellow').map(
           (c): ContextMenuItem => ({
-            label: `Highlight: ${c.label}`,
+            label: tr('editor.highlight0', {0: c.label}),
             icon: <HighlightSwatch color={c.id} />,
             onSelect: async () => applyHighlight(view, c.id, selRange)
           })
         ),
         {
-          label: 'Remove highlight',
+          label: tr('editor.removeHighlight'),
           onSelect: async () => applyHighlight(view, 'remove', selRange)
         },
         { kind: 'separator' }
@@ -4954,7 +5036,7 @@ function buildEditorContextItems(
     // itself, the way a browser's menu does.
     ...(link ? linkMenuItems(link) : []),
     {
-      label: 'Add comment',
+      label: tr('editor.addComment'),
       hint: 'Enter',
       icon: <FeedbackIcon width={14} height={14} />,
       disabled: !hasSelection,
@@ -4964,12 +5046,12 @@ function buildEditorContextItems(
     },
     { kind: 'separator' },
     ...highlightItems,
-    { label: 'Cut', hint: formatKeyToken('Mod+X'), disabled: !hasSelection, onSelect: cut },
-    { label: 'Copy', hint: formatKeyToken('Mod+C'), disabled: !hasSelection, onSelect: copy },
-    { label: 'Paste', hint: formatKeyToken('Mod+V'), onSelect: paste },
+    { label: tr('editor.cut'), hint: formatKeyToken('Mod+X'), disabled: !hasSelection, onSelect: cut },
+    { label: tr('settings.copy'), hint: formatKeyToken('Mod+C'), disabled: !hasSelection, onSelect: copy },
+    { label: tr('editor.paste'), hint: formatKeyToken('Mod+V'), onSelect: paste },
     { kind: 'separator' },
     {
-      label: 'Select All',
+      label: tr('editor.selectAll'),
       hint: formatKeyToken('Mod+A'),
       onSelect: async () => {
         selectAll(view)
@@ -4978,7 +5060,7 @@ function buildEditorContextItems(
     },
     { kind: 'separator' },
     {
-      label: 'Undo',
+      label: tr('editor.undo'),
       hint: formatKeyToken('Mod+Z'),
       onSelect: async () => {
         undo(view)
@@ -4986,7 +5068,7 @@ function buildEditorContextItems(
       }
     },
     {
-      label: 'Redo',
+      label: tr('editor.redo'),
       hint: formatKeyToken('Mod+Shift+Z'),
       onSelect: async () => {
         redo(view)
@@ -5021,6 +5103,8 @@ function EmptyPaneState({
   zenMode: boolean
   onShowSidebar: () => void
 }): JSX.Element {
+  useLiveLocale()
+
   return (
     <div className="flex min-h-0 flex-1 items-center justify-center px-6">
       <div className="max-w-md rounded-3xl border border-paper-300/70 bg-paper-50/35 px-6 py-6 text-center shadow-[0_18px_48px_rgba(15,23,42,0.08)] backdrop-blur-sm">
@@ -5028,14 +5112,14 @@ function EmptyPaneState({
           <PanelLeftIcon width={20} height={20} />
         </div>
         <h2 className="mt-4 text-base font-medium text-ink-900">
-          {zenMode ? 'Zen mode is on' : sidebarOpen ? 'No note selected' : 'Sidebar hidden'}
+          {zenMode ? tr('editor.zenModeIsOn') : sidebarOpen ? tr('editor.noNoteSelected') : tr('editor.sidebarHidden')}
         </h2>
         <p className="mt-2 text-sm leading-6 text-ink-500">
           {zenMode
-            ? 'Leave Zen mode with ⌘. to bring the rest of the app chrome back.'
+            ? tr('editor.leaveZenModeWithToBringThe')
             : sidebarOpen
-            ? 'Select a note from the sidebar, or create a new one to start writing.'
-            : 'Bring the sidebar back to browse your notes, folders, and shortcuts.'}
+            ? tr('editor.selectANoteFromTheSidebarOr')
+            : tr('editor.bringTheSidebarBackToBrowseYour')}
         </p>
         {!zenMode && !sidebarOpen && (
           <div className="mt-5 flex items-center justify-center">
@@ -5045,7 +5129,7 @@ function EmptyPaneState({
               className="inline-flex items-center gap-2 rounded-xl border border-paper-300 bg-paper-100 px-3.5 py-2 text-sm font-medium text-ink-900 transition-colors hover:bg-paper-200"
             >
               <PanelLeftIcon width={16} height={16} />
-              <span>Show sidebar</span>
+              <span>{tr('editor.showSidebar')}</span>
               <span className="rounded-md border border-paper-300/80 bg-paper-50/80 px-1.5 py-0.5 font-mono text-xs text-ink-500">
                 ⌘1
               </span>
@@ -5209,6 +5293,8 @@ function Breadcrumb({
   onAutoFocusHandled: () => void
   onRename: (next: string) => void
 }): JSX.Element {
+  useLiveLocale()
+
   const setView = useStore((s) => s.setView)
   const systemFolderLabels = useStore((s) => s.systemFolderLabels)
   const vaultSettings = useStore((s) => s.vaultSettings)
@@ -5286,7 +5372,7 @@ function Breadcrumb({
       return true
     }
     if (INVALID_FILENAME_CHARS.test(trimmed)) {
-      setWarning('Invalid characters: # ^ [ ] | \\ : * ? " < >')
+      setWarning(tr('editor.invalidCharacters'))
       requestAnimationFrame(() => {
         inputRef.current?.focus()
         inputRef.current?.select()
@@ -5320,7 +5406,7 @@ function Breadcrumb({
                   setCrumbMenu({ x: e.clientX, y: e.clientY, subpath: c.subpath })
                 }}
                 className="truncate rounded px-1 hover:bg-paper-200/70 hover:text-ink-800"
-                title={`Go to ${c.label}, right-click${vimMode ? ' (or m)' : ''} to create here`}
+                title={tr('editor.goTo0RightClick1To', {0: c.label, 1: vimMode ? ' (or m)' : ''})}
               >
                 {c.label}
               </button>
@@ -5336,22 +5422,22 @@ function Breadcrumb({
           onClose={() => setCrumbMenu(null)}
           items={[
             {
-              label: 'New note',
+              label: tr('editor.newNote'),
               onSelect: () =>
                 void createAndOpen(topFolder, crumbMenu.subpath, { focusTitle: true })
             },
             {
-              label: 'New drawing',
+              label: tr('editor.newDrawing'),
               onSelect: () => void createDrawingAndOpen(topFolder, crumbMenu.subpath)
             },
             {
-              label: 'New folder',
+              label: tr('editor.newFolder'),
               onSelect: async () => {
                 const name = await promptApp({
-                  title: 'New folder',
-                  placeholder: 'Folder name',
-                  okLabel: 'Create',
-                  validate: (v) => (v.includes('/') ? 'Folder name cannot contain "/"' : null)
+                  title: tr('editor.newFolder'),
+                  placeholder: tr('editor.folderName'),
+                  okLabel: tr('settings.create'),
+                  validate: (v) => (v.includes('/') ? tr('editor.folderNameCannotContain') : null)
                 })
                 if (!name) return
                 const clean = name.trim().replace(/^\/+|\/+$/g, '')
@@ -5373,7 +5459,7 @@ function Breadcrumb({
           data-note-title-input=""
           spellCheck={false}
           value={value}
-          placeholder="Untitled"
+          placeholder={tr('editor.untitled')}
           onFocus={() => useStore.getState().setFocusedPanel('editor')}
           onChange={(e) => {
             setValue(e.target.value)
@@ -5401,7 +5487,7 @@ function Breadcrumb({
               focusEditorNormalMode()
             }
           }}
-          title={warning || 'Rename note'}
+          title={warning || tr('editor.renameNote')}
           aria-invalid={warning ? 'true' : 'false'}
           // As wide as the name, up to the whole row, so the field shows the
           // name being renamed rather than its tail. An engine without
@@ -5416,10 +5502,10 @@ function Breadcrumb({
         <button
           type="button"
           onClick={() => setEditing(true)}
-          title="Rename note"
+          title={tr('editor.renameNote')}
           className="max-w-full shrink-0 truncate rounded px-1.5 py-0.5 text-sm font-semibold text-ink-900 hover:bg-paper-200/70"
         >
-          {note.title || 'Untitled'}
+          {note.title || tr('editor.untitled')}
         </button>
       )}
     </div>

@@ -11,6 +11,8 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from '../store'
+import { assetTabTitle, currentBundleIndex } from '../bundles'
+import { assetPathFromTab } from '../lib/asset-tabs'
 import { rankItems } from '../lib/fuzzy-score'
 import { isPaletteNextKey, isPalettePreviousKey } from '../lib/palette-nav'
 import { isImeComposing } from '../lib/ime'
@@ -24,6 +26,9 @@ import { isTagsTabPath } from '@shared/tags'
 import { isTasksTabPath } from '@shared/tasks'
 import { isWorkflowsTabPath } from '@shared/workflows-view'
 import { isAtlasTabPath } from '@shared/atlas-view'
+import { isScheduleTabPath } from '@shared/schedule'
+import { isChatTabPath } from '@shared/web-chat'
+import { isWorkspaceTool, workspaceToolTitle } from '@shared/workspace-tools'
 import { isArchiveTabPath } from '@shared/archive'
 import { isTrashTabPath } from '@shared/trash'
 import { isQuickNotesTabPath } from '@shared/quick-notes'
@@ -59,6 +64,7 @@ function parentDir(path: string): string {
 }
 
 interface BuildDeps {
+  bundleIndex: ReturnType<typeof currentBundleIndex>
   paneLayout: ReturnType<typeof useStore.getState>['paneLayout']
   activePaneId: string
   selectedPath: string | null
@@ -94,6 +100,13 @@ function buildEntries(deps: BuildDeps): BufferEntry[] {
     else if (inActivePane) badge = 'hidden'
     else badge = 'recent'
 
+    const asset = assetPathFromTab(path)
+    if (asset) {
+      const title = assetTabTitle(path, deps.bundleIndex)
+      entries.push({ path, title, subtitle: parentDir(asset), keywords: asset,
+        badge, current: isCurrent, dirty: false, virtual: true })
+      return
+    }
     if (isTasksTabPath(path)) {
       entries.push({
         path,
@@ -113,6 +126,28 @@ function buildEntries(deps: BuildDeps): BufferEntry[] {
         title: 'Atlas',
         subtitle: 'The vault as a map',
         keywords: 'atlas map graph vault notes links virtual',
+        badge,
+        current: isCurrent,
+        dirty: false,
+        virtual: true
+      })
+      return
+    }
+    if (isChatTabPath(path)) {
+      entries.push({path, title:'会话',subtitle:path,keywords:'chat 会话',badge,current:isCurrent,dirty:false,virtual:true})
+      return
+    }
+    if (isWorkspaceTool(path)) {
+      entries.push({ path, title: workspaceToolTitle(path), subtitle: path, keywords: workspaceToolTitle(path),
+        badge, current: isCurrent, dirty: false, virtual: true })
+      return
+    }
+    if (isScheduleTabPath(path)) {
+      entries.push({
+        path,
+        title: '日程',
+        subtitle: 'Calendar and availability',
+        keywords: 'schedule calendar gantt meetings milestones availability 日程 virtual',
         badge,
         current: isCurrent,
         dirty: false,
@@ -255,9 +290,11 @@ export function BufferPalette(): JSX.Element {
   const systemFolderLabels = useStore((s) => s.systemFolderLabels)
   const vaultSettings = useStore((s) => s.vaultSettings)
 
+  const bundleIndex = useStore(currentBundleIndex)
   const entries = useMemo(
     () =>
       buildEntries({
+        bundleIndex,
         paneLayout,
         activePaneId,
         selectedPath,
@@ -268,6 +305,7 @@ export function BufferPalette(): JSX.Element {
         vaultSettings
       }),
     [
+      bundleIndex,
       paneLayout,
       activePaneId,
       selectedPath,

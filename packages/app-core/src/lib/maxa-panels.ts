@@ -60,7 +60,7 @@ export function usePaneTranslation(
   // Leaving the source (including a content change) also cancels its pending
   // automatic switch. Neither mode nor translated bodies are persisted.
   useEffect(() => () => resetPaneTranslation(paneId), [paneId, root, path, sourceBody])
-  return translation?.root === root && translation.source === path &&
+  return translation && translation.root === root && translation.source === path &&
     translation.sourceBody === sourceBody ? translation.body : null
 }
 function currentIntent(intent: TranslationIntent): boolean {

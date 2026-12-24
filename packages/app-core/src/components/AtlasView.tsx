@@ -2,9 +2,10 @@
 // DOM, per the sidebar-virtualization lesson), theme-driven via CSS variables,
 // with a 2D map and a 3D sky behind one toggle. Design: docs/ideas/atlas.md.
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { AtlasVaultSettings } from '@shared/ipc'
+import { atlasIncludes, graphWithVisibleLinks, projectAtlasSettings } from '../lib/atlas-filters'
 import { useStore, isAtlasViewActive } from '../store'
 import {
-  applyExtraLinkEdges,
   atlasIsTap,
   parseAtlasViewport,
   pickAtlasNode,
@@ -12,7 +13,6 @@ import {
   atlasHoldsKeyboard,
   atlasNodeRadius,
   atlasRegionDirection,
-  buildAtlasGraph,
   collectAtlasPositions,
   layoutAtlas,
   type AtlasGraph,
@@ -116,8 +116,47 @@ export function AtlasView(): JSX.Element {
   const [status, setStatus] = useState('')
   const filterRef = useRef<HTMLInputElement | null>(null)
 
+  const settings = useStore(s => s.vaultSettings)
+  const [optionsOpen, setOptionsOpen] = useState(false)
+  const [draft, setDraft] = useState<AtlasVaultSettings | null>(null)
+  const config = useMemo(() => draft ?? projectAtlasSettings(settings), [draft, settings])
+  const saveTimer = useRef<number>()
+  const pending = useRef<AtlasVaultSettings | null>(null)
+  const save = () => {
+    window.clearTimeout(saveTimer.current)
+    const next = pending.current
+    pending.current = null
+    if (!next) return
+    const state = useStore.getState()
+    if (state.vault?.root !== vaultRoot) return
+    void state.setVaultSettings({ ...state.vaultSettings, atlas: next }).then(ok => {
+      if (!ok) setStatus('过滤设置未保存')
+      else setDraft(current => current === next ? null : current)
+    })
+  }
+  useEffect(() => {
+    window.addEventListener('pagehide', save)
+    return () => { window.removeEventListener('pagehide', save); save() }
+  }, [vaultRoot])
+  const editConfig = (patch: AtlasVaultSettings) => {
+    pending.current = { ...config, ...patch }
+    setDraft(pending.current)
+    window.clearTimeout(saveTimer.current)
+    saveTimer.current = window.setTimeout(save, 350)
+  }
+  // Hide-isolated only changes presentation. Settings round trips also clone
+  // their arrays, so key inclusion by the values that can change membership.
+  const filterKey = JSON.stringify([config.excludedPresets, config.excludeGlobs,
+    settings.primaryNotesLocation, settings.systemFolderPaths, settings.dailyNotes.directory])
+  const visible = useMemo(() => notes.filter(atlasIncludes(settings, config)), [notes, filterKey])
+  const live = useMemo(() => new Set(visible.map(n => n.path)), [visible])
+  // A settings save refreshes the notes list even when no file changed.
+  const linkKey = useMemo(() => JSON.stringify(visible.map(n => [n.path, n.updatedAt])), [visible])
+  const [extra, setExtra] = useState<{ root: string; pairs: Array<[string, string]> }>()
   const graph: AtlasGraph = useMemo(() => {
-    const g = buildAtlasGraph(window.zen?.getLinks ? notes.map((n) => ({ ...n, wikilinks: [] })) : notes)
+    const source = window.zen?.getLinks ? visible.map(n => ({ ...n, wikilinks: [] })) : visible
+    const pairs = extra?.root === vaultRoot ? extra.pairs.filter(([a, b]) => live.has(a) && live.has(b)) : []
+    const g = graphWithVisibleLinks(source, pairs, !!config.hideIsolatedNodes)
     let previous: AtlasPositions | null = null
     const cacheKey = `zen-atlas-pos:${vaultRoot}`
     try {
@@ -133,7 +172,7 @@ export function AtlasView(): JSX.Element {
       // Cache is an optimization; a full deterministic relayout is the fallback.
     }
     return g
-  }, [notes, vaultRoot])
+  }, [visible, live, extra, config.hideIsolatedNodes, vaultRoot])
 
   // Everything mutable at 60fps lives in refs; React state is for chrome only.
   const world = useRef({
@@ -183,7 +222,10 @@ export function AtlasView(): JSX.Element {
   }, [initialViewport, viewportKey])
 
   useEffect(() => {
-    world.current.display = graph.nodes.map((n) => ({ dx: 0, dy: 0, dz: 0, alpha: 0 }))
+    const live = new Set(graph.nodes.map(n => n.path))
+    if (world.current.focusPath && !live.has(world.current.focusPath)) world.current.focusPath = null
+    if (world.current.hoverPath && !live.has(world.current.hoverPath)) world.current.hoverPath = null
+    world.current.display = graph.nodes.map(() => ({ dx: 0, dy: 0, dz: 0, alpha: 0 }))
     graph.nodes.forEach((n, i) => {
       const d = world.current.display[i]
       d.dx = stateRef.current.mode3d ? n.x : n.x2
@@ -246,21 +288,22 @@ export function AtlasView(): JSX.Element {
   // Obsidian parity, kept view-local: markdown-style note links become edges
   // too, scanned lazily from bodies AFTER first paint through the existing
   // read-only bridge, cached per note mtime so the full scan runs once.
-  const [, setEdgeVersion] = useState(0)
   useEffect(() => {
-    if (graph.nodes.length === 0) return
+    if (!visible.length) return
+    const commit = (pairs: Array<[string, string]>) => {
+      if (!cancelled) setExtra({ root: vaultRoot, pairs: pairs.filter(([a,b]) => live.has(a) && live.has(b)) })
+    }
     let cancelled = false
     const cacheKey = `zen-atlas-mdlinks:${vaultRoot}`
     const run = async (): Promise<void> => {
       if (window.zen?.getLinks) {
         try {
-          const refs = await Promise.all(graph.nodes.map((n) => window.zen?.getLinks!('outgoing', n.path)))
-          if (cancelled) return
-          const pairs: Array<[string, string]> = refs.flat().filter((r) => r.status === 'resolved' && r.path).map((r) => [r.source, r.path!])
-          applyExtraLinkEdges(graph, pairs)
-          layoutAtlas(graph, collectAtlasPositions(graph))
-          world.current.betweenness = null
-          setEdgeVersion((v) => v + 1)
+          const pairs: Array<[string, string]> = []
+          for (let i = 0; i < visible.length && !cancelled; i += 12) {
+            const refs = await Promise.all(visible.slice(i, i + 12).map(n => window.zen.getLinks!('outgoing', n.path)))
+            for (const r of refs.flat()) if (r.status === 'resolved' && r.path) pairs.push([r.source, r.path])
+          }
+          commit(pairs)
         } catch (e) { if (!cancelled) setStatus(String(e)) }
         return
       }
@@ -271,7 +314,7 @@ export function AtlasView(): JSX.Element {
         cache = {}
       }
       const pairs: Array<[string, string]> = []
-      const pending = graph.nodes.filter((n) => cache[n.path]?.u !== n.updatedAt)
+      const pending = visible.filter((n) => n.type !== 'mermaid' && cache[n.path]?.u !== n.updatedAt)
       for (let i = 0; i < pending.length; i += 40) {
         if (cancelled) return
         await Promise.all(
@@ -291,7 +334,7 @@ export function AtlasView(): JSX.Element {
         )
         await new Promise((r) => setTimeout(r, 0))
       }
-      for (const n of graph.nodes) {
+      for (const n of visible) {
         for (const t of cache[n.path]?.t ?? []) pairs.push([n.path, t])
       }
       if (cancelled) return
@@ -300,17 +343,11 @@ export function AtlasView(): JSX.Element {
       } catch {
         // cache is an optimization only
       }
-      if (applyExtraLinkEdges(graph, pairs) > 0) {
-        world.current.betweenness = null
-        setEdgeVersion((v) => v + 1)
-      }
+      commit(pairs)
     }
     void run()
-    return () => {
-      cancelled = true
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [graph])
+    return () => { cancelled = true }
+  }, [linkKey, vaultRoot])
 
   const colorsRef = useRef<ThemeColors>(readThemeColors())
   useEffect(() => {
@@ -1122,7 +1159,27 @@ export function AtlasView(): JSX.Element {
           />
         </div>
       )}
-      <div className="absolute inset-x-0 bottom-0 flex items-center gap-2 border-t border-paper-300 bg-paper-50/90 px-4 py-2 text-ink-400 backdrop-blur">
+      {optionsOpen && (
+        <section aria-label="图谱过滤" className="absolute bottom-14 left-3 z-10 grid max-h-[70%] w-80 max-w-[92%] gap-3 overflow-auto rounded-xl border border-paper-300 bg-paper-50 p-4 text-xs text-ink-800 shadow-lg" onKeyDown={event => { event.stopPropagation(); if (event.key === 'Escape') setOptionsOpen(false) }}>
+          <div className="flex justify-between"><strong>排除内容 · 当前项目</strong><button onClick={() => setOptionsOpen(false)}>完成</button></div>
+          <div className="flex flex-wrap gap-1.5">
+            {(['nav-meta','tasks','drafts','daily-notes'] as const).map((preset, i) => {
+              const values = config.excludedPresets ?? []
+              const enabled = values.includes(preset)
+              return <button key={preset} aria-pressed={enabled} className={`rounded-full px-2 py-1 ${enabled ? 'bg-accent/15 text-accent' : 'bg-paper-200'}`}
+                onClick={() => editConfig({ excludedPresets: enabled ? values.filter(v => v !== preset) : [...values, preset] })}>
+                {['index / log', 'tasks', 'drafts', '日记目录'][i]}</button>
+            })}
+          </div>
+          <label>排除路径（每行一个，支持 *、**、?）
+            <textarea className="mt-1 block w-full rounded border border-paper-300 bg-paper-100 p-2 font-mono" rows={4} placeholder="archive/**" defaultValue={config.excludeGlobs?.join('\n')}
+              onChange={e => editConfig({ excludeGlobs: e.target.value.split('\n').map(s => s.trim()).filter(Boolean) })} />
+          </label>
+          <label className="flex items-center gap-2"><input type="checkbox" checked={!!config.hideIsolatedNodes} onChange={e => editConfig({ hideIsolatedNodes: e.target.checked })} />隐藏孤立节点</label>
+        </section>
+      )}
+      <div className="absolute inset-x-0 bottom-0 flex items-center gap-2 overflow-x-auto border-t border-paper-300 bg-paper-50/90 px-4 py-2 text-ink-400 backdrop-blur">
+        <button type="button" aria-expanded={optionsOpen} className={chip} onClick={() => setOptionsOpen(!optionsOpen)}>过滤</button>
         <button type="button" className={chip} onClick={() => setLens((lens % 4) + 1 as Lens)}>
           lens: {LENS_NAMES[lens]}
         </button>

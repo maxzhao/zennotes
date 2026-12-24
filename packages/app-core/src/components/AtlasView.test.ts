@@ -72,6 +72,29 @@ describe('AtlasView: opening a note from the map hands the keyboard to the edito
     vi.restoreAllMocks()
   })
 
+  it('hides isolated nodes synchronously, retaining links through save and index refresh', async () => {
+    const links = vi.fn(async (_kind: string, path?: string) => path === 'inbox/Alpha.md'
+      ? [{ source: path, path: 'inbox/Beta.md', status: 'resolved' }] : [])
+    Object.assign(window.zen, { getLinks: links })
+    const notes = [note('Alpha'), note('Beta'), note('Isolated')]
+    const save = vi.fn(async () => true)
+    await act(async () => { useStore.setState({ notes, setVaultSettings: save }) })
+    expect(host.textContent).toContain('3 notes')
+    expect(host.textContent).toContain('1 links')
+    const requests = links.mock.calls.length
+    act(() => [...host.querySelectorAll('button')].find(b => b.textContent === '过滤')!.click())
+    act(() => host.querySelector<HTMLInputElement>('input[type=checkbox]')!.click())
+    expect(host.textContent).toContain('2 notes')
+    expect(host.textContent).toContain('1 links')
+    await act(async () => { useStore.setState({ notes: notes.map(n => ({ ...n })),
+      vaultSettings: { ...useStore.getState().vaultSettings, atlas: { hideIsolatedNodes: true } } }) })
+    expect(links).toHaveBeenCalledTimes(requests)
+    act(() => useStore.setState({ notes: [...notes, note('New')] }))
+    expect(host.textContent).toContain('2 notes')
+    expect(host.textContent).toContain('1 links')
+    await act(async () => {})
+  })
+
   it('on Enter, once the note has opened', async () => {
     let opened: () => void = () => {}
     selectNote.mockImplementation(() => new Promise<void>((resolve) => (opened = resolve)))

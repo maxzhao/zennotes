@@ -1,8 +1,7 @@
 /**
  * Central hook for Vim yank side effects. codemirror-vim funnels every
  * yank/delete/change through the register controller's `pushText`, so we wrap it
- * once (the controller is created a single time at module load, via
- * `resetVimGlobalState`) and from there drive three features:
+ * once per controller and from there drive three features:
  *
  *  - `clipboard=unnamed` emulation (write side): copy the unnamed register to the
  *    system clipboard. codemirror-vim only syncs the explicit `"+` register
@@ -41,12 +40,20 @@ interface PatchableRegisterController {
 let clipboardEnabled = false
 let pasteEnabled = false
 let yankHandler: (() => void) | null = null
-let patched = false
+const patched = new WeakSet<PatchableRegisterController>()
 
-function ensurePatched(): void {
-  if (patched) return
-  const controller = Vim.getRegisterController() as unknown as PatchableRegisterController | null
-  if (!controller || typeof controller.pushText !== 'function') return
+async function copyYank(text: string) {
+  try {
+    await navigator.clipboard?.writeText(text)
+  } catch {
+    // Permission, user activation and secure-context requirements vary by host.
+    // The Vim register is already populated and remains available to p/P.
+  }
+}
+
+export function ensurePatched(): void {
+  const controller = registerController()
+  if (!controller || typeof controller.pushText !== 'function' || patched.has(controller)) return
   const original = controller.pushText.bind(controller)
   controller.pushText = (registerName, operator, text, linewise, blockwise): void => {
     original(registerName, operator, text, linewise, blockwise)
@@ -62,7 +69,7 @@ function ensurePatched(): void {
       }
     }
 
-    if (!clipboardEnabled) return
+    if (operator !== 'yank' && !clipboardEnabled) return
     // Only the unnamed/default register mirrors the clipboard. Explicit named
     // registers (e.g. `"ay`) and the black hole register (`"_`) are left alone;
     // the `"+` register already writes to the clipboard natively.
@@ -70,18 +77,17 @@ function ensurePatched(): void {
     // Read back the unnamed register so linewise yanks keep their trailing
     // newline; fall back to the raw text if it is unavailable.
     const out = controller.unnamedRegister?.toString() ?? text
-    if (out) void navigator.clipboard?.writeText(out).catch(() => {})
+    if (out) void copyYank(out)
   }
-  patched = true
+  patched.add(controller)
 }
 
 /**
- * Toggle whether Vim yank/delete/change also copy to the system clipboard.
- * Safe to call repeatedly; the underlying patch is installed at most once.
+ * Unnamed yanks always copy. The preference extends this to delete/change.
  */
 export function setYankToClipboardEnabled(on: boolean): void {
   clipboardEnabled = on
-  if (on) ensurePatched()
+  ensurePatched()
 }
 
 /** Register a handler invoked on every Vim yank (used for highlight-on-yank). */
@@ -92,8 +98,7 @@ export function setVimYankHandler(handler: (() => void) | null): void {
 
 /**
  * Toggle whether Vim `p` / `P` in normal/visual mode paste from the system
- * clipboard. Bound to the same setting as yank-to-clipboard so the clipboard
- * and the unnamed register stay in sync in both directions.
+ * clipboard. Independent of the default, write-only yank behavior.
  */
 export function setPasteFromClipboardEnabled(on: boolean): void {
   pasteEnabled = on
@@ -194,6 +199,7 @@ export const vimClipboardPasteExtension: Extension = ViewPlugin.fromClass(
 
     constructor(view: EditorView) {
       this.view = view
+      ensurePatched()
       installSystemClipboardRegisters()
       this.onKeyDown = (e: KeyboardEvent): void => {
         if (!pasteEnabled) return
@@ -248,3 +254,10 @@ export const vimClipboardPasteExtension: Extension = ViewPlugin.fromClass(
     }
   }
 )
+
+/** Yanks from a rendered, non-editor surface share the same unnamed register. */
+export function yankRenderedText(text: string, linewise = false): void {
+  const value = linewise && !text.endsWith('\n') ? text + '\n' : text
+  registerController()?.unnamedRegister?.setText?.(value, linewise)
+  void copyYank(value)
+}

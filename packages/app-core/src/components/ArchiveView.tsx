@@ -3,6 +3,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import type { ContextMenuItem } from './ContextMenu'
 import type { NoteMeta } from '@shared/ipc'
 import { isArchiveViewActive, useStore } from '../store'
+import { toProjectRelativePath } from '../lib/vault-layout'
 import { ArchiveIcon, ArrowUpRightIcon, TrashIcon } from './icons'
 import { CollectionViewHeader } from './CollectionViewHeader'
 import { ContextMenu } from './ContextMenu'
@@ -202,7 +203,7 @@ export function ArchiveView(): JSX.Element {
     items.push({
       label: 'Copy Path',
       onSelect: async () => {
-        window.zen.clipboardWriteText(note.path)
+        window.zen.clipboardWriteText(toProjectRelativePath(note.path, vaultSettings))
       }
     })
     items.push({

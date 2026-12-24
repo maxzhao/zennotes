@@ -345,7 +345,7 @@ describe('SearchPalette: the create row opens a New note form', () => {
     await key(field('folder'), 'Enter')
     expect(field('folder').value).toBe('archive/old')
     expect(document.activeElement).toBe(field('tags'))
-    expect(status().text).toBe('Creates "Q4 plan" in Archive › old')
+    expect(status().text).toBe('Creates "Q4 plan" in 归档 › old')
     expect(createAndOpen).not.toHaveBeenCalled()
 
     await key(field('tags'), 'Enter')

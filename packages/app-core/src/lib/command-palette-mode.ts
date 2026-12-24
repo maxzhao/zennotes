@@ -23,6 +23,7 @@ export function canReturnToCommandList(
  * focus for its own input when it mounts.
  */
 export const COMMAND_OVERLAY_FLAGS = [
+  'projectDirectoryOpen',
   'settingsOpen',
   'searchOpen',
   'vaultTextSearchOpen',

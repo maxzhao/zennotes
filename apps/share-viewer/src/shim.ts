@@ -5,6 +5,8 @@ import appPackage from '../package.json'
 import type { SharePagePayload } from './payload'
 
 const VIEWER_CAPABILITIES: ZenCapabilities = {
+  supportsBundles: false,
+  supportsBundleReview: false,
   supportsUpdater: false,
   supportsNativeMenus: false,
   supportsFloatingWindows: false,

@@ -1,4 +1,8 @@
 // @vitest-environment jsdom
+import { setLocale } from '@shared/i18n'
+import { beforeEach as useEnglish, afterEach as restoreLocale } from 'vitest'
+useEnglish(()=>setLocale('en-US'))
+restoreLocale(()=>setLocale('zh-CN'))
 
 import { act, createElement, Fragment } from "react";
 import { createRoot } from "react-dom/client";

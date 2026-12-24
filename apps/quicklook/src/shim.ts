@@ -4,6 +4,8 @@ import appPackage from '../package.json'
 import { QUICKLOOK_ASSET_PREFIX, type QuickLookPayload } from './payload'
 
 const QUICKLOOK_CAPABILITIES: ZenCapabilities = {
+  supportsBundles: false,
+  supportsBundleReview: false,
   supportsUpdater: false,
   supportsNativeMenus: false,
   supportsFloatingWindows: false,

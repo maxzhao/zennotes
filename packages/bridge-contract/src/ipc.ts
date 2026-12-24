@@ -26,6 +26,7 @@ export const IPC = {
   VAULT_LIST_NOTES_STREAM: 'vault:list-notes-stream',
   VAULT_LIST_FOLDERS: 'vault:list-folders',
   VAULT_LIST_ASSETS: 'vault:list-assets',
+  VAULT_QUERY_ASSETS: 'vault:query-assets',
   VAULT_HAS_ASSETS_DIR: 'vault:has-assets-dir',
   VAULT_GENERATE_DEMO_TOUR: 'vault:generate-demo-tour',
   VAULT_REMOVE_DEMO_TOUR: 'vault:remove-demo-tour',
@@ -54,6 +55,7 @@ export const IPC = {
   VAULT_APPEND_NOTE: 'vault:append-note',
   VAULT_CREATE_NOTE: 'vault:create-note',
   VAULT_CREATE_EXCALIDRAW: 'vault:create-excalidraw',
+  VAULT_CREATE_MERMAID: 'vault:create-mermaid',
   VAULT_CONVERT_OBSIDIAN_EXCALIDRAW: 'vault:convert-obsidian-excalidraw',
   VAULT_RENAME_NOTE: 'vault:rename-note',
   VAULT_DELETE_NOTE: 'vault:delete-note',
@@ -542,6 +544,7 @@ export interface MonthlyNotesSettings {
  */
 export interface VaultViewSettings {
   noteSortOrder?: string
+  sidebarNoteLabelMode?: 'title' | 'filename'
   assetSortOrder?: string
   groupByKind?: boolean
   tasksViewMode?: string
@@ -558,7 +561,17 @@ export interface VaultViewSettings {
   unifiedSidebar?: boolean
 }
 
+export type AtlasFilterPreset = 'nav-meta' | 'tasks' | 'drafts' | 'daily-notes'
+
+export interface AtlasVaultSettings {
+  /** [] explicitly disables preset filtering, including Maxa defaults. */
+  excludedPresets?: AtlasFilterPreset[]
+  excludeGlobs?: string[]
+  hideIsolatedNodes?: boolean
+}
+
 export interface VaultSettings {
+  atlas?: AtlasVaultSettings
   excludedPaths?: string[]
   projectPathPrefix?: string
   /**
@@ -678,10 +691,16 @@ export const DEFAULT_VAULT_SETTINGS: VaultSettings = {
   systemFolderPaths: {}
 }
 
+export type NoteType = 'note' | 'excalidraw' | 'canvas' | 'mermaid'
+
+export function isMermaidPath(path: string | null | undefined): boolean {
+  return !!path && /\.(mmd|mermaid)$/i.test(path) && !path.startsWith('zen://')
+}
+
 export interface NoteMeta {
   displayTitle?: string
   aliases?: string[]
-  type?: "note" | "excalidraw" | "canvas"
+  type?: NoteType
   version?: string
   changedFiles?: string[]
   /** Path relative to the vault root, always POSIX-style. */
@@ -835,7 +854,27 @@ export interface VaultTextSearchMatch {
 
 export type ImportedAssetKind = 'image' | 'pdf' | 'audio' | 'video' | 'file'
 
+/** GET /api/assets/query. Multiple kinds are comma-separated on the wire. */
+export interface AssetsQueryParams {
+  limit?: number
+  cursor?: string
+  kind?: string
+  q?: string
+  sort?: 'updated' | 'name' | 'size' | 'type' | 'used'
+  order?: 'asc' | 'desc'
+}
+
+export interface AssetsQueryResult {
+  items: AssetMeta[]
+  nextCursor: string | null
+  total: number
+  countsByKind: Record<string, number>
+}
+
 export interface AssetMeta {
+  usedCount?: number
+  /** Distinct vault-relative sources counted by the asset index. */
+  usedIn?: string[]
   /** Vault-relative path to the asset, POSIX-style. */
   path: string
   /** File name only. */
@@ -944,6 +983,8 @@ export interface LocalVaultEntry extends VaultInfo {
 }
 
 export interface ServerCapabilities {
+  supportsBundles?: boolean
+  supportsBundleReview?: boolean
   version: string
   platform: ZenPlatform
   authRequired: boolean
@@ -962,6 +1003,7 @@ export interface ServerCapabilities {
   supportsAssetOps?: boolean
   /** Server-side workflow file CRUD plus journalled apply/undo. Absent before
    *  2.29, where the web client must keep Workflows read-only. */
+  supportsSupervisor?: boolean
   supportsWorkflows?: boolean
   /** Custom-template CRUD under `.zennotes/templates/` (the `/templates`
    *  routes), the same files the desktop keeps for a local vault. Absent

@@ -96,6 +96,8 @@ describe('diffVaultSettings', () => {
 
   it('covers every vault.json section', () => {
     const declared: Record<keyof VaultSettings, true> = {
+      excludedPaths: true,
+      projectPathPrefix: true,
       displayName: true,
       primaryNotesLocation: true,
       dailyNotes: true,
@@ -105,6 +107,7 @@ describe('diffVaultSettings', () => {
       databasesLocation: true,
       tasksLocation: true,
       view: true,
+      atlas: true,
       folderIcons: true,
       folderColors: true,
       favorites: true,

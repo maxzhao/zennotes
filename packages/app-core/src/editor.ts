@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { requestPaneMode } from './lib/pane-mode'
+import { paneModeForPath, requestPaneMode } from './lib/pane-mode'
 import type { EditorSelection, Text } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import type { ImportedAsset, PastedImageInput, VaultInfo } from '@bridge-contract/ipc'
@@ -279,8 +279,8 @@ export function getEditorPresentation(): EditorPresentation {
   const state = useStore.getState()
   const path = state.selectedPath
   const sticky = state.paneStickyModes[state.activePaneId]
-  const mode = state.keepViewModeAcrossNotes && sticky ? sticky
-    : (path ? state.paneModes[state.activePaneId]?.[path] : undefined) ?? state.defaultPaneMode
+  const mode = paneModeForPath(state.paneModes[state.activePaneId] ?? {}, path, state.defaultPaneMode,
+    state.keepViewModeAcrossNotes ? sticky : null)
   const hasOpenNote = !!path && state.activeNote?.path === path
   if (!presentation || presentation.path !== path || presentation.mode !== mode || presentation.hasOpenNote !== hasOpenNote)
     presentation = Object.freeze({ path, mode, hasOpenNote })

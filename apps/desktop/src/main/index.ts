@@ -23,7 +23,8 @@ import { homedir, hostname } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
-import { IPC } from "@shared/ipc";
+import { IPC, type AssetsQueryParams } from "@shared/ipc";
+import { queryLocalAssets } from "./asset-query";
 import { openExternalUrl } from "./external-urls";
 import type {
   CloudAccountStatus,
@@ -60,6 +61,7 @@ import {
   createFolder,
   createNote,
   createExcalidraw,
+  createMermaid,
   convertObsidianExcalidraw,
   deleteAsset,
   DEFAULT_QUICK_CAPTURE_HOTKEY,
@@ -3856,6 +3858,13 @@ function registerIpc(): void {
     return await listFolders(v.root);
   });
 
+  handle(IPC.VAULT_QUERY_ASSETS, async (_e, params: AssetsQueryParams) => {
+    if (isRemoteWorkspaceActive()) return requireRemoteWorkspaceClient().queryAssets(params);
+    const vault = requireVault();
+    const [assets, notes] = await Promise.all([listAssets(vault.root), listNotes(vault.root)]);
+    return queryLocalAssets(assets, notes, params);
+  });
+
   handle(IPC.VAULT_LIST_ASSETS, async () => {
     if (isRemoteWorkspaceActive())
       return await requireRemoteWorkspaceClient().listAssets();
@@ -4412,6 +4421,10 @@ function registerIpc(): void {
     },
   );
 
+  handle(IPC.VAULT_CREATE_MERMAID, async (_e, folder: NoteFolder, subpath?: string, title?: string) => {
+    if (isRemoteWorkspaceActive()) return requireRemoteWorkspaceClient().createMermaid(folder, subpath, title);
+    return createMermaid(requireVault().root, folder, subpath, title);
+  });
   handle(
     IPC.VAULT_CREATE_EXCALIDRAW,
     async (_e, folder: NoteFolder, subpath: string = "", title?: string) => {

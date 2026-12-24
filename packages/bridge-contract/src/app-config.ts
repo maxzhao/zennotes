@@ -88,6 +88,7 @@ export const PORTABLE_PREF_KEYS = [
   // view
   'systemFolderLabels',
   'noteSortOrder',
+  'sidebarNoteLabelMode',
   'assetSortOrder',
   'groupByKind',
   'nestedTags',

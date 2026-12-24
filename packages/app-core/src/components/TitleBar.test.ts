@@ -71,14 +71,14 @@ describe('window title bar', () => {
     expect(close).toHaveBeenCalledOnce()
   })
 
-  it('hides in the browser too, and old preferences keep it', () => {
+  it('omits the web title bar while old desktop preferences keep it', () => {
     runtime = 'web'
     state.showWindowTitleBar = false
     act(() => root.render(createElement(TitleBar)))
     expect(host.childElementCount).toBe(0)
     state.showWindowTitleBar = undefined
     act(() => root.render(createElement(TitleBar)))
-    expect(host.textContent).toContain('Demo vault')
+    expect(host.childElementCount).toBe(0)
     runtime = 'desktop'
     act(() => root.render(createElement(TitleBar)))
     expect(host.textContent).toContain('Demo vault')

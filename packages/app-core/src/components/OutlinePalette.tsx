@@ -18,6 +18,9 @@ import { isTagsTabPath } from '@shared/tags'
 import { isTasksTabPath } from '@shared/tasks'
 import { isWorkflowsTabPath } from '@shared/workflows-view'
 import { isAtlasTabPath } from '@shared/atlas-view'
+import { isScheduleTabPath } from '@shared/schedule'
+import { isChatTabPath } from '@shared/web-chat'
+import { isWorkspaceTool } from '@shared/workspace-tools'
 import { isTrashTabPath } from '@shared/trash'
 import { isQuickNotesTabPath } from '@shared/quick-notes'
 import { focusEditorNormalMode } from '../lib/editor-focus'
@@ -30,6 +33,8 @@ function isVirtualPath(path: string | null): boolean {
     isTasksTabPath(path) ||
     isWorkflowsTabPath(path) ||
     isAtlasTabPath(path) ||
+    isChatTabPath(path) || isWorkspaceTool(path) ||
+    isScheduleTabPath(path) ||
     isTagsTabPath(path) ||
     isHelpTabPath(path) ||
     isArchiveTabPath(path) ||

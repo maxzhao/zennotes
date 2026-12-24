@@ -40,7 +40,7 @@ export function noteTagsForCount(
   active: { path: string; body: string } | null | undefined,
   preambleFolder: string
 ): readonly string[] {
-  if (isTypstPreamblePath(note.path, preambleFolder)) return EMPTY_TAGS
+  if (/\.(mmd|mermaid)$/i.test(note.path) || isTypstPreamblePath(note.path, preambleFolder)) return EMPTY_TAGS
   return active && active.path === note.path ? extractTags(active.body) : note.tags
 }
 
@@ -165,6 +165,19 @@ export function buildTagTree(
     return total
   }
   finalize(roots)
+  return roots
+}
+
+/** Keep each run of sibling chips together above the child groups. The DOM
+ * order is also Vim's traversal order, so sort the data rather than CSS. */
+export function compactTagTree(tags: readonly [string, number][], byCount: boolean): TagTreeNode[] {
+  const roots = buildTagTree(tags)
+  const arrange = (nodes: TagTreeNode[]) => {
+    nodes.sort((a, b) => Number(!!a.children.length) - Number(!!b.children.length) ||
+      (byCount ? b.subtreeCount - a.subtreeCount : 0))
+    for (const node of nodes) if (node.children.length) arrange(node.children)
+  }
+  arrange(roots)
   return roots
 }
 

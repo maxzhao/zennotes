@@ -13,6 +13,7 @@ import type {
 } from "@zennotes/bridge-contract/cloud-sync";
 import type { ZenBridge } from "@zennotes/bridge-contract/bridge";
 import { useStore } from "../store";
+import { normalizeVaultSettings } from "../lib/vault-layout";
 import { getPublishNoteRequest, dismissPublishNoteRequest } from "../lib/publish-note-requests";
 import { CloudSettings } from "./CloudSettings";
 import { subscribePublishedNoteChanges } from "../lib/published-note-events";
@@ -147,6 +148,8 @@ describe("CloudSettings", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     clearCloudSyncStatus();
+    // Opening a vault normally puts normalized settings in the store.
+    useStore.setState({ vaultSettings: normalizeVaultSettings(null) });
     mocks.saveCloudConflictDraft.mockResolvedValue(undefined);
     mocks.resolveCloudConflict.mockResolvedValue(undefined);
     mocks.releaseCloudConflictReview.mockResolvedValue(undefined);
@@ -2176,6 +2179,8 @@ describe("CloudSettings", () => {
   });
 
   it("creates and safely restores backups for a linked vault", async () => {
+    // Leave an empty local calendar day between the two backups in every timezone.
+    const earlierCreatedAt = "2026-08-07T12:00:00.000Z";
     mocks.getCloudAccountStatus.mockResolvedValue(connected);
     mocks.getCloudServiceAccount.mockResolvedValue({
       ...serviceAccount,
@@ -2213,8 +2218,8 @@ describe("CloudSettings", () => {
         item_count: 6,
         total_bytes: 1536,
         archive_bytes: 768,
-        expires_at: "2026-09-07T18:00:00.000Z",
-        created_at: "2026-08-08T18:00:00.000Z",
+        expires_at: "2026-09-06T12:00:00.000Z",
+        created_at: earlierCreatedAt,
       },
     ]);
     mocks.createCloudBackup.mockResolvedValue({
@@ -2403,7 +2408,7 @@ describe("CloudSettings", () => {
       'input[aria-label="Restore from date"]',
     );
     expect(restoreDate).toBeTruthy();
-    const earlierDate = new Date("2026-08-08T18:00:00.000Z");
+    const earlierDate = new Date(earlierCreatedAt);
     const exactDate = [
       earlierDate.getFullYear(),
       String(earlierDate.getMonth() + 1).padStart(2, "0"),

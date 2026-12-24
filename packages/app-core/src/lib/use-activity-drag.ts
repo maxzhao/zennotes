@@ -1,192 +1,159 @@
-import {
-  useEffect,
-  useRef,
-  useState,
-  type MouseEvent,
-  type PointerEvent,
-  type RefObject,
-} from 'react'
+import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
+import { movePin } from './activity-order'
 
-interface Drag {
-  id: string
+const HOLD_MS = 300
+const SLOP = 5
+const UNPIN_MARGIN = 12
+
+interface Gesture {
   pointer: number
+  capture: HTMLElement
+  scroller: HTMLElement | null
+  id?: string
   x: number
   y: number
-  active: boolean
-  moved: boolean
-  slot: number
-  target: HTMLElement
+  phase: 'pending' | 'scrolling' | 'dragging'
   timer?: ReturnType<typeof setTimeout>
 }
 
-/** Capture stays on the original button so a no-movement gesture still clicks it.
- * Touch retains native scrolling until a stationary 400 ms press claims the gesture. */
-export function useActivityDrag(
-  group: RefObject<HTMLDivElement>,
-  ids: string[],
-  enabled: boolean,
-  save: (ids: string[]) => void,
-) {
-  const drag = useRef<Drag | null>(null)
-  const idsRef = useRef(ids)
-  idsRef.current = ids
-  const saveRef = useRef(save)
-  saveRef.current = save
+type Drop = { kind: 'pin'; before: string | null } | { kind: 'unpin' } | null
+
+function dropAt(bar: HTMLElement, id: string, pinned: boolean, x: number, y: number): Drop {
+  const bounds = bar.getBoundingClientRect()
+  if (x < bounds.left - UNPIN_MARGIN || x > bounds.right + UNPIN_MARGIN || y < bounds.top || y > bounds.bottom)
+    return pinned ? { kind: 'unpin' } : null
+
+  const zone = bar.querySelector<HTMLElement>('[data-zone=pinned]')!
+  const rect = zone.getBoundingClientRect()
+  if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return null
+
+  // Use a visible neighbor, not an array index: some saved pins belong to other workspaces.
+  for (const row of zone.querySelectorAll<HTMLElement>('[data-activity-id]')) {
+    const other = row.dataset.activityId
+    if (!other || other === id) continue
+    const { top, height } = row.getBoundingClientRect()
+    if (y < top + height / 2) return { kind: 'pin', before: other }
+  }
+  return { kind: 'pin', before: null }
+}
+
+export function useActivityDrag(pins: string[], save: (ids: string[]) => void) {
+  const gesture = useRef<Gesture | null>(null)
   const suppressClick = useRef(false)
   const [active, setActive] = useState<string | null>(null)
-  const [position, setPosition] = useState<number | null>(null)
+  const [drop, setDrop] = useState<Drop>(null)
+
+  function reset() {
+    const state = gesture.current
+    if (!state) return
+    gesture.current = null
+    clearTimeout(state.timer)
+    if (state.capture.hasPointerCapture?.(state.pointer)) state.capture.releasePointerCapture(state.pointer)
+    setActive(null)
+    setDrop(null)
+  }
 
   useEffect(() => {
-    const element = group.current
-    if (!element || !enabled) return
-    let frame = 0
-    let lastY = 0
-    const slotAt = (state: Drag, x: number, y: number): boolean => {
-      const rect = element.getBoundingClientRect()
-      const bottom = Math.min(
-        rect.bottom,
-        element
-          .querySelector<HTMLElement>('[data-activity-invalid]')
-          ?.getBoundingClientRect().top ?? rect.bottom,
-      )
-      if (x < rect.left || x > rect.right || y < rect.top || y > bottom) {
-        setPosition(null)
-        return false
-      }
-      const rows = [
-        ...element.querySelectorAll<HTMLElement>('[data-activity-id]'),
-      ].filter((row) => row.dataset.activityId !== state.id)
-      const slot = rows.findIndex(
-        (row) => y < row.getBoundingClientRect().top + row.offsetHeight / 2,
-      )
-      state.slot = slot < 0 ? rows.length : slot
-      setPosition(state.slot)
-      return true
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') reset()
     }
-    const scroll = () => {
-      const state = drag.current
-      if (!state?.active || !state.moved) return
-      const rect = element.getBoundingClientRect()
-      const speed =
-        lastY < rect.top + 28 ? -7 : lastY > rect.bottom - 28 ? 7 : 0
-      if (speed) {
-        element.scrollTop += speed
-        slotAt(state, state.x, lastY)
-      }
-      frame = requestAnimationFrame(scroll)
-    }
-    const move = (event: globalThis.PointerEvent) => {
-      const state = drag.current
-      if (!state || event.pointerId !== state.pointer) return
-      const distance = Math.hypot(
-        event.clientX - state.x,
-        event.clientY - state.y,
-      )
-      if (!state.active && distance > 8) {
-        // Movement before the long press belongs to native scrolling.
-        clearTimeout(state.timer)
-        drag.current = null
-        return
-      }
-      if (!state.active) return
-      if (distance > 6) state.moved = true
-      if (!state.moved) return
-      event.preventDefault()
-      slotAt(state, event.clientX, event.clientY)
-      state.x = event.clientX
-      lastY = event.clientY
-      if (!frame) frame = requestAnimationFrame(scroll)
-    }
-    const end = (event: globalThis.PointerEvent, cancelled: boolean) => {
-      const state = drag.current
-      if (!state || event.pointerId !== state.pointer) return
-      clearTimeout(state.timer)
-      if (frame) cancelAnimationFrame(frame)
-      frame = 0
-      drag.current = null
-      setActive(null)
-      setPosition(null)
-      if (!cancelled && state.active && state.moved) {
-        suppressClick.current = true
-        if (slotAt(state, event.clientX, event.clientY)) {
-          const next = idsRef.current.filter((id) => id !== state.id)
-          next.splice(state.slot, 0, state.id)
-          if (next.some((id, i) => id !== idsRef.current[i]))
-            saveRef.current(next)
-        }
-        setPosition(null)
-      }
-      if (state.target.hasPointerCapture(state.pointer))
-        state.target.releasePointerCapture(state.pointer)
-    }
-    const up = (event: globalThis.PointerEvent) => end(event, false)
-    const cancel = (event: globalThis.PointerEvent) => end(event, true)
-    const key = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || !drag.current) return
-      clearTimeout(drag.current.timer)
-      if (drag.current.target.hasPointerCapture(drag.current.pointer))
-        drag.current.target.releasePointerCapture(drag.current.pointer)
-      drag.current = null
-      setActive(null)
-      setPosition(null)
-      if (frame) cancelAnimationFrame(frame)
-      frame = 0
-    }
-    element.addEventListener('pointermove', move, { passive: false })
-    element.addEventListener('pointerup', up)
-    element.addEventListener('pointercancel', cancel)
-    element.addEventListener('lostpointercapture', cancel)
-    // Dynamic touch-action alone cannot reclaim a gesture already begun with pan-y.
-    const touch = (event: TouchEvent) => {
-      if (drag.current?.active) event.preventDefault()
-    }
-    element.addEventListener('touchmove', touch, { passive: false })
-    window.addEventListener('keydown', key)
+    window.addEventListener('keydown', escape)
+    window.addEventListener('blur', reset)
     return () => {
-      clearTimeout(drag.current?.timer)
-      drag.current = null
-      if (frame) cancelAnimationFrame(frame)
-      element.removeEventListener('pointermove', move)
-      element.removeEventListener('pointerup', up)
-      element.removeEventListener('pointercancel', cancel)
-      element.removeEventListener('lostpointercapture', cancel)
-      element.removeEventListener('touchmove', touch)
-      window.removeEventListener('keydown', key)
-      setActive(null)
-      setPosition(null)
+      window.removeEventListener('keydown', escape)
+      window.removeEventListener('blur', reset)
+      reset()
     }
-  }, [enabled, group, ids.join('|')])
+  }, [])
 
-  const onPointerDown = (event: PointerEvent<HTMLElement>, id: string) => {
+  // React delegates the portalled grid's events to the same nav as the rail buttons.
+  function onPointerDown(event: PointerEvent<HTMLElement>) {
+    if (!event.isPrimary || event.button !== 0 || gesture.current) return
     suppressClick.current = false
-    if (!enabled || !event.isPrimary || event.button !== 0) return
-    const state: Drag = {
-      id,
+    const target = event.target as Element
+    const item = target.closest<HTMLElement>('[data-activity-id]')
+    const scroller = target.closest<HTMLElement>('[data-activity-scroll]')
+    const capture = target.closest('button') ?? item ?? scroller
+    if (!capture || (!item && !scroller)) return
+
+    const bar = event.currentTarget
+    const state: Gesture = {
       pointer: event.pointerId,
+      capture,
+      scroller,
+      id: item?.dataset.activityId,
       x: event.clientX,
       y: event.clientY,
-      active: false,
-      moved: false,
-      slot: ids.indexOf(id),
-      target: event.currentTarget,
+      phase: 'pending',
     }
-    drag.current = state
-    const activate = () => {
-      if (drag.current !== state) return
-      state.active = true
-      state.target.setPointerCapture(state.pointer)
-      setActive(id)
-      setPosition(state.slot)
+    gesture.current = state
+    // Keep ordinary clicks on the button. On pickup, transfer to the stable rail so
+    // an expanding empty pin target or a collapsing grid can't interrupt the drop.
+    capture.setPointerCapture?.(state.pointer)
+    if (state.id) {
+      const id = state.id
+      state.timer = setTimeout(() => {
+        state.phase = 'dragging'
+        suppressClick.current = true
+        state.capture = bar
+        bar.setPointerCapture?.(state.pointer)
+        setActive(id)
+      }, HOLD_MS)
     }
-    if (event.pointerType === 'mouse') activate()
-    else state.timer = setTimeout(activate, 400)
   }
-  const onClickCapture = (event: MouseEvent) => {
+
+  function onPointerMove(event: PointerEvent<HTMLElement>) {
+    const state = gesture.current
+    if (!state || state.pointer !== event.pointerId) return
+    const { clientX: x, clientY: y } = event
+    if (state.phase === 'pending') {
+      if (Math.hypot(x - state.x, y - state.y) <= SLOP) return
+      clearTimeout(state.timer)
+      state.phase = 'scrolling'
+      suppressClick.current = true
+    }
+    event.preventDefault()
+    if (state.phase === 'scrolling') {
+      if (state.scroller) state.scroller.scrollTop += state.y - y
+      state.y = y
+    } else if (state.id) {
+      setDrop(dropAt(event.currentTarget, state.id, pins.includes(state.id), x, y))
+    }
+  }
+
+  function onPointerUp(event: PointerEvent<HTMLElement>) {
+    const state = gesture.current
+    if (!state || state.pointer !== event.pointerId) return
+    reset()
+    if (state.phase !== 'dragging' || !state.id) return
+    const { clientX: x, clientY: y } = event
+    if (Math.hypot(x - state.x, y - state.y) <= SLOP) return
+    const dest = dropAt(event.currentTarget, state.id, pins.includes(state.id), x, y)
+    if (!dest) return
+    const next = movePin(pins, state.id, dest.kind === 'pin' ? dest.before : undefined)
+    if (next.length !== pins.length || next.some((id, i) => id !== pins[i])) save(next)
+  }
+
+  function onPointerCancel(event: PointerEvent<HTMLElement>) {
+    if (gesture.current?.pointer === event.pointerId) reset()
+  }
+
+  function onLostPointerCapture(event: PointerEvent<HTMLElement>) {
+    // Losing the original button's capture during the transfer is expected.
+    if (event.target === gesture.current?.capture) onPointerCancel(event)
+  }
+
+  function onClickCapture(event: MouseEvent) {
     if (suppressClick.current && event.detail !== 0) {
       suppressClick.current = false
       event.preventDefault()
       event.stopPropagation()
     }
   }
-  return { active, position, onPointerDown, onClickCapture }
+
+  return {
+    active,
+    drop,
+    handlers: { onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onLostPointerCapture, onClickCapture },
+  }
 }

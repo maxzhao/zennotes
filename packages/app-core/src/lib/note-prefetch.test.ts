@@ -32,15 +32,20 @@ describe('selectInitialVisibleNotePrefetchPaths', () => {
     const paths = selectInitialVisibleNotePrefetchPaths(notes, 'none', { batchSize: 12 })
 
     expect(paths).toHaveLength(12)
-    expect(paths.slice(0, 4).map((path) => path.split('/')[0])).toEqual([
+    expect(paths.slice(0, 3).map((path) => path.split('/')[0])).toEqual([
       'quick',
       'inbox',
-      'archive',
-      'trash'
+      'archive'
     ])
     expect(new Set(paths.map((path) => path.split('/')[0]))).toEqual(
-      new Set(['quick', 'inbox', 'archive', 'trash'])
+      new Set(['quick', 'inbox', 'archive'])
     )
+  })
+
+  it('does not warm up trash files even with unused budget', () => {
+    const notes = [note('trash', 1, { path: 'trash/Untitled.canvas' }),
+      note('trash', 2, { path: 'trash/diagram.excalidraw' }), note('trash', 3)]
+    expect(selectInitialVisibleNotePrefetchPaths(notes, 'updated-desc')).toEqual([])
   })
 
   it('keeps prefetch candidates bounded to the initially rendered sidebar rows', () => {

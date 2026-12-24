@@ -9,6 +9,8 @@ import { forwardTaskWithPicker } from '../lib/forward-task'
 import { TasksRow } from './TasksRow'
 import { TasksCalendar } from './TasksCalendar'
 import { TasksKanban } from './TasksKanban'
+import { TaskAdminChecklistFolds } from './TaskAdminChecklistFolds'
+import { foldTaskAdminChecklists } from '@shared/task-admin-checklists'
 import { CalendarIcon, CheckSquareIcon, KanbanIcon, ListIcon } from './icons'
 import { advanceSequence, getKeymapBinding, matchesSequenceToken } from '../lib/keymaps'
 import { ContextMenu, type ContextMenuItem } from './ContextMenu'
@@ -82,9 +84,23 @@ export function TasksView(): JSX.Element {
     [notes, vaultSettings]
   )
   const showArchivedTasks = useStore((s) => s.showArchivedTasks)
+  // TaskAdmin `task_NNN/{plan,todo}.md` checkboxes fold under their task
+  // instead of joining the flat list, the calendar and the board.
+  const folded = useMemo(
+    () => foldTaskAdminChecklists(filterTasksForDisplay(rawTasks, showArchivedTasks).filter(task => !task.parentId)),
+    [rawTasks, showArchivedTasks]
+  )
   const tasks = useMemo(
-    () => inferDailyTaskDueDates(filterTasksForDisplay(rawTasks, showArchivedTasks).filter(task => !task.parentId), dueByPath),
-    [rawTasks, showArchivedTasks, dueByPath]
+    () => inferDailyTaskDueDates(folded.tasks, dueByPath),
+    [folded, dueByPath]
+  )
+  const visibleFolds = useMemo(
+    () => (filter.trim()
+      ? folded.folds
+          .map((fold) => ({ ...fold, groups: fold.groups.map((g) => ({ ...g, items: filterTasks(g.items, filter) })).filter((g) => g.items.length > 0) }))
+          .filter((fold) => fold.groups.length > 0)
+      : folded.folds),
+    [folded, filter]
   )
   // One filter, three sub-views: the list applies it inside computeTasksRender,
   // the calendar takes this pre-filtered list, and the Kanban receives the raw
@@ -997,7 +1013,7 @@ export function TasksView(): JSX.Element {
 
       {viewMode === 'list' && (
         <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
-          {render.rows.length === 0 && !loading && (
+          {render.rows.length === 0 && visibleFolds.length === 0 && !loading && (
             <div className="px-6 py-10 text-center text-sm text-current/50">
               No tasks found. Add <code className="rounded bg-paper-300/60 px-1">- [ ] …</code> lines in any note to see them here.
             </div>
@@ -1046,6 +1062,11 @@ export function TasksView(): JSX.Element {
               />
             )
           })}
+          <TaskAdminChecklistFolds
+            folds={visibleFolds}
+            onToggle={(task) => void toggleTaskFromList(task)}
+            onOpen={(task) => void openTaskAt(task)}
+          />
         </div>
       )}
 
@@ -1074,6 +1095,20 @@ export function TasksView(): JSX.Element {
         />
       )}
 
+      {viewMode !== 'list' && visibleFolds.length > 0 && (
+        // Calendar and Kanban keep TaskAdmin checklists folded in a tray under
+        // the board instead of spreading them as day/column cards.
+        <div
+          data-taskadmin-tray={viewMode}
+          className="max-h-[38%] shrink-0 overflow-y-auto border-t border-paper-300/45 px-2 pb-2"
+        >
+          <TaskAdminChecklistFolds
+            folds={visibleFolds}
+            onToggle={(task) => void toggleTaskFromList(task)}
+            onOpen={(task) => void openTaskAt(task)}
+          />
+        </div>
+      )}
       {exOpen ? (
         <form
           className="flex items-center gap-1 border-t border-paper-300/45 px-4 py-1.5 font-mono text-xs"

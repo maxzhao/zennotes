@@ -37,7 +37,7 @@ export interface FollowLinkOptions {
 }
 
 export function followLinkTarget(target: string, options: FollowLinkOptions = {}): boolean {
-  if (followApplicationLink(target)) return true
+  if (followApplicationLink(target, options.sourcePath)) return true
   const external = externalUrlForLink(target, options.kind ?? 'markdown')
   if (external) {
     window.open(external, '_blank')

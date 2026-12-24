@@ -5,7 +5,7 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { EditorState } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
 import { getCM, Vim, vim } from '@replit/codemirror-vim'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { completionKeymapExtension } from './cm-completion-nav'
 import { registerDisplayLineMotion } from './cm-vim-display-line'
 import { vimAwareDefaultKeymap, vimAwareMarkdownKeymap } from './cm-vim-default-keymap'
@@ -68,6 +68,28 @@ function press(view: EditorView, key: string, modifiers: KeyboardEventInit = {})
     new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...modifiers })
   )
 }
+
+it.each([
+  ['yy', 'alpha beta\n'],
+  ['yw', 'alpha '],
+  ['vly', 'al'],
+])('mirrors %s without changing Vim register or normal paste', (keys, text) => {
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+  try {
+    const view = mount('alpha beta\nnext')
+    for (const key of keys) press(view, key)
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(text)
+    expect(Vim.getRegisterController().getRegister('"').toString()).toBe(text)
+    press(view, 'p')
+    expect(view.state.doc.length).toBe('alpha beta\nnext'.length + text.length)
+    expect(writeText).toHaveBeenCalledOnce()
+  } finally {
+    if (descriptor) Object.defineProperty(navigator, 'clipboard', descriptor)
+    else Reflect.deleteProperty(navigator, 'clipboard')
+  }
+})
 
 function selectFirstColumn(view: EditorView): void {
   press(view, 'v', { ctrlKey: true })

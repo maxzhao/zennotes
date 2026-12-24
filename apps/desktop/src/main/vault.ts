@@ -41,6 +41,7 @@ import {
   type PrimaryNotesLocation,
   type VaultSettings,
   type VaultViewSettings,
+  isMermaidPath,
   type FileLocationSetting,
   FolderEntry,
   ImportedAsset,
@@ -881,6 +882,9 @@ function cloneVaultSettings(settings: VaultSettings): VaultSettings {
     folderColors: { ...settings.folderColors },
     favorites: [...settings.favorites],
     ...(settings.view ? { view: cloneVaultViewSettings(settings.view) } : {}),
+    ...(settings.atlas ? { atlas: structuredClone(settings.atlas) } : {}),
+    ...(settings.projectPathPrefix ? { projectPathPrefix: settings.projectPathPrefix } : {}),
+    ...(settings.excludedPaths ? { excludedPaths: [...settings.excludedPaths] } : {}),
     ...(settings.drawingsLocation
       ? { drawingsLocation: { ...settings.drawingsLocation } }
       : {}),
@@ -1122,6 +1126,9 @@ function normalizeVaultSettings(
   const candidate = value as {
     displayName?: unknown
     primaryNotesLocation?: unknown
+    atlas?: VaultSettings['atlas']
+    excludedPaths?: unknown
+    projectPathPrefix?: unknown
     dailyNotes?: {
       enabled?: unknown
       directory?: unknown
@@ -1216,6 +1223,10 @@ function normalizeVaultSettings(
     folderColors: normalizeFolderColors(candidate.folderColors),
     favorites: normalizeFavorites(candidate.favorites),
     view: normalizeVaultViewSettings(candidate.view),
+    atlas: normalizeAtlasSettings(candidate.atlas),
+    projectPathPrefix: typeof candidate.projectPathPrefix === 'string' ? candidate.projectPathPrefix : undefined,
+    excludedPaths: Array.isArray(candidate.excludedPaths)
+      ? candidate.excludedPaths.filter((value) => typeof value === 'string') : undefined,
     systemFolderPaths: normalizeSystemFolderPaths(candidate.systemFolderPaths),
     tasks: normalizeTasksSettings(candidate.tasks),
     typstPreambles: normalizeTypstPreambleSettings(candidate.typstPreambles),
@@ -1227,6 +1238,18 @@ function normalizeVaultSettings(
  *  excludedFolders (#458) and includedFolders (#962) lists, each left out when
  *  empty, or undefined when nothing survives so vault.json stays free of empty
  *  stubs. */
+function normalizeAtlasSettings(raw: VaultSettings['atlas']): VaultSettings['atlas'] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  return {
+    ...(Array.isArray(raw.excludedPresets) ? { excludedPresets: raw.excludedPresets.filter(
+      (preset) => ['nav-meta', 'tasks', 'drafts', 'daily-notes'].includes(preset)
+    ) } : {}),
+    ...(Array.isArray(raw.excludeGlobs)
+      ? { excludeGlobs: raw.excludeGlobs.filter((value) => typeof value === 'string') } : {}),
+    ...(typeof raw.hideIsolatedNodes === 'boolean' ? { hideIsolatedNodes: raw.hideIsolatedNodes } : {})
+  }
+}
+
 function normalizeTasksSettings(raw: unknown): VaultSettings['tasks'] | undefined {
   if (!raw || typeof raw !== 'object') return undefined
   const lists = raw as { excludedFolders?: unknown; includedFolders?: unknown }
@@ -1249,6 +1272,9 @@ function normalizeVaultViewSettings(raw: unknown): VaultViewSettings | undefined
   const c = raw as Record<string, unknown>
   const view: VaultViewSettings = {}
   if (typeof c.noteSortOrder === 'string') view.noteSortOrder = c.noteSortOrder
+  if (c.sidebarNoteLabelMode === 'filename' || c.sidebarNoteLabelMode === 'title') {
+    view.sidebarNoteLabelMode = c.sidebarNoteLabelMode
+  }
   if (typeof c.assetSortOrder === 'string') view.assetSortOrder = c.assetSortOrder
   if (typeof c.groupByKind === 'boolean') view.groupByKind = c.groupByKind
   if (typeof c.tasksViewMode === 'string') view.tasksViewMode = c.tasksViewMode
@@ -1414,7 +1440,7 @@ async function inferPrimaryNotesLocation(
     if (RESERVED_ROOT_NAMES.has(entry.name)) continue
     if (customDirs.has(entry.name.toLowerCase())) continue
     if (entry.isDirectory()) return 'root'
-    if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) return 'root'
+    if (entry.isFile() && (entry.name.toLowerCase().endsWith('.md') || isMermaidPath(entry.name))) return 'root'
   }
   return DEFAULT_VAULT_SETTINGS.primaryNotesLocation
 }
@@ -2561,8 +2587,8 @@ async function isMarkdownNoteEntry(full: string, entry: Dirent): Promise<boolean
 
 // `.excalidraw` drawings are listed alongside notes (so they show in the sidebar
 // tree); the sidebar/editor route them by extension to the drawing view.
-async function isExcalidrawFileEntry(full: string, entry: Dirent): Promise<boolean> {
-  if (!isExcalidrawPath(entry.name)) return false
+async function isDiagramFileEntry(full: string, entry: Dirent): Promise<boolean> {
+  if (!isExcalidrawPath(entry.name) && !isMermaidPath(entry.name)) return false
   if (entry.isFile()) return true
   if (entry.isSymbolicLink()) {
     try {
@@ -2946,8 +2972,11 @@ async function readMeta(
 
   // Excalidraw drawings are JSON, not Markdown — don't parse their body for
   // tags/links/excerpt (that would be garbage) or even read it for meta.
-  if (isExcalidrawPath(relPath)) {
+  if (isExcalidrawPath(relPath) || isMermaidPath(relPath)) {
+    const mermaid = isMermaidPath(relPath)
+    const displayTitle = mermaid ? (await fs.readFile(abs, 'utf8')).match(/^\s*%%\s*title:\s*([^\r\n]+)/i)?.[1]?.trim() : undefined
     const meta: NoteMeta = {
+      ...(mermaid ? { type: 'mermaid' as const, displayTitle } : {}),
       path: relPath,
       title: path.basename(abs, path.extname(abs)),
       folder,
@@ -3119,7 +3148,7 @@ export async function listNotes(root: string): Promise<NoteMeta[]> {
       }
       if (
         (await isMarkdownNoteEntry(full, entry)) ||
-        (await isExcalidrawFileEntry(full, entry))
+        (await isDiagramFileEntry(full, entry))
       ) {
         noteFiles.push({ full, folder, siblingOrder: index, isSymlink: entry.isSymbolicLink() })
       }
@@ -3384,6 +3413,7 @@ async function assertAssetFile(root: string, rel: string): Promise<{ rel: string
   if (normalized.split('/').includes(INTERNAL_VAULT_DIR)) {
     throw new Error('Cannot modify internal ZenNotes files.')
   }
+  if (isMermaidPath(normalized)) throw new Error('Use note actions to modify Mermaid diagrams.')
   if (path.extname(normalized).toLowerCase() === '.md') {
     throw new Error('Use note actions to modify markdown notes.')
   }
@@ -3398,6 +3428,7 @@ function cleanAssetFilename(name: string): string {
   if (/[\\/]/.test(raw)) throw new Error('Use only a file name.')
   const trimmed = path.basename(raw)
   if (!trimmed || trimmed === '.' || trimmed === '..') throw new Error('Asset name is required.')
+  if (isMermaidPath(trimmed)) throw new Error('Use note actions for Mermaid diagrams.')
   if (path.extname(trimmed).toLowerCase() === '.md') {
     throw new Error('Use note actions for markdown notes.')
   }
@@ -3420,6 +3451,7 @@ function cleanDeletedAssetPath(rel: string): string {
   if (normalized.split('/').includes(INTERNAL_VAULT_DIR)) {
     throw new Error('Cannot restore internal ZenNotes files.')
   }
+  if (isMermaidPath(normalized)) throw new Error('Use note actions to restore Mermaid diagrams.')
   if (path.extname(normalized).toLowerCase() === '.md') {
     throw new Error('Use note actions to restore markdown notes.')
   }
@@ -3527,6 +3559,28 @@ export async function createNote(
   invalidateNoteMetaCache(root, toPosix(path.relative(root, abs)))
   invalidateVaultTextSearchCache(root)
   return await readMeta(root, abs, folder)
+}
+
+export async function createMermaid(root: string, folder: NoteFolder, subpath = '', title?: string): Promise<NoteMeta> {
+  const base = sanitizeNoteTitle(title) || 'Untitled diagram'
+  const clean = subpath.replace(/^\/+|\/+$/g, '')
+  const top = await folderRoot(root, folder)
+  const dir = clean ? resolveSafe(top, clean) : top
+  await fs.mkdir(dir, { recursive: true })
+  for (let n = 1; ; n++) {
+    const abs = path.join(dir, `${base}${n === 1 ? '' : ` ${n}`}.mmd`)
+    try {
+      await fs.writeFile(abs, 'flowchart TD\n  A[Start] --> B[End]\n', { flag: 'wx' })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue
+      throw error
+    }
+    const rel = toPosix(path.relative(root, abs))
+    await removeNoteCreation(root, rel)
+    await removeAgentEditRecord(root, rel)
+    invalidateNoteMetaCache(root, rel)
+    return readMeta(root, abs, folder)
+  }
 }
 
 // Create a new `.excalidraw` drawing seeded with an empty scene. Mirrors
@@ -3637,7 +3691,7 @@ export async function renameNote(
   const trimmed = sanitizeNoteTitle(nextTitle)
   // Preserve the file's type on rename: a `.excalidraw` drawing must stay a
   // drawing, not get turned into a `.md` note (which would render its JSON).
-  const ext = isExcalidrawPath(abs) ? '.excalidraw' : '.md'
+  const ext = isExcalidrawPath(abs) || isMermaidPath(abs) ? path.extname(abs) : '.md'
   const target = path.join(dir, `${trimmed}${ext}`)
   const willRename = target !== abs
   if (willRename) {
@@ -4386,7 +4440,7 @@ export async function listAssets(root: string): Promise<AssetMeta[]> {
       if (entry.name.toLowerCase().endsWith('.md')) continue
       // Excalidraw drawings are a first-class file type (listed with notes), not
       // a generic attachment.
-      if (isExcalidrawPath(entry.name)) continue
+      if (isExcalidrawPath(entry.name) || isMermaidPath(entry.name)) continue
       // Legacy co-located sidecar/.bak (pre-migration) — not a user asset.
       if (isDatabaseInternalPath(entry.name)) continue
       let stat

@@ -4,8 +4,8 @@
 // Cached shell/assets still allow offline reads; API responses stay uncached.
 // Paths are relative to the registration scope for reverse-proxy deployments.
 
-const CACHE_NAME = 'zennotes-shell-v4'
 const SCOPE_PATH = new URL(self.registration.scope).pathname
+const CACHE_NAME = 'zennotes-shell-v6:' + SCOPE_PATH
 const APP_SHELL = [
   SCOPE_PATH,
   SCOPE_PATH + 'index.html',
@@ -29,7 +29,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys()
     const legacy = keys.includes('zennotes-shell-v3')
-    await Promise.all(keys.filter((k) => k.startsWith('zennotes-shell-') && k !== CACHE_NAME)
+    await Promise.all(keys.filter((k) => ['zennotes-shell-v3', 'zennotes-shell-v4', 'zennotes-shell-v5:' + SCOPE_PATH].includes(k))
       .map((k) => caches.delete(k)))
     await self.clients.claim()
     // A legacy client may already be blank: its cached JS URL can contain the
@@ -47,7 +47,8 @@ self.addEventListener('fetch', (event) => {
   const req = event.request
   if (req.method !== 'GET') return
   const url = new URL(req.url)
-  if (url.origin !== self.location.origin || url.pathname.startsWith(API_PREFIX)) return
+  if (url.origin !== self.location.origin || url.pathname.startsWith(API_PREFIX) ||
+      url.pathname.startsWith(SCOPE_PATH + 'preview/') || url.pathname.startsWith(SCOPE_PATH + 'p/')) return
 
   if (req.mode === 'navigate') {
     event.respondWith((async () => {

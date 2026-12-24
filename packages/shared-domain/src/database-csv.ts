@@ -31,7 +31,7 @@ export const defaultGenId: GenId = () => {
 // ---------------------------------------------------------------------------
 
 /** Parse CSV text into a grid of string cells. Blank lines are dropped. */
-export function parseCsv(text: string): string[][] {
+export function parseCsv(text: string, delimiter: ',' | '\t' = ','): string[][] {
   const rows: string[][] = []
   let row: string[] = []
   let field = ''
@@ -70,7 +70,7 @@ export function parseCsv(text: string): string[][] {
     if (ch === '"') {
       inQuotes = true
       i++
-    } else if (ch === ',') {
+    } else if (ch === delimiter) {
       endField()
       i++
     } else if (ch === '\r') {

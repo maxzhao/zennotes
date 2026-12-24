@@ -1,3 +1,8 @@
+import { t as tr } from '@shared/i18n'
+import { useI18n as useLiveLocale } from '../lib/i18n'
+import { useWorkbenchCommands, type RecipeCommand } from './sessions/workbench-commands'
+import { useWorkbench } from './sessions/workbench'
+import { useToastStore } from '../lib/toast'
 /**
  * Cmd+Shift+P command palette with nested picker modes for themes and
  * vault switching. Theme rows live-preview while vault rows switch
@@ -44,6 +49,8 @@ interface ThemeSnapshot {
 }
 
 export function CommandPalette(): JSX.Element {
+  const {locale}=useLiveLocale()
+
   const setOpen = useStore((s) => s.setCommandPaletteOpen)
   const setTheme = useStore((s) => s.setTheme)
   const localVaults = useStore((s) => s.localVaults)
@@ -64,7 +71,11 @@ export function CommandPalette(): JSX.Element {
   const [mode, setMode] = useState<Mode>(initialMode)
   // Whether the vault picker switches the current window or opens a new one (#244).
   const [vaultAction, setVaultAction] = useState<'switch' | 'new-window'>('switch')
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(() => useWorkbench.getState().commandQuery)
+  useEffect(() => { useWorkbench.setState({ commandQuery: '' }) }, [])
+  const [step, setStep] = useState<{ command: RecipeCommand; args: string[] }>()
+  const [working, setWorking] = useState(false)
+  const workspace = useWorkbenchCommands()
   const [active, setActive] = useState(0)
   const [recentIds, setRecentIds] = useState<string[]>(() => loadRecentCommandIds())
   const inputRef = useRef<HTMLInputElement | null>(null)
@@ -75,7 +86,8 @@ export function CommandPalette(): JSX.Element {
   const originalThemeRef = useRef<ThemeSnapshot | null>(null)
   const committedRef = useRef(false)
 
-  const allCommands = useMemo(() => buildCommands(), [])
+  const builtin = useMemo(() => buildCommands(), [locale])
+  const allCommands = [...workspace.commands, ...builtin]
 
   // Recently-used commands surfaced at the top — only with an empty query, in
   // command mode. `allCommands` is already filtered by each command's `when`
@@ -282,6 +294,10 @@ export function CommandPalette(): JSX.Element {
   /* -------- Actions -------- */
   const runCommand = async (cmd: Command): Promise<void> => {
     setRecentIds(recordCommandUse(cmd.id))
+    if ('recipe' in cmd && (cmd as RecipeCommand).recipe.parameters?.length) {
+      setStep({command:cmd as RecipeCommand,args:[]})
+      return
+    }
     if (cmd.id === 'ui.themes') {
       enterThemeMode()
       inputRef.current?.focus()
@@ -302,6 +318,7 @@ export function CommandPalette(): JSX.Element {
     setOpen(false)
     try {
       await cmd.run()
+      if (cmd.id.startsWith('workbench.') || cmd.id.startsWith('just.')) return
       // A command that opens a note (or otherwise lands on the editor) should
       // move DOM focus there — not just set focusedPanel. Closing the palette
       // otherwise leaves focus on whatever was focused before (e.g. the
@@ -322,7 +339,7 @@ export function CommandPalette(): JSX.Element {
       )
         focusEditorNormalMode()
     } catch (err) {
-      console.error('command failed', cmd.id, err)
+      useToastStore.getState().addToast(err instanceof Error ? err.message : String(err), 'error')
     }
   }
 
@@ -358,15 +375,40 @@ export function CommandPalette(): JSX.Element {
 
   const inputPlaceholder =
     mode === 'main'
-      ? 'Type a command…'
+      ? tr('editor.typeACommand')
       : mode === 'theme'
-        ? 'Pick a color theme'
+        ? tr('editor.pickAColorTheme')
         : mode === 'workflow'
-          ? 'Pick a workflow to run'
+          ? tr('editor.pickAWorkflowToRun')
           : vaultAction === 'new-window'
-            ? 'Open a vault in a new window…'
-            : 'Pick a vault'
+            ? tr('editor.openAVaultInANewWindow')
+            : tr('editor.pickAVault')
 
+  if (step) {
+    const params = step.command.recipe.parameters!
+    const raw = params[step.args.length]
+    const param = typeof raw === 'string' ? {name: raw} : raw
+    const last = step.args.length + 1 === params.length
+    return <Modal size="md" layer="palette" onClose={() => setOpen(false)}>
+      <form className="space-y-3 p-4" key={step.args.length} onSubmit={async (e) => {
+        e.preventDefault()
+        if (working) return
+        const value = String(new FormData(e.currentTarget).get('value') || '')
+        const args = [...step.args, value]
+        if (!last) {setStep({ ...step, args }); return}
+        setWorking(true)
+        try { await step.command.execute(args); setOpen(false) }
+        catch (error) { useToastStore.getState().addToast(String(error),'error') }
+        finally { setWorking(false) }
+      }}>
+        <h3>{step.command.title} · {step.args.length+1}/{params.length}</h3>
+        <label className="block">{param.name}
+          <input name="value" autoFocus required={param.required ?? param.default == null} defaultValue={param.default ?? ''} className="mt-2 w-full rounded border border-paper-300 bg-paper-100 p-2"/>
+        </label>
+        <button className="rounded bg-accent px-3 py-1 text-white" disabled={working}>{last ? tr('editor.runRecipe') : tr('editor.next')}</button>
+      </form>
+    </Modal>
+  }
   return (
     <Modal size="md" layer="palette" onClose={() => closePalette()} closeOnEsc={false}>
       {canReturnToCommandList(mode, initialMode) && (
@@ -375,19 +417,19 @@ export function CommandPalette(): JSX.Element {
               type="button"
               onClick={returnToMain}
               className="rounded px-1 py-0.5 text-ink-600 transition-colors hover:bg-paper-200 hover:text-ink-900"
-              aria-label="Back to commands"
-              title="Back to commands"
+              aria-label={tr('editor.backToCommands')}
+              title={tr('editor.backToCommands')}
             >
-              ‹ Back
+              {tr('editor.back')}
             </button>
             <span className="uppercase tracking-wide">
               {mode === 'theme'
-                ? 'Theme preview · ↵ to keep, esc to revert'
+                ? tr('editor.themePreviewToKeepEscToRevert')
                 : mode === 'workflow'
-                  ? 'Run workflow · ↵ to run, esc to return'
+                  ? tr('editor.runWorkflowToRunEscToReturn')
                   : vaultAction === 'new-window'
-                    ? 'Open vault in new window · ↵ to open, esc to return'
-                    : 'Switch vault · ↵ to open, esc to return'}
+                    ? tr('editor.openVaultInNewWindowToOpen')
+                    : tr('editor.switchVaultToOpenEscToReturn')}
             </span>
           </div>
         )}
@@ -440,27 +482,31 @@ export function CommandPalette(): JSX.Element {
           ref={listRef}
           className="max-h-[56vh] overflow-x-hidden overflow-y-auto py-1"
         >
+          {workspace.error && mode === 'main' && <p role="alert" className="px-4 text-xs text-red-500">{tr('editor.projectRecipe')}{workspace.error}</p>}
           {resultsLength === 0 ? (
             <div className="px-4 py-6 text-center text-sm text-ink-400">
               {mode === 'main'
-                ? 'No matching commands.'
+                ? tr('editor.noMatchingCommands')
                 : mode === 'theme'
-                  ? 'No matching themes.'
+                  ? tr('editor.noMatchingThemes')
                   : mode === 'workflow'
-                    ? 'No active workflows. Activate one in the Workflows view first.'
-                    : 'No vaults.'}
+                    ? tr('editor.noActiveWorkflowsActivateOneInThe')
+                    : tr('editor.noVaults')}
             </div>
           ) : mode === 'main' ? (
             commandResults.map((cmd, i) => (
               <Fragment key={cmd.id}>
+                {i >= recentCommands.length && (cmd.id.startsWith('workbench.') || cmd.id.startsWith('just.')) && commandResults[i-1]?.category !== cmd.category && (
+                  <div className="px-4 py-1 text-xs font-medium text-ink-500">{cmd.category}</div>
+                )}
                 {recentCommands.length > 0 && i === 0 && (
                   <div className="px-4 pb-1 pt-2 text-xs font-medium uppercase tracking-wide text-ink-400">
-                    Recent
+                    {tr('editor.recent2')}
                   </div>
                 )}
                 {recentCommands.length > 0 && i === recentCommands.length && (
                   <div className="mt-1 border-t border-paper-300/60 px-4 pb-1 pt-2 text-xs font-medium uppercase tracking-wide text-ink-400">
-                    All Commands
+                    {tr('editor.allCommands')}
                   </div>
                 )}
                 <button
@@ -513,10 +559,10 @@ export function CommandPalette(): JSX.Element {
                   </span>
                   {isOriginal && (
                     <span
-                      aria-label="Active before preview"
+                      aria-label={tr('editor.activeBeforePreview')}
                       className="shrink-0 text-xs text-accent"
                     >
-                      current
+                      {tr('editor.current')}
                     </span>
                   )}
                 </button>
@@ -535,7 +581,7 @@ export function CommandPalette(): JSX.Element {
                 ].join(' ')}
               >
                 <span className="shrink-0 text-xs uppercase tracking-wide text-ink-400">
-                  Run
+                  {tr('editor.run')}
                 </span>
                 <span className="min-w-0 flex-1 truncate text-sm text-ink-900">
                   {entry.name}
@@ -547,10 +593,10 @@ export function CommandPalette(): JSX.Element {
                 )}
                 {entry.mutates && (
                   <span
-                    title="This workflow changes notes. Running it asks for confirmation first."
+                    title={tr('editor.thisWorkflowChangesNotesRunningItAsks')}
                     className="shrink-0 text-xs text-ink-400"
                   >
-                    writes
+                    {tr('editor.writes')}
                   </span>
                 )}
               </button>
@@ -574,7 +620,7 @@ export function CommandPalette(): JSX.Element {
                 ].join(' ')}
               >
                 <span className="shrink-0 text-xs uppercase tracking-wide text-ink-400">
-                  {entry.kind === 'local' ? 'Local' : entry.kind === 'remote' ? 'Remote' : 'Browse'}
+                  {entry.kind === 'local' ? tr('editor.local') : entry.kind === 'remote' ? tr('editor.remote') : tr('editor.browse')}
                 </span>
                 <span className="min-w-0 flex-1 truncate text-sm text-ink-900">
                   {entry.name}
@@ -584,7 +630,7 @@ export function CommandPalette(): JSX.Element {
                 </span>
                 {entry.current && (
                   <span className="shrink-0 text-xs text-accent">
-                    current
+                    {tr('editor.current')}
                   </span>
                 )}
               </button>
@@ -594,7 +640,7 @@ export function CommandPalette(): JSX.Element {
         <div className="flex items-center justify-end gap-4 border-t border-paper-300/70 bg-paper-100 px-4 py-2 text-xs text-ink-500">
           <span>
             <kbd className="rounded bg-paper-200 px-1">↑↓</kbd>{' '}
-            <kbd className="rounded bg-paper-200 px-1">Ctrl+N/P</kbd> move
+            <kbd className="rounded bg-paper-200 px-1">Ctrl+N/P</kbd> {tr('editor.move2')}
           </span>
           <span>
             <kbd className="rounded bg-paper-200 px-1">↵</kbd>{' '}

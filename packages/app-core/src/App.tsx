@@ -1,5 +1,8 @@
+import { ProjectDirectoryView } from './components/ProjectDirectory'
 import { useKnowledgePanelLayout } from './lib/knowledge-panel'
 import { ExtensionRuntime } from './components/ExtensionHost'
+import { ProjectIdentity, useHostProject } from './components/WorkspaceIdentity'
+import { webWorkspace } from './lib/web-workspace'
 import { useMaxaPanels } from './lib/maxa-panels'
 import { requestSettingsTarget } from './lib/settings-navigation'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
@@ -194,6 +197,8 @@ const VimNav = lazy(async () => {
   return { default: module.VimNav }
 })
 
+const WorktreeSwitcher = lazy(() => import('./components/WorktreeSwitcher').then((m) => ({ default: m.WorktreeSwitcher })))
+const ChatSide = lazy(() => import('./components/sessions/ChatSide').then((m) => ({ default: m.ChatSide })))
 const SearchPalette = lazy(async () => {
   const module = await loadSearchPaletteModule()
   return { default: module.SearchPalette }
@@ -235,6 +240,7 @@ const SettingsModal = lazy(async () => {
 })
 
 const WhatsNewModal = lazy(() => import('./components/WhatsNewModal'))
+const ProjectTerminal = lazy(() => import('./components/ProjectTerminal'))
 
 /** How long after launch What's New waits, so it opens over a settled
  *  window rather than racing the vault and the restored tabs. */
@@ -371,6 +377,8 @@ function handlePanelKeyWithoutVim(e: KeyboardEvent, focusedPanel: string | null)
   }
 }
 
+import {canonicalBundleTab,isPreviewCandidate,loadingBundles} from './bundles'
+import { bundleHash } from './lib/bundle-links'
 function App(): JSX.Element {
   const mountedAtRef = useRef(performance.now())
   const workspaceReadyLoggedRef = useRef(false)
@@ -386,6 +394,27 @@ function App(): JSX.Element {
   const workspaceLoginRequired = useStore((s) => s.workspaceLoginRequired)
   const retryWorkspaceBoot = useStore((s) => s.retryWorkspaceBoot)
   const workspaceRestored = useStore((s) => s.workspaceRestored && !s.workspaceTransitioning)
+  const bundleIndex = useStore(s => s.bundleVault === s.vault ? s.bundleIndex : loadingBundles)
+  const bundlesEnabled = !!vault && window.zen.getCapabilities().supportsBundles === true
+  const projectPage = webWorkspace.mode === 'multi-project' && webWorkspace.scope === 'project'
+  const hostProject = useHostProject(projectPage && !!vault && !workspaceLoginRequired)
+  useEffect(() => {
+    if (!bundlesEnabled || !workspaceRestored || !vault) return
+    const refresh = () => { void useStore.getState().refreshBundles() }
+    const visible = () => { if (document.visibilityState === 'visible') refresh() }
+    refresh()
+    const off = window.zen.onVaultChange(e => {
+      if (['resync','vault-settings','folder'].includes(e.scope ?? '') || /(?:^|\/)zenbundle\.json$/.test(e.path)) refresh()
+    })
+    document.addEventListener('visibilitychange',visible)
+    window.addEventListener('online',refresh)
+    return () => {off(); document.removeEventListener('visibilitychange',visible); window.removeEventListener('online',refresh)}
+  },[vault,workspaceRestored,bundlesEnabled])
+  useEffect(() => {
+    if (!bundlesEnabled || !workspaceRestored || bundleIndex === loadingBundles || bundleIndex.status !== 'loading') return
+    const timer = setTimeout(() => void useStore.getState().refreshBundles(),1500)
+    return () => clearTimeout(timer)
+  },[bundlesEnabled,workspaceRestored,bundleIndex])
   const searchOpen = useStore((s) => s.searchOpen)
   const linkPopoverOpen = useStore((s) => s.linkPopover !== null)
   const setSearchOpen = useStore((s) => s.setSearchOpen)
@@ -441,6 +470,8 @@ function App(): JSX.Element {
   const darkSidebar = useStore((s) => s.darkSidebar)
   const hasCompletedOnboarding = useStore((s) => s.hasCompletedOnboarding)
   const persistWorkspace = useStore((s) => s.persistWorkspace)
+  const knownFolderKeys = useStore((s) => s.knownFolderKeys)
+  const dateNavExpanded = useStore((s) => s.dateNavExpanded)
   const flushDirtyNotes = useStore((s) => s.flushDirtyNotes)
   const activePinnedRefPath = useMemo(
     () => (selectedPath ? noteRefs[selectedPath]?.path ?? pinnedRefPath : pinnedRefPath),
@@ -546,6 +577,8 @@ function App(): JSX.Element {
         webOpenRequestRef.current !== 'pending') return
     const path = new URLSearchParams(window.location.search).get('open')
     if (path === null) return
+    const manifest = bundleHash(path)
+    if (!manifest && bundlesEnabled && isPreviewCandidate(path) && bundleIndex.status === 'loading') return
     if (webOpenVaultRef.current !== null && webOpenVaultRef.current !== vault.root) {
       webOpenRequestRef.current = 'done'
       useToastStore.getState().addToast('Could not open file: the server vault changed.', 'error')
@@ -560,6 +593,13 @@ function App(): JSX.Element {
         // Reject absolute/traversing paths before any bridge normalization.
         validateVaultRelativePath(path)
         if (/^[A-Za-z]:\//.test(path)) throw new Error('Expected a vault-relative path')
+        // The package hub resolves manifests, including files outside the
+        // vault index. Don't wait for the legacy index or fetch the JSON.
+        if (manifest) {
+          await useStore.getState().openNoteInTab(path)
+          webOpenRequestRef.current = 'done'
+          return
+        }
         const rawUrl = window.zen.resolveVaultAssetUrl(vault.root, path)
         if (!rawUrl) throw new Error('Could not resolve file path.')
         const target = new URL(rawUrl, window.location.href)
@@ -572,11 +612,19 @@ function App(): JSX.Element {
         if (cancelled || useStore.getState().vault !== vault) return
         const state = useStore.getState()
         if (state.workspaceTransitioning || !state.workspaceRestored || state.workspaceLoginRequired || state.workspaceSetupError) return
-        const tab = state.notes.some((note) => note.path === path) ? path : assetTabPath(path)
-        await state.openNoteInTab(tab)
+        const requested = state.notes.some((note) => note.path === path) ? path : assetTabPath(path)
+        const tab = canonicalBundleTab(requested, state.bundleVault === vault ? state.bundleIndex : loadingBundles)
+        // Keep HTML entry aliases distinct from an explicit manifest open.
+        await state.openNoteInTab(requested)
         if (cancelled || useStore.getState().vault !== vault || useStore.getState().workspaceTransitioning) return
         if (useStore.getState().selectedPath !== tab) throw new Error(`Could not open file: ${path}`)
         useStore.getState().setFocusedPanel('editor')
+        // A successful launch must not override the next saved tab on reload.
+        const url = new URL(location.href)
+        if (url.searchParams.get('open') === path) {
+          url.searchParams.delete('open')
+          history.replaceState(history.state, '', url)
+        }
         webOpenRequestRef.current = 'done'
       } catch (error) {
         if (cancelled) return
@@ -594,7 +642,7 @@ function App(): JSX.Element {
       controller.abort()
       if (webOpenRequestRef.current === 'opening') webOpenRequestRef.current = 'pending'
     }
-  }, [vault, workspaceRestored, workspaceTransitioning, workspaceLoginRequired, workspaceSetupError])
+  }, [vault, workspaceRestored, workspaceTransitioning, workspaceLoginRequired, workspaceSetupError, bundlesEnabled, bundleIndex.status])
 
   // Escape inside an embedded video player never reaches the page; desktop
   // main relays it so the note gets its keyboard back.
@@ -680,6 +728,8 @@ function App(): JSX.Element {
     noteListOpen,
     paneLayout,
     persistWorkspace,
+    knownFolderKeys,
+    dateNavExpanded,
     selectedTags,
     sidebarOpen,
     vault,
@@ -884,6 +934,7 @@ function App(): JSX.Element {
         e.preventDefault()
         setBufferPaletteOpen(false)
         setVaultTextSearchOpen(false)
+        setSearchOpen(false)
         setCommandPaletteOpen(!state.commandPaletteOpen)
         return
       }
@@ -1205,6 +1256,8 @@ function App(): JSX.Element {
             ? ('preview' as const)
             : null
       if (paneMode) {
+        // A docked or floating chat can have focus alongside the active note.
+        if (e.target instanceof Element && e.target.closest('.zn-chat, [data-chat-side]')) return
         e.preventDefault()
         e.stopImmediatePropagation()
         requestPaneMode(paneMode)
@@ -1400,18 +1453,23 @@ function App(): JSX.Element {
       className="zn-app-shell flex w-screen flex-col bg-paper-100 text-ink-900"
       data-focused-panel={focusedPanel ?? 'none'}
     >
+      {projectPage && <ProjectIdentity name={vault.name} project={hostProject} />}
       {!zenMode && <TitleBar />}
+      {!zenMode && window.zen.getAppInfo().runtime === 'web' && <Suspense fallback={null}><WorktreeSwitcher /></Suspense>}
       <div className="relative flex min-h-0 flex-1">
-        {!zenMode && <Sidebar narrow={narrowNavigation} />}
-        {!zenMode && noteListOpen && !unifiedSidebar && <NoteList />}
-        <Suspense fallback={<EditorLoadingFallback />}>
-          <Editor />
-        </Suspense>
-        {showPinnedReferencePane && (
-          <Suspense fallback={null}>
-            <PinnedReferencePane />
+        {!zenMode && <Sidebar narrow={narrowNavigation} hostProject={hostProject} />}
+        <ProjectDirectoryView>
+          {!zenMode && noteListOpen && !unifiedSidebar && <NoteList />}
+          <Suspense fallback={<EditorLoadingFallback />}>
+            <Editor />
           </Suspense>
-        )}
+          {showPinnedReferencePane && (
+            <Suspense fallback={null}>
+              <PinnedReferencePane />
+            </Suspense>
+          )}
+        </ProjectDirectoryView>
+        {window.zen.getAppInfo().runtime === 'web' && <Suspense fallback={null}><ChatSide /></Suspense>}
       </div>
       {searchOpen && (
         <Suspense fallback={null}>
@@ -1474,6 +1532,9 @@ function App(): JSX.Element {
       <ExcalidrawEmbedMenuHost />
       <ServerDirectoryPickerHost />
       <AppUpdateNotice hidden={zenMode || settingsOpen} />
+      <Suspense fallback={null}>
+        <ProjectTerminal />
+      </Suspense>
       <Suspense fallback={null}>
         <VimNav />
       </Suspense>

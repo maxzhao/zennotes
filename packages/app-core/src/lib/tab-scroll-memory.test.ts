@@ -1,14 +1,58 @@
-import { afterEach, describe, expect, it } from 'vitest'
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { restoreWhenReady } from './use-tab-scroll-memory'
 import {
   clearTabScrollMemory,
+  tabScrollKey,
   forgetTabScroll,
   recallTabScroll,
   rememberTabScroll
 } from './tab-scroll-memory'
 
-afterEach(() => clearTabScrollMemory())
+afterEach(() => {
+  clearTabScrollMemory()
+  vi.unstubAllGlobals()
+})
+
+describe('async preview scroll restoration', () => {
+  it('retries a clamped offset when content grows and stops after user input', () => {
+    let notify: (() => void) | undefined
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(onResize: () => void) { notify = onResize }
+      observe() {}
+      disconnect() { notify = undefined }
+    })
+    const el = document.createElement('div')
+    let max = 50, top = 0
+    Object.defineProperty(el, 'scrollTop', {
+      get: () => top, set: (value: number) => { top = Math.min(max, value) }
+    })
+    const stop = restoreWhenReady(el, 500)
+    expect(top).toBe(50)
+    max = 700
+    notify?.()
+    expect(top).toBe(500)
+    expect(notify).toBeUndefined()
+    stop()
+    const cancel = restoreWhenReady(el, 900)
+    el.dispatchEvent(new Event('wheel'))
+    expect(notify).toBeUndefined()
+    cancel()
+  })
+})
 
 describe('tab scroll memory', () => {
+  it('keeps scroll isolated between panes and forgets subviews only in a closed pane', () => {
+    const left = tabScrollKey('left', 'a.md')
+    const right = tabScrollKey('right', 'a.md')
+    rememberTabScroll(left, { editor: 20, preview: 9 })
+    rememberTabScroll(right, { editor: 200, preview: 120 })
+    rememberTabScroll(`${left}\0list`, { editor: 80, preview: 0 })
+    expect(recallTabScroll(left)?.editor).toBe(20)
+    forgetTabScroll(left)
+    expect(recallTabScroll(right)?.editor).toBe(200)
+    expect(recallTabScroll(`${left}\0list`)).toBeUndefined()
+  })
   it('remembers and recalls a tab position by path', () => {
     rememberTabScroll('a.md', { editor: 120, preview: 340 })
     expect(recallTabScroll('a.md')).toEqual({ editor: 120, preview: 340 })

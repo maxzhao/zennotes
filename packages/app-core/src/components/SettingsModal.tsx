@@ -1,3 +1,33 @@
+import { t as tr } from '@shared/i18n'
+import { useI18n as useLiveLocale } from '../lib/i18n'
+import {createContext, useContext} from 'react'
+import { normalizePrefs } from '../store'
+import { parseSize, parseStyle } from '../lib/activity-bar-prefs'
+import { normalizeChatDisplayPrefs, DEFAULT_CHAT_DISPLAY_PREFS } from './sessions/chat-display-prefs'
+import { localePreference } from '@shared/i18n'
+import { useI18n } from '../lib/i18n'
+import {SignOut} from './SignOut'
+import {usePreferences, workspaceScope, editPreferences, resetPreference, type Scope} from '../lib/server-preferences'
+import { useSupervisor } from './supervisor/feed';
+import { Channels, QuotaPanel, Storage } from './supervisor/Settings';
+import { ServiceScope } from './supervisor/ServiceScope';
+import { Glyph } from './supervisor/Glyph';
+import {
+  chatDisplayRootProps,
+  useChatDisplayPrefs,
+  type ChatActionsVisibility,
+  type ChatCodeMaxHeight,
+  type ChatDensity,
+  type ChatMessageStyle,
+  type ChatUserAccentStyle,
+  type ChatWidthPreset,
+} from './sessions/chat-display-prefs';
+import {
+  ACTIVITY_BAR_SIZE_OPTIONS,
+  ACTIVITY_BAR_STYLE_OPTIONS,
+  useActivityBarPrefs,
+} from '../lib/activity-bar-prefs';
+import './sessions/sessions.css';
 import {
   useCallback,
   useEffect,
@@ -164,10 +194,16 @@ import {
 import { CustomCodeLanguagesSettings } from "./CustomCodeLanguagesSettings";
 import { TextReplacementsSettings } from "./TextReplacementsSettings";
 import { CloudSettings } from "./CloudSettings";
+import { DesktopPreference } from './sessions/desktop'
 import { consumeSettingsTarget } from "../lib/settings-navigation";
 import { normalizeApplicationSchemes } from "@shared/application-links";
 
 type SettingsCategoryId =
+  | "channels"
+  | "quota"
+  | "storage"
+  | "chat"
+  | "notifications"
   | "appearance"
   | "editor"
   | "keymaps"
@@ -208,6 +244,111 @@ interface SettingsCategory extends SettingsSearchCategory<SettingsCategoryId> {
 }
 
 /** Compact stroke icon used in the grouped settings rail. */
+export const PreferenceScope = createContext<Scope>('global')
+const preferenceKeys: Record<string,string> = {
+  "chat-width-preset": "widthPreset",
+  "chat-density": "density",
+  "chat-font-size": "fontSize",
+  "chat-line-height": "lineHeight",
+  "chat-message-style": "messageStyle",
+  "chat-user-accent": "userAccentStyle",
+  "chat-role-headers": "showRoleHeaders",
+  "chat-turn-numbers": "showTurnNumbers",
+  "chat-turn-dividers": "showTurnDividers",
+  "chat-code-font-size": "codeFontSize",
+  "chat-code-wrap": "codeWrap",
+  "chat-code-max-height": "codeMaxHeight",
+  "chat-render-mermaid": "renderMermaid",
+  "chat-actions-visibility": "actionsVisibility",
+  "chat-auto-expand-tools": "autoExpandTools",
+  "chat-auto-collapse-composer": "autoCollapseComposer",
+  "window-title-bar": "showWindowTitleBar",
+  "dark-sidebar": "darkSidebar",
+  "sidebar-arrows": "showSidebarChevrons",
+  "nested-tags": "nestedTags",
+  "pdf-export-use-theme": "pdfExportUseTheme",
+  "vim-mode": "vimMode",
+  "wrapped-line-motions": "vimWrappedLineMotions",
+  "vim-insert-escape": "vimInsertEscape",
+  "vim-yank-to-clipboard": "vimYankToClipboard",
+  "vim-block-ime-in-normal-mode": "vimBlockImeInNormalMode",
+  "scroll-off": "editorScrollOff",
+  "leader-key-hints": "whichKeyHints",
+  "leader-hint-behavior": "whichKeyHintMode",
+  "leader-hint-duration": "whichKeyHintTimeoutMs",
+  "search-tagged-blocks": "searchTaggedBlocks",
+  "vault-text-search-backend": "vaultTextSearchBackend",
+  "external-application-links": "externalApplicationSchemes",
+  "live-preview": "livePreview",
+  "render-tables": "renderTablesInLivePreview",
+  "completed-task-style": "completedTaskStyle",
+  "math-renderer": "mathRenderer",
+  "math-font-scale": "mathFontScale",
+  "typst-tag-preambles": "typstTagPreambles",
+  "harper-enabled": "harperEnabled",
+  "harper-dialect": "harperDialect",
+  "loose-math-delimiters": "looseMathDelimiters",
+  "default-view-mode": "defaultPaneMode",
+  "keep-view-mode": "keepViewModeAcrossNotes",
+  "keep-panels": "keepPanelsAcrossNotes",
+  "persist-undo-history": "persistUndoHistory",
+  "sync-title-heading-on-rename": "syncTitleHeadingOnRename",
+  "markdown-overrides": "markdownSnippets",
+  "heading-level-labels": "showHeadingLevelLabels",
+  "editor-tab-size": "editorTabSize",
+  "list-indent-guides": "listIndentGuides",
+  "link-popover-on-hover": "linkPopoverOnHover",
+  "auto-pairs": "autoPairs",
+  "auto-pair-quotes-in-prose": "autoPairQuotesInProse",
+  "note-tabs": "tabsEnabled",
+  "wrap-note-tabs": "wrapTabs",
+  "word-wrap": "wordWrap",
+  "cursor-blink": "cursorBlink",
+  "smooth-preview-scroll": "previewSmoothScroll",
+  "pdfs-in-edit-mode": "pdfEmbedInEditMode",
+  "time-format": "timeFormat",
+  "date-titled-quick-notes": "quickNoteDateTitle",
+  "quick-note-prefix": "quickNoteTitlePrefix",
+  "text-replacements-enabled": "textReplacementsEnabled",
+  "atlas-enabled": "atlasEnabled",
+  "workflows-enabled": "workflowsEnabled",
+  "workflow-event-triggers": "workflowEventTriggers",
+  "kanban-card-sort": "kanbanCardSort",
+  "tasks-list-order": "tasksListOrder",
+  "show-archived-tasks": "showArchivedTasks",
+  "interface-font": "interfaceFont",
+  "text-font": "textFont",
+  "monospace-font": "monoFont",
+  "font-size": "editorFontSize",
+  "line-height": "editorLineHeight",
+  "reading-width": "previewMaxWidth",
+  "editor-width": "editorMaxWidth",
+  "content-alignment": "contentAlign",
+  "line-numbers": "lineNumberMode",
+  "line-number-position": "lineNumberPosition",
+  "view-settings-scope": "viewSettingsScope",
+  "auto-calendar-panel": "autoCalendarPanel",
+  "calendar-week-start": "calendarWeekStart",
+  "calendar-week-numbers": "calendarShowWeekNumbers",
+  "locale": "locale",
+  "theme-family": "themeFamily",
+  "theme-mode": "themeMode",
+  "theme-tweaks":"themeTweaks",
+  "theme-variant": "themeId",
+  "activity-bar-style": "activityBarStyle",
+  "activity-bar-size": "activityBarSize"
+}
+export function PreferenceRow({settingId,children}:{settingId?:string;children:React.ReactNode}) {
+  const scope=useContext(PreferenceScope)
+  const {t}=useI18n()
+  const key=settingId && preferenceKeys[settingId]
+  const overridden=usePreferences(s=>!!key&&Object.hasOwn(s.overrides,key))
+  if(!key || scope!=='project')return <>{children}</>
+  return <div data-preference={key} data-overridden={overridden || undefined} className="group/reset relative" style={overridden?{boxShadow:'inset 2px 0 rgb(var(--z-accent))'}:undefined}>
+    {children}
+    {overridden&&<button type="button" title={t('settings.reset')} aria-label={t('settings.reset')} className="absolute right-0 top-1/2 z-10 h-5 w-5 -translate-y-1/2 rounded bg-paper-100 text-accent opacity-0 group-hover/reset:opacity-100 group-focus-within/reset:opacity-100 focus:opacity-100" onClick={()=>resetPreference(key)}>↺</button>}
+  </div>
+}
 function NavIcon({ children }: { children: React.ReactNode }): JSX.Element {
   return (
     <svg
@@ -227,6 +368,16 @@ function NavIcon({ children }: { children: React.ReactNode }): JSX.Element {
 }
 
 const SETTINGS_CATEGORY_ICONS: Record<SettingsCategoryId, JSX.Element> = {
+  notifications: <Glyph name="inbox" size={16}/>,
+  channels: <Glyph name="chat" size={16}/>,
+  quota: <Glyph name="clock" size={16}/>,
+  storage: <Glyph name="layers" size={16}/>,
+  chat: (
+    <NavIcon>
+      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+      <path d="M8 9h8M8 13h5" />
+    </NavIcon>
+  ),
   appearance: (
     <NavIcon>
       <circle cx="12" cy="12" r="9" />
@@ -304,16 +455,16 @@ const SETTINGS_SECTIONS: {
 }[] = [
   {
     id: "look",
-    title: "Look & feel",
-    categoryIds: ["appearance", "typography"],
+    get title() { return tr('settings.lookFeel') },
+    categoryIds: ["appearance", "typography", "chat"],
   },
   {
     id: "editing",
-    title: "Editing",
+    get title() { return tr('settings.editing') },
     categoryIds: ["editor", "tasks", "keymaps"],
   },
-  { id: "vault", title: "Vault", categoryIds: ["vault", "cloud", "templates"] },
-  { id: "system", title: "System", categoryIds: ["mcp", "cli", "about"] },
+  { id: "vault", get title() { return tr('settings.vault') }, categoryIds: ["vault", "cloud", "templates"] },
+  { id: "system", get title() { return tr('settings.system2') }, categoryIds: ["notifications", "channels", "quota", "storage", "mcp", "cli", "about"] },
 ];
 
 const SETTINGS_NAVIGATION_ORDER = SETTINGS_SECTIONS.flatMap(
@@ -375,33 +526,33 @@ function resolvedVaultTextSearchBackendLabel(
 ): string {
   if (backend === "ripgrep") return "ripgrep";
   if (backend === "fzf") return "fzf";
-  if (backend === "builtin") return "Built-in";
-  return "Checking…";
+  if (backend === "builtin") return tr('settings.builtIn');
+  return tr('settings.checking');
 }
 
 function formatUpdatePhaseLabel(phase: AppUpdateState["phase"]): string {
   switch (phase) {
     case "unsupported":
-      return "Unavailable";
+      return tr('settings.unavailable');
     case "checking":
-      return "Checking";
+      return tr('settings.checking2');
     case "available":
-      return "Update available";
+      return tr('settings.updateAvailable');
     case "not-available":
-      return "Up to date";
+      return tr('settings.upToDate');
     case "downloading":
-      return "Downloading";
+      return tr('settings.downloading');
     case "downloaded":
-      return "Ready to install";
+      return tr('settings.readyToInstall');
     case "installing":
-      return "Installing";
+      return tr('settings.installing');
     case "offline":
-      return "Waiting for network";
+      return tr('settings.waitingForNetwork');
     case "error":
-      return "Update error";
+      return tr('settings.updateError');
     case "idle":
     default:
-      return "Manual check";
+      return tr('settings.manualCheck');
   }
 }
 
@@ -472,6 +623,8 @@ function formatReleaseNotesForDisplay(notes: string | null): string | null {
  * the whole Settings dialog (#868).
  */
 function AppUpdatesCard({ homepage }: { homepage?: string }): JSX.Element {
+  useLiveLocale()
+
   const appUpdateState = useAppUpdateState();
 
   const triggerUpdateCheck = useCallback(() => {
@@ -480,7 +633,7 @@ function AppUpdatesCard({ homepage }: { homepage?: string }): JSX.Element {
         if (state.phase === "available") {
           window.alert(
             state.installable
-              ? `ZenNotes ${state.availableVersion ?? ""} is available. Use “Download Update” to fetch it.`
+              ? tr('settings.zennotes0IsAvailableUseDownloadUpdate', {0: state.availableVersion ?? ""})
               : state.message,
           );
           return;
@@ -501,7 +654,7 @@ function AppUpdatesCard({ homepage }: { homepage?: string }): JSX.Element {
         const message =
           error instanceof Error
             ? error.message
-            : "Could not check for updates.";
+            : tr('settings.couldNotCheckForUpdates');
         window.alert(message);
       },
     );
@@ -528,7 +681,7 @@ function AppUpdatesCard({ homepage }: { homepage?: string }): JSX.Element {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="text-xs font-medium uppercase tracking-[0.16em] text-ink-500">
-            Updates
+            {tr('settings.updates')}
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-2">
             <span
@@ -541,7 +694,7 @@ function AppUpdatesCard({ homepage }: { homepage?: string }): JSX.Element {
             </span>
             {appUpdateState?.availableVersion && (
               <span className="text-xs text-ink-500">
-                Latest: v{appUpdateState.availableVersion}
+                {tr('settings.latestV')}{appUpdateState.availableVersion}
               </span>
             )}
           </div>
@@ -553,14 +706,14 @@ function AppUpdatesCard({ homepage }: { homepage?: string }): JSX.Element {
               onClick={triggerUpdateDownload}
               className="rounded-xl border border-accent/30 bg-accent/10 px-3.5 py-2 text-xs font-medium text-accent transition-colors hover:bg-accent/15"
             >
-              Download Update
+              {tr('settings.downloadUpdate')}
             </button>
           ) : appUpdateState?.phase === "downloaded" ? (
             <button
               onClick={triggerUpdateInstall}
               className="rounded-xl border border-accent/30 bg-accent/10 px-3.5 py-2 text-xs font-medium text-accent transition-colors hover:bg-accent/15"
             >
-              Install and Relaunch
+              {tr('settings.installAndRelaunch')}
             </button>
           ) : (
             <button
@@ -579,7 +732,7 @@ function AppUpdatesCard({ homepage }: { homepage?: string }): JSX.Element {
                   : "border-paper-300/70 bg-paper-100/80 text-ink-800 hover:bg-paper-200",
               ].join(" ")}
             >
-              Check for Updates
+              {tr('settings.checkForUpdates')}
             </button>
           )}
           <a
@@ -590,13 +743,13 @@ function AppUpdatesCard({ homepage }: { homepage?: string }): JSX.Element {
             rel="noreferrer"
             className="rounded-xl border border-paper-300/70 bg-paper-100/80 px-3.5 py-2 text-xs font-medium text-ink-700 transition-colors hover:bg-paper-200"
           >
-            View Release
+            {tr('settings.viewRelease')}
           </a>
         </div>
       </div>
       <p className="mt-3 text-sm leading-6 text-ink-600">
         {appUpdateState?.message ??
-          "Check GitHub releases for a newer ZenNotes build."}
+          tr('settings.checkGitHubReleasesForANewerZenNotes')}
       </p>
       {appUpdateState?.phase === "downloading" && (
         <div className="mt-3">
@@ -626,7 +779,7 @@ function AppUpdatesCard({ homepage }: { homepage?: string }): JSX.Element {
       {displayedReleaseNotes && (
         <details className="mt-3 rounded-xl border border-paper-300/60 bg-paper-100/60 px-3 py-2.5">
           <summary className="cursor-pointer text-xs font-medium uppercase tracking-[0.16em] text-ink-500">
-            Release notes
+            {tr('settings.releaseNotes')}
           </summary>
           <pre className="mt-2 whitespace-pre-wrap font-sans text-sm leading-6 text-ink-600">
             {displayedReleaseNotes}
@@ -634,8 +787,7 @@ function AppUpdatesCard({ homepage }: { homepage?: string }): JSX.Element {
         </details>
       )}
       <div className="mt-3 text-xs leading-5 text-ink-500">
-        In-app updates use the published GitHub release feed. For general users,
-        that feed must be publicly reachable.
+        {tr('settings.inAppUpdatesUseThePublishedGitHub')}
       </div>
     </div>
   );
@@ -660,6 +812,12 @@ function rgbVarToHex(token: string): string {
 }
 
 export function SettingsModal(): JSX.Element {
+  const {t} = useI18n()
+  const [scope,setScope] = useState<Scope>(workspaceScope)
+  const globalEdit = workspaceScope === 'project' && scope==='global'
+  const globalPrefs = usePreferences(s=>s.global)
+  const display = useMemo(()=>globalEdit ? normalizePrefs(globalPrefs) : null,[globalPrefs,globalEdit])
+  const locale = usePreferences(s=>localePreference(scope==='project'?s.effective.locale:s.global.locale))
   const zenBridge = getZenBridge();
   const appInfo = zenBridge.getAppInfo();
   const supportsRemoteWorkspace =
@@ -668,132 +826,214 @@ export function SettingsModal(): JSX.Element {
   const supportsCloudSync = !!zenBridge.getCapabilities().supportsCloudSync;
   const setSettingsOpen = useStore((s) => s.setSettingsOpen);
   const openHelpView = useStore((s) => s.openHelpView);
-  const vimMode = useStore((s) => s.vimMode);
-  const setVimMode = useStore((s) => s.setVimMode);
-  const vimInsertEscape = useStore((s) => s.vimInsertEscape);
-  const setVimInsertEscape = useStore((s) => s.setVimInsertEscape);
-  const vimYankToClipboard = useStore((s) => s.vimYankToClipboard);
-  const setVimYankToClipboard = useStore((s) => s.setVimYankToClipboard);
-  const vimBlockImeInNormalMode = useStore((s) => s.vimBlockImeInNormalMode);
-  const setVimBlockImeInNormalMode = useStore((s) => s.setVimBlockImeInNormalMode);
-  const vimWrappedLineMotions = useStore((s) => s.vimWrappedLineMotions);
-  const setVimWrappedLineMotions = useStore(
-    (s) => s.setVimWrappedLineMotions,
-  );
+  const actualvimMode = useStore(s=>s.vimMode);
+  const vimMode = globalEdit ? display!.vimMode : actualvimMode;
+  const actualsetVimMode = useStore(s=>s.setVimMode);
+  const setVimMode:typeof actualsetVimMode = globalEdit ? value=>editPreferences({vimMode:value},'global') : actualsetVimMode;
+  const actualvimInsertEscape = useStore(s=>s.vimInsertEscape);
+  const vimInsertEscape = globalEdit ? display!.vimInsertEscape : actualvimInsertEscape;
+  const actualsetVimInsertEscape = useStore(s=>s.setVimInsertEscape);
+  const setVimInsertEscape:typeof actualsetVimInsertEscape = globalEdit ? value=>editPreferences({vimInsertEscape:value},'global') : actualsetVimInsertEscape;
+  const actualvimYankToClipboard = useStore(s=>s.vimYankToClipboard);
+  const vimYankToClipboard = globalEdit ? display!.vimYankToClipboard : actualvimYankToClipboard;
+  const actualsetVimYankToClipboard = useStore(s=>s.setVimYankToClipboard);
+  const setVimYankToClipboard:typeof actualsetVimYankToClipboard = globalEdit ? value=>editPreferences({vimYankToClipboard:value},'global') : actualsetVimYankToClipboard;
+  const actualvimBlockImeInNormalMode = useStore(s=>s.vimBlockImeInNormalMode);
+  const vimBlockImeInNormalMode = globalEdit ? display!.vimBlockImeInNormalMode : actualvimBlockImeInNormalMode;
+  const actualsetVimBlockImeInNormalMode = useStore(s=>s.setVimBlockImeInNormalMode);
+  const setVimBlockImeInNormalMode:typeof actualsetVimBlockImeInNormalMode = globalEdit ? value=>editPreferences({vimBlockImeInNormalMode:value},'global') : actualsetVimBlockImeInNormalMode;
+  const actualvimWrappedLineMotions = useStore(s=>s.vimWrappedLineMotions);
+  const vimWrappedLineMotions = globalEdit ? display!.vimWrappedLineMotions : actualvimWrappedLineMotions;
+  const actualsetVimWrappedLineMotions = useStore(s=>s.setVimWrappedLineMotions);
+  const setVimWrappedLineMotions:typeof actualsetVimWrappedLineMotions = globalEdit ? value=>editPreferences({vimWrappedLineMotions:value},'global') : actualsetVimWrappedLineMotions;
   const keymapOverrides = useStore((s) => s.keymapOverrides);
   const setKeymapBinding = useStore((s) => s.setKeymapBinding);
   const resetAllKeymaps = useStore((s) => s.resetAllKeymaps);
-  const whichKeyHints = useStore((s) => s.whichKeyHints);
-  const setWhichKeyHints = useStore((s) => s.setWhichKeyHints);
-  const whichKeyHintMode = useStore((s) => s.whichKeyHintMode);
-  const setWhichKeyHintMode = useStore((s) => s.setWhichKeyHintMode);
-  const whichKeyHintTimeoutMs = useStore((s) => s.whichKeyHintTimeoutMs);
-  const setWhichKeyHintTimeoutMs = useStore((s) => s.setWhichKeyHintTimeoutMs);
-  const vaultTextSearchBackend = useStore((s) => s.vaultTextSearchBackend);
-  const setVaultTextSearchBackend = useStore(
-    (s) => s.setVaultTextSearchBackend,
-  );
+  const actualwhichKeyHints = useStore(s=>s.whichKeyHints);
+  const whichKeyHints = globalEdit ? display!.whichKeyHints : actualwhichKeyHints;
+  const actualsetWhichKeyHints = useStore(s=>s.setWhichKeyHints);
+  const setWhichKeyHints:typeof actualsetWhichKeyHints = globalEdit ? value=>editPreferences({whichKeyHints:value},'global') : actualsetWhichKeyHints;
+  const actualwhichKeyHintMode = useStore(s=>s.whichKeyHintMode);
+  const whichKeyHintMode = globalEdit ? display!.whichKeyHintMode : actualwhichKeyHintMode;
+  const actualsetWhichKeyHintMode = useStore(s=>s.setWhichKeyHintMode);
+  const setWhichKeyHintMode:typeof actualsetWhichKeyHintMode = globalEdit ? value=>editPreferences({whichKeyHintMode:value},'global') : actualsetWhichKeyHintMode;
+  const actualwhichKeyHintTimeoutMs = useStore(s=>s.whichKeyHintTimeoutMs);
+  const whichKeyHintTimeoutMs = globalEdit ? display!.whichKeyHintTimeoutMs : actualwhichKeyHintTimeoutMs;
+  const actualsetWhichKeyHintTimeoutMs = useStore(s=>s.setWhichKeyHintTimeoutMs);
+  const setWhichKeyHintTimeoutMs:typeof actualsetWhichKeyHintTimeoutMs = globalEdit ? value=>editPreferences({whichKeyHintTimeoutMs:value},'global') : actualsetWhichKeyHintTimeoutMs;
+  const actualvaultTextSearchBackend = useStore(s=>s.vaultTextSearchBackend);
+  const vaultTextSearchBackend = globalEdit ? display!.vaultTextSearchBackend : actualvaultTextSearchBackend;
+  const actualsetVaultTextSearchBackend = useStore(s=>s.setVaultTextSearchBackend);
+  const setVaultTextSearchBackend:typeof actualsetVaultTextSearchBackend = globalEdit ? value=>editPreferences({vaultTextSearchBackend:value},'global') : actualsetVaultTextSearchBackend;
   const ripgrepBinaryPath = useStore((s) => s.ripgrepBinaryPath);
   const setRipgrepBinaryPath = useStore((s) => s.setRipgrepBinaryPath);
   const fzfBinaryPath = useStore((s) => s.fzfBinaryPath);
   const setFzfBinaryPath = useStore((s) => s.setFzfBinaryPath);
-  const searchTaggedBlocks = useStore((s) => s.searchTaggedBlocks);
-  const setSearchTaggedBlocks = useStore((s) => s.setSearchTaggedBlocks);
-  const externalApplicationSchemes = useStore((s) => s.externalApplicationSchemes);
-  const setExternalApplicationSchemes = useStore((s) => s.setExternalApplicationSchemes);
+  const actualsearchTaggedBlocks = useStore(s=>s.searchTaggedBlocks);
+  const searchTaggedBlocks = globalEdit ? display!.searchTaggedBlocks : actualsearchTaggedBlocks;
+  const actualsetSearchTaggedBlocks = useStore(s=>s.setSearchTaggedBlocks);
+  const setSearchTaggedBlocks:typeof actualsetSearchTaggedBlocks = globalEdit ? value=>editPreferences({searchTaggedBlocks:value},'global') : actualsetSearchTaggedBlocks;
+  const actualexternalApplicationSchemes = useStore(s=>s.externalApplicationSchemes);
+  const externalApplicationSchemes = globalEdit ? display!.externalApplicationSchemes : actualexternalApplicationSchemes;
+  const actualsetExternalApplicationSchemes = useStore(s=>s.setExternalApplicationSchemes);
+  const setExternalApplicationSchemes:typeof actualsetExternalApplicationSchemes = globalEdit ? value=>editPreferences({externalApplicationSchemes:value},'global') : actualsetExternalApplicationSchemes;
   const [externalApplicationIssue, setExternalApplicationIssue] = useState<string | null>(null);
-  const livePreview = useStore((s) => s.livePreview);
-  const setLivePreview = useStore((s) => s.setLivePreview);
-  const renderTablesInLivePreview = useStore(
-    (s) => s.renderTablesInLivePreview,
-  );
-  const setRenderTablesInLivePreview = useStore(
-    (s) => s.setRenderTablesInLivePreview,
-  );
-  const completedTaskStyle = useStore((s) => s.completedTaskStyle);
-  const setCompletedTaskStyle = useStore((s) => s.setCompletedTaskStyle);
-  const showArchivedTasks = useStore((s) => s.showArchivedTasks);
-  const kanbanCardSort = useStore((s) => s.kanbanCardSort);
-  const setKanbanCardSort = useStore((s) => s.setKanbanCardSort);
-  const tasksListOrder = useStore((s) => s.tasksListOrder);
-  const setTasksListOrder = useStore((s) => s.setTasksListOrder);
-  const setShowArchivedTasks = useStore((s) => s.setShowArchivedTasks);
-  const mathRenderer = useStore((s) => s.mathRenderer);
-  const mathFontScale = useStore((s) => s.mathFontScale);
-  const setMathFontScale = useStore((s) => s.setMathFontScale);
-  const typstTagPreambles = useStore((s) => s.typstTagPreambles);
-  const setTypstTagPreambles = useStore((s) => s.setTypstTagPreambles);
-  const harperEnabled = useStore((s) => s.harperEnabled);
-  const setHarperEnabled = useStore((s) => s.setHarperEnabled);
-  const harperDialect = useStore((s) => s.harperDialect);
-  const setHarperDialect = useStore((s) => s.setHarperDialect);
-  const setMathRenderer = useStore((s) => s.setMathRenderer);
-  const looseMathDelimiters = useStore((s) => s.looseMathDelimiters);
-  const setLooseMathDelimiters = useStore((s) => s.setLooseMathDelimiters);
-  const keepViewModeAcrossNotes = useStore((s) => s.keepViewModeAcrossNotes);
-  const defaultPaneMode = useStore((s) => s.defaultPaneMode);
-  const setDefaultPaneMode = useStore((s) => s.setDefaultPaneMode);
-  const keepPanelsAcrossNotes = useStore((s) => s.keepPanelsAcrossNotes);
-  const setKeepPanelsAcrossNotes = useStore((s) => s.setKeepPanelsAcrossNotes);
-  const persistUndoHistory = useStore((s) => s.persistUndoHistory);
-  const setPersistUndoHistory = useStore((s) => s.setPersistUndoHistory);
-  const setKeepViewModeAcrossNotes = useStore(
-    (s) => s.setKeepViewModeAcrossNotes,
-  );
-  const syncTitleHeadingOnRename = useStore((s) => s.syncTitleHeadingOnRename);
-  const setSyncTitleHeadingOnRename = useStore(
-    (s) => s.setSyncTitleHeadingOnRename,
-  );
-  const markdownSnippets = useStore((s) => s.markdownSnippets);
-  const setMarkdownSnippets = useStore((s) => s.setMarkdownSnippets);
-  const showHeadingLevelLabels = useStore((s) => s.showHeadingLevelLabels);
-  const listIndentGuides = useStore((s) => s.listIndentGuides);
-  const setShowHeadingLevelLabels = useStore(
-    (s) => s.setShowHeadingLevelLabels,
-  );
-  const editorTabSize = useStore((s) => s.editorTabSize);
-  const setEditorTabSize = useStore((s) => s.setEditorTabSize);
-  const setListIndentGuides = useStore((s) => s.setListIndentGuides);
-  const linkPopoverOnHover = useStore((s) => s.linkPopoverOnHover);
-  const setLinkPopoverOnHover = useStore((s) => s.setLinkPopoverOnHover);
-  const textReplacementsEnabled = useStore((s) => s.textReplacementsEnabled);
-  const setTextReplacementsEnabled = useStore(
-    (s) => s.setTextReplacementsEnabled,
-  );
+  const actuallivePreview = useStore(s=>s.livePreview);
+  const livePreview = globalEdit ? display!.livePreview : actuallivePreview;
+  const actualsetLivePreview = useStore(s=>s.setLivePreview);
+  const setLivePreview:typeof actualsetLivePreview = globalEdit ? value=>editPreferences({livePreview:value},'global') : actualsetLivePreview;
+  const actualrenderTablesInLivePreview = useStore(s=>s.renderTablesInLivePreview);
+  const renderTablesInLivePreview = globalEdit ? display!.renderTablesInLivePreview : actualrenderTablesInLivePreview;
+  const actualsetRenderTablesInLivePreview = useStore(s=>s.setRenderTablesInLivePreview);
+  const setRenderTablesInLivePreview:typeof actualsetRenderTablesInLivePreview = globalEdit ? value=>editPreferences({renderTablesInLivePreview:value},'global') : actualsetRenderTablesInLivePreview;
+  const actualcompletedTaskStyle = useStore(s=>s.completedTaskStyle);
+  const completedTaskStyle = globalEdit ? display!.completedTaskStyle : actualcompletedTaskStyle;
+  const actualsetCompletedTaskStyle = useStore(s=>s.setCompletedTaskStyle);
+  const setCompletedTaskStyle:typeof actualsetCompletedTaskStyle = globalEdit ? value=>editPreferences({completedTaskStyle:value},'global') : actualsetCompletedTaskStyle;
+  const actualshowArchivedTasks = useStore(s=>s.showArchivedTasks);
+  const showArchivedTasks = globalEdit ? display!.showArchivedTasks : actualshowArchivedTasks;
+  const actualkanbanCardSort = useStore(s=>s.kanbanCardSort);
+  const kanbanCardSort = globalEdit ? display!.kanbanCardSort : actualkanbanCardSort;
+  const actualsetKanbanCardSort = useStore(s=>s.setKanbanCardSort);
+  const setKanbanCardSort:typeof actualsetKanbanCardSort = globalEdit ? value=>editPreferences({kanbanCardSort:value},'global') : actualsetKanbanCardSort;
+  const actualtasksListOrder = useStore(s=>s.tasksListOrder);
+  const tasksListOrder = globalEdit ? display!.tasksListOrder : actualtasksListOrder;
+  const actualsetTasksListOrder = useStore(s=>s.setTasksListOrder);
+  const setTasksListOrder:typeof actualsetTasksListOrder = globalEdit ? value=>editPreferences({tasksListOrder:value},'global') : actualsetTasksListOrder;
+  const actualsetShowArchivedTasks = useStore(s=>s.setShowArchivedTasks);
+  const setShowArchivedTasks:typeof actualsetShowArchivedTasks = globalEdit ? value=>editPreferences({showArchivedTasks:value},'global') : actualsetShowArchivedTasks;
+  const actualmathRenderer = useStore(s=>s.mathRenderer);
+  const mathRenderer = globalEdit ? display!.mathRenderer : actualmathRenderer;
+  const actualmathFontScale = useStore(s=>s.mathFontScale);
+  const mathFontScale = globalEdit ? display!.mathFontScale : actualmathFontScale;
+  const actualsetMathFontScale = useStore(s=>s.setMathFontScale);
+  const setMathFontScale:typeof actualsetMathFontScale = globalEdit ? value=>editPreferences({mathFontScale:value},'global') : actualsetMathFontScale;
+  const actualtypstTagPreambles = useStore(s=>s.typstTagPreambles);
+  const typstTagPreambles = globalEdit ? display!.typstTagPreambles : actualtypstTagPreambles;
+  const actualsetTypstTagPreambles = useStore(s=>s.setTypstTagPreambles);
+  const setTypstTagPreambles:typeof actualsetTypstTagPreambles = globalEdit ? value=>editPreferences({typstTagPreambles:value},'global') : actualsetTypstTagPreambles;
+  const actualharperEnabled = useStore(s=>s.harperEnabled);
+  const harperEnabled = globalEdit ? display!.harperEnabled : actualharperEnabled;
+  const actualsetHarperEnabled = useStore(s=>s.setHarperEnabled);
+  const setHarperEnabled:typeof actualsetHarperEnabled = globalEdit ? value=>editPreferences({harperEnabled:value},'global') : actualsetHarperEnabled;
+  const actualharperDialect = useStore(s=>s.harperDialect);
+  const harperDialect = globalEdit ? display!.harperDialect : actualharperDialect;
+  const actualsetHarperDialect = useStore(s=>s.setHarperDialect);
+  const setHarperDialect:typeof actualsetHarperDialect = globalEdit ? value=>editPreferences({harperDialect:value},'global') : actualsetHarperDialect;
+  const actualsetMathRenderer = useStore(s=>s.setMathRenderer);
+  const setMathRenderer:typeof actualsetMathRenderer = globalEdit ? value=>editPreferences({mathRenderer:value},'global') : actualsetMathRenderer;
+  const actuallooseMathDelimiters = useStore(s=>s.looseMathDelimiters);
+  const looseMathDelimiters = globalEdit ? display!.looseMathDelimiters : actuallooseMathDelimiters;
+  const actualsetLooseMathDelimiters = useStore(s=>s.setLooseMathDelimiters);
+  const setLooseMathDelimiters:typeof actualsetLooseMathDelimiters = globalEdit ? value=>editPreferences({looseMathDelimiters:value},'global') : actualsetLooseMathDelimiters;
+  const actualkeepViewModeAcrossNotes = useStore(s=>s.keepViewModeAcrossNotes);
+  const keepViewModeAcrossNotes = globalEdit ? display!.keepViewModeAcrossNotes : actualkeepViewModeAcrossNotes;
+  const actualdefaultPaneMode = useStore(s=>s.defaultPaneMode);
+  const defaultPaneMode = globalEdit ? display!.defaultPaneMode : actualdefaultPaneMode;
+  const actualsetDefaultPaneMode = useStore(s=>s.setDefaultPaneMode);
+  const setDefaultPaneMode:typeof actualsetDefaultPaneMode = globalEdit ? value=>editPreferences({defaultPaneMode:value},'global') : actualsetDefaultPaneMode;
+  const actualkeepPanelsAcrossNotes = useStore(s=>s.keepPanelsAcrossNotes);
+  const keepPanelsAcrossNotes = globalEdit ? display!.keepPanelsAcrossNotes : actualkeepPanelsAcrossNotes;
+  const actualsetKeepPanelsAcrossNotes = useStore(s=>s.setKeepPanelsAcrossNotes);
+  const setKeepPanelsAcrossNotes:typeof actualsetKeepPanelsAcrossNotes = globalEdit ? value=>editPreferences({keepPanelsAcrossNotes:value},'global') : actualsetKeepPanelsAcrossNotes;
+  const actualpersistUndoHistory = useStore(s=>s.persistUndoHistory);
+  const persistUndoHistory = globalEdit ? display!.persistUndoHistory : actualpersistUndoHistory;
+  const actualsetPersistUndoHistory = useStore(s=>s.setPersistUndoHistory);
+  const setPersistUndoHistory:typeof actualsetPersistUndoHistory = globalEdit ? value=>editPreferences({persistUndoHistory:value},'global') : actualsetPersistUndoHistory;
+  const actualsetKeepViewModeAcrossNotes = useStore(s=>s.setKeepViewModeAcrossNotes);
+  const setKeepViewModeAcrossNotes:typeof actualsetKeepViewModeAcrossNotes = globalEdit ? value=>editPreferences({keepViewModeAcrossNotes:value},'global') : actualsetKeepViewModeAcrossNotes;
+  const actualsyncTitleHeadingOnRename = useStore(s=>s.syncTitleHeadingOnRename);
+  const syncTitleHeadingOnRename = globalEdit ? display!.syncTitleHeadingOnRename : actualsyncTitleHeadingOnRename;
+  const actualsetSyncTitleHeadingOnRename = useStore(s=>s.setSyncTitleHeadingOnRename);
+  const setSyncTitleHeadingOnRename:typeof actualsetSyncTitleHeadingOnRename = globalEdit ? value=>editPreferences({syncTitleHeadingOnRename:value},'global') : actualsetSyncTitleHeadingOnRename;
+  const actualmarkdownSnippets = useStore(s=>s.markdownSnippets);
+  const markdownSnippets = globalEdit ? display!.markdownSnippets : actualmarkdownSnippets;
+  const actualsetMarkdownSnippets = useStore(s=>s.setMarkdownSnippets);
+  const setMarkdownSnippets:typeof actualsetMarkdownSnippets = globalEdit ? value=>editPreferences({markdownSnippets:value},'global') : actualsetMarkdownSnippets;
+  const actualshowHeadingLevelLabels = useStore(s=>s.showHeadingLevelLabels);
+  const showHeadingLevelLabels = globalEdit ? display!.showHeadingLevelLabels : actualshowHeadingLevelLabels;
+  const actuallistIndentGuides = useStore(s=>s.listIndentGuides);
+  const listIndentGuides = globalEdit ? display!.listIndentGuides : actuallistIndentGuides;
+  const actualsetShowHeadingLevelLabels = useStore(s=>s.setShowHeadingLevelLabels);
+  const setShowHeadingLevelLabels:typeof actualsetShowHeadingLevelLabels = globalEdit ? value=>editPreferences({showHeadingLevelLabels:value},'global') : actualsetShowHeadingLevelLabels;
+  const actualeditorTabSize = useStore(s=>s.editorTabSize);
+  const editorTabSize = globalEdit ? display!.editorTabSize : actualeditorTabSize;
+  const actualsetEditorTabSize = useStore(s=>s.setEditorTabSize);
+  const setEditorTabSize:typeof actualsetEditorTabSize = globalEdit ? value=>editPreferences({editorTabSize:value},'global') : actualsetEditorTabSize;
+  const actualsetListIndentGuides = useStore(s=>s.setListIndentGuides);
+  const setListIndentGuides:typeof actualsetListIndentGuides = globalEdit ? value=>editPreferences({listIndentGuides:value},'global') : actualsetListIndentGuides;
+  const actuallinkPopoverOnHover = useStore(s=>s.linkPopoverOnHover);
+  const linkPopoverOnHover = globalEdit ? display!.linkPopoverOnHover : actuallinkPopoverOnHover;
+  const actualsetLinkPopoverOnHover = useStore(s=>s.setLinkPopoverOnHover);
+  const setLinkPopoverOnHover:typeof actualsetLinkPopoverOnHover = globalEdit ? value=>editPreferences({linkPopoverOnHover:value},'global') : actualsetLinkPopoverOnHover;
+  const actualtextReplacementsEnabled = useStore(s=>s.textReplacementsEnabled);
+  const textReplacementsEnabled = globalEdit ? display!.textReplacementsEnabled : actualtextReplacementsEnabled;
+  const actualsetTextReplacementsEnabled = useStore(s=>s.setTextReplacementsEnabled);
+  const setTextReplacementsEnabled:typeof actualsetTextReplacementsEnabled = globalEdit ? value=>editPreferences({textReplacementsEnabled:value},'global') : actualsetTextReplacementsEnabled;
   const textReplacements = useStore((s) => s.textReplacements);
   const setTextReplacements = useStore((s) => s.setTextReplacements);
-  const autoPairs = useStore((s) => s.autoPairs);
-  const setAutoPairs = useStore((s) => s.setAutoPairs);
-  const autoPairQuotesInProse = useStore((s) => s.autoPairQuotesInProse);
-  const setAutoPairQuotesInProse = useStore((s) => s.setAutoPairQuotesInProse);
-  const tabsEnabled = useStore((s) => s.tabsEnabled);
-  const setTabsEnabled = useStore((s) => s.setTabsEnabled);
-  const workflowsEnabled = useStore((s) => s.workflowsEnabled);
-  const setWorkflowsEnabled = useStore((s) => s.setWorkflowsEnabled);
-  const workflowEventTriggers = useStore((s) => s.workflowEventTriggers);
-  const setWorkflowEventTriggers = useStore((s) => s.setWorkflowEventTriggers);
-  const atlasEnabled = useStore((s) => s.atlasEnabled);
-  const setAtlasEnabled = useStore((s) => s.setAtlasEnabled);
+  const actualautoPairs = useStore(s=>s.autoPairs);
+  const autoPairs = globalEdit ? display!.autoPairs : actualautoPairs;
+  const actualsetAutoPairs = useStore(s=>s.setAutoPairs);
+  const setAutoPairs:typeof actualsetAutoPairs = globalEdit ? value=>editPreferences({autoPairs:value},'global') : actualsetAutoPairs;
+  const actualautoPairQuotesInProse = useStore(s=>s.autoPairQuotesInProse);
+  const autoPairQuotesInProse = globalEdit ? display!.autoPairQuotesInProse : actualautoPairQuotesInProse;
+  const actualsetAutoPairQuotesInProse = useStore(s=>s.setAutoPairQuotesInProse);
+  const setAutoPairQuotesInProse:typeof actualsetAutoPairQuotesInProse = globalEdit ? value=>editPreferences({autoPairQuotesInProse:value},'global') : actualsetAutoPairQuotesInProse;
+  const actualtabsEnabled = useStore(s=>s.tabsEnabled);
+  const tabsEnabled = globalEdit ? display!.tabsEnabled : actualtabsEnabled;
+  const actualsetTabsEnabled = useStore(s=>s.setTabsEnabled);
+  const setTabsEnabled:typeof actualsetTabsEnabled = globalEdit ? value=>editPreferences({tabsEnabled:value},'global') : actualsetTabsEnabled;
+  const actualworkflowsEnabled = useStore(s=>s.workflowsEnabled);
+  const workflowsEnabled = globalEdit ? display!.workflowsEnabled : actualworkflowsEnabled;
+  const actualsetWorkflowsEnabled = useStore(s=>s.setWorkflowsEnabled);
+  const setWorkflowsEnabled:typeof actualsetWorkflowsEnabled = globalEdit ? value=>editPreferences({workflowsEnabled:value},'global') : actualsetWorkflowsEnabled;
+  const actualworkflowEventTriggers = useStore(s=>s.workflowEventTriggers);
+  const workflowEventTriggers = globalEdit ? display!.workflowEventTriggers : actualworkflowEventTriggers;
+  const actualsetWorkflowEventTriggers = useStore(s=>s.setWorkflowEventTriggers);
+  const setWorkflowEventTriggers:typeof actualsetWorkflowEventTriggers = globalEdit ? value=>editPreferences({workflowEventTriggers:value},'global') : actualsetWorkflowEventTriggers;
+  const actualatlasEnabled = useStore(s=>s.atlasEnabled);
+  const atlasEnabled = globalEdit ? display!.atlasEnabled : actualatlasEnabled;
+  const actualsetAtlasEnabled = useStore(s=>s.setAtlasEnabled);
+  const setAtlasEnabled:typeof actualsetAtlasEnabled = globalEdit ? value=>editPreferences({atlasEnabled:value},'global') : actualsetAtlasEnabled;
   const hiddenWorkflowPresets = useStore((s) => s.hiddenWorkflowPresets);
   const setHiddenWorkflowPresets = useStore((s) => s.setHiddenWorkflowPresets);
-  const wrapTabs = useStore((s) => s.wrapTabs);
-  const setWrapTabs = useStore((s) => s.setWrapTabs);
-  const quickNoteDateTitle = useStore((s) => s.quickNoteDateTitle);
-  const setQuickNoteDateTitle = useStore((s) => s.setQuickNoteDateTitle);
-  const quickNoteTitlePrefix = useStore((s) => s.quickNoteTitlePrefix);
-  const setQuickNoteTitlePrefix = useStore((s) => s.setQuickNoteTitlePrefix);
-  const wordWrap = useStore((s) => s.wordWrap);
-  const setWordWrap = useStore((s) => s.setWordWrap);
-  const cursorBlink = useStore((s) => s.cursorBlink);
-  const setCursorBlink = useStore((s) => s.setCursorBlink);
-  const previewSmoothScroll = useStore((s) => s.previewSmoothScroll);
-  const setPreviewSmoothScroll = useStore((s) => s.setPreviewSmoothScroll);
-  const editorMaxWidth = useStore((s) => s.editorMaxWidth);
-  const setEditorMaxWidth = useStore((s) => s.setEditorMaxWidth);
-  const pdfEmbedInEditMode = useStore((s) => s.pdfEmbedInEditMode);
-  const setPdfEmbedInEditMode = useStore((s) => s.setPdfEmbedInEditMode);
-  const contentAlign = useStore((s) => s.contentAlign);
-  const setContentAlign = useStore((s) => s.setContentAlign);
+  const actualwrapTabs = useStore(s=>s.wrapTabs);
+  const wrapTabs = globalEdit ? display!.wrapTabs : actualwrapTabs;
+  const actualsetWrapTabs = useStore(s=>s.setWrapTabs);
+  const setWrapTabs:typeof actualsetWrapTabs = globalEdit ? value=>editPreferences({wrapTabs:value},'global') : actualsetWrapTabs;
+  const actualquickNoteDateTitle = useStore(s=>s.quickNoteDateTitle);
+  const quickNoteDateTitle = globalEdit ? display!.quickNoteDateTitle : actualquickNoteDateTitle;
+  const actualsetQuickNoteDateTitle = useStore(s=>s.setQuickNoteDateTitle);
+  const setQuickNoteDateTitle:typeof actualsetQuickNoteDateTitle = globalEdit ? value=>editPreferences({quickNoteDateTitle:value},'global') : actualsetQuickNoteDateTitle;
+  const actualquickNoteTitlePrefix = useStore(s=>s.quickNoteTitlePrefix);
+  const quickNoteTitlePrefix = globalEdit ? display!.quickNoteTitlePrefix : actualquickNoteTitlePrefix;
+  const actualsetQuickNoteTitlePrefix = useStore(s=>s.setQuickNoteTitlePrefix);
+  const setQuickNoteTitlePrefix:typeof actualsetQuickNoteTitlePrefix = globalEdit ? value=>editPreferences({quickNoteTitlePrefix:value},'global') : actualsetQuickNoteTitlePrefix;
+  const actualwordWrap = useStore(s=>s.wordWrap);
+  const wordWrap = globalEdit ? display!.wordWrap : actualwordWrap;
+  const actualsetWordWrap = useStore(s=>s.setWordWrap);
+  const setWordWrap:typeof actualsetWordWrap = globalEdit ? value=>editPreferences({wordWrap:value},'global') : actualsetWordWrap;
+  const actualcursorBlink = useStore(s=>s.cursorBlink);
+  const cursorBlink = globalEdit ? display!.cursorBlink : actualcursorBlink;
+  const actualsetCursorBlink = useStore(s=>s.setCursorBlink);
+  const setCursorBlink:typeof actualsetCursorBlink = globalEdit ? value=>editPreferences({cursorBlink:value},'global') : actualsetCursorBlink;
+  const actualpreviewSmoothScroll = useStore(s=>s.previewSmoothScroll);
+  const previewSmoothScroll = globalEdit ? display!.previewSmoothScroll : actualpreviewSmoothScroll;
+  const actualsetPreviewSmoothScroll = useStore(s=>s.setPreviewSmoothScroll);
+  const setPreviewSmoothScroll:typeof actualsetPreviewSmoothScroll = globalEdit ? value=>editPreferences({previewSmoothScroll:value},'global') : actualsetPreviewSmoothScroll;
+  const actualeditorMaxWidth = useStore(s=>s.editorMaxWidth);
+  const editorMaxWidth = globalEdit ? display!.editorMaxWidth : actualeditorMaxWidth;
+  const actualsetEditorMaxWidth = useStore(s=>s.setEditorMaxWidth);
+  const setEditorMaxWidth:typeof actualsetEditorMaxWidth = globalEdit ? value=>editPreferences({editorMaxWidth:value},'global') : actualsetEditorMaxWidth;
+  const actualpdfEmbedInEditMode = useStore(s=>s.pdfEmbedInEditMode);
+  const pdfEmbedInEditMode = globalEdit ? display!.pdfEmbedInEditMode : actualpdfEmbedInEditMode;
+  const actualsetPdfEmbedInEditMode = useStore(s=>s.setPdfEmbedInEditMode);
+  const setPdfEmbedInEditMode:typeof actualsetPdfEmbedInEditMode = globalEdit ? value=>editPreferences({pdfEmbedInEditMode:value},'global') : actualsetPdfEmbedInEditMode;
+  const actualcontentAlign = useStore(s=>s.contentAlign);
+  const contentAlign = globalEdit ? display!.contentAlign : actualcontentAlign;
+  const actualsetContentAlign = useStore(s=>s.setContentAlign);
+  const setContentAlign:typeof actualsetContentAlign = globalEdit ? value=>editPreferences({contentAlign:value},'global') : actualsetContentAlign;
   const vault = useStore((s) => s.vault);
   const workspaceMode = useStore((s) => s.workspaceMode);
   const renameVault = useStore((s) => s.renameVault);
@@ -822,14 +1062,18 @@ export function SettingsModal(): JSX.Element {
   const openTodayDailyNote = useStore((s) => s.openTodayDailyNote);
   const openThisWeekWeeklyNote = useStore((s) => s.openThisWeekWeeklyNote);
   const openThisMonthMonthlyNote = useStore((s) => s.openThisMonthMonthlyNote);
-  const autoCalendarPanel = useStore((s) => s.autoCalendarPanel);
-  const setAutoCalendarPanel = useStore((s) => s.setAutoCalendarPanel);
-  const calendarWeekStart = useStore((s) => s.calendarWeekStart);
-  const setCalendarWeekStart = useStore((s) => s.setCalendarWeekStart);
-  const calendarShowWeekNumbers = useStore((s) => s.calendarShowWeekNumbers);
-  const setCalendarShowWeekNumbers = useStore(
-    (s) => s.setCalendarShowWeekNumbers,
-  );
+  const actualautoCalendarPanel = useStore(s=>s.autoCalendarPanel);
+  const autoCalendarPanel = globalEdit ? display!.autoCalendarPanel : actualautoCalendarPanel;
+  const actualsetAutoCalendarPanel = useStore(s=>s.setAutoCalendarPanel);
+  const setAutoCalendarPanel:typeof actualsetAutoCalendarPanel = globalEdit ? value=>editPreferences({autoCalendarPanel:value},'global') : actualsetAutoCalendarPanel;
+  const actualcalendarWeekStart = useStore(s=>s.calendarWeekStart);
+  const calendarWeekStart = globalEdit ? display!.calendarWeekStart : actualcalendarWeekStart;
+  const actualsetCalendarWeekStart = useStore(s=>s.setCalendarWeekStart);
+  const setCalendarWeekStart:typeof actualsetCalendarWeekStart = globalEdit ? value=>editPreferences({calendarWeekStart:value},'global') : actualsetCalendarWeekStart;
+  const actualcalendarShowWeekNumbers = useStore(s=>s.calendarShowWeekNumbers);
+  const calendarShowWeekNumbers = globalEdit ? display!.calendarShowWeekNumbers : actualcalendarShowWeekNumbers;
+  const actualsetCalendarShowWeekNumbers = useStore(s=>s.setCalendarShowWeekNumbers);
+  const setCalendarShowWeekNumbers:typeof actualsetCalendarShowWeekNumbers = globalEdit ? value=>editPreferences({calendarShowWeekNumbers:value},'global') : actualsetCalendarShowWeekNumbers;
   const customTemplates = useStore((s) => s.customTemplates);
   const deleteCustomTemplate = useStore((s) => s.deleteCustomTemplate);
   const hideBuiltinTemplates = useStore((s) => s.hideBuiltinTemplates);
@@ -889,12 +1133,12 @@ export function SettingsModal(): JSX.Element {
     const isOverride = !!template.builtinId;
     const confirmed = await confirmApp({
       title: isOverride
-        ? `Reset “${template.name}” to the built-in?`
-        : `Delete template “${template.name}”?`,
+        ? tr('settings.reset0ToTheBuiltIn', {0: template.name})
+        : tr('settings.deleteTemplate0', {0: template.name}),
       description: isOverride
-        ? "This removes your customizations and restores the built-in template."
-        : "This removes the template file. Notes already created from it are unaffected.",
-      confirmLabel: isOverride ? "Reset" : "Delete",
+        ? tr('settings.thisRemovesYourCustomizationsAndRestoresThe')
+        : tr('settings.thisRemovesTheTemplateFileNotesAlready'),
+      confirmLabel: isOverride ? tr('settings.reset2') : "Delete",
       danger: true,
     });
     if (!confirmed) return;
@@ -906,61 +1150,100 @@ export function SettingsModal(): JSX.Element {
       return;
     }
     const confirmed = await confirmApp({
-      title: "Remove all built-in templates?",
+      title: tr('settings.removeAllBuiltInTemplates'),
       description:
-        "The shipped templates will be hidden from the picker and palette. Your custom templates are unaffected, and you can restore the built-ins anytime.",
-      confirmLabel: "Remove",
+        tr('settings.theShippedTemplatesWillBeHiddenFrom'),
+      confirmLabel: tr('settings.remove'),
       danger: true,
     });
     if (!confirmed) return;
     setHideBuiltinTemplates(true);
   };
-  const themeId = useStore((s) => s.themeId);
-  const themeFamily = useStore((s) => s.themeFamily);
-  const themeMode = useStore((s) => s.themeMode);
-  const setTheme = useStore((s) => s.setTheme);
+  const actualthemeId = useStore(s=>s.themeId);
+  const themeId = globalEdit ? display!.themeId : actualthemeId;
+  const actualthemeFamily = useStore(s=>s.themeFamily);
+  const themeFamily = globalEdit ? display!.themeFamily : actualthemeFamily;
+  const actualthemeMode = useStore(s=>s.themeMode);
+  const themeMode = globalEdit ? display!.themeMode : actualthemeMode;
+  const actualsetTheme = useStore(s=>s.setTheme);
+  const setTheme:typeof actualsetTheme = globalEdit ? value=>editPreferences({themeMode:value.mode,themeFamily:value.family,themeId:value.id},'global') : actualsetTheme;
   const customThemes = useStore((s) => s.customThemes);
   const overrides = useStore((s) => s.overrides);
   const enabledOverrides = useStore((s) => s.enabledOverrides);
   const setOverrideEnabled = useStore((s) => s.setOverrideEnabled);
-  const themeTweaks = useStore((s) => s.themeTweaks);
-  const setThemeTweak = useStore((s) => s.setThemeTweak);
-  const resetThemeTweaks = useStore((s) => s.resetThemeTweaks);
-  const editorFontSize = useStore((s) => s.editorFontSize);
-  const setEditorFontSize = useStore((s) => s.setEditorFontSize);
-  const editorLineHeight = useStore((s) => s.editorLineHeight);
-  const setEditorLineHeight = useStore((s) => s.setEditorLineHeight);
-  const editorScrollOff = useStore((s) => s.editorScrollOff);
-  const setEditorScrollOff = useStore((s) => s.setEditorScrollOff);
-  const timeFormat = useStore((s) => s.timeFormat);
-  const setTimeFormat = useStore((s) => s.setTimeFormat);
-  const previewMaxWidth = useStore((s) => s.previewMaxWidth);
-  const setPreviewMaxWidth = useStore((s) => s.setPreviewMaxWidth);
-  const lineNumberMode = useStore((s) => s.lineNumberMode);
-  const setLineNumberMode = useStore((s) => s.setLineNumberMode);
-  const viewSettingsScope = useStore((s) => s.viewSettingsScope);
-  const setViewSettingsScope = useStore((s) => s.setViewSettingsScope);
-  const lineNumberPosition = useStore((s) => s.lineNumberPosition);
-  const setLineNumberPosition = useStore((s) => s.setLineNumberPosition);
-  const interfaceFont = useStore((s) => s.interfaceFont);
-  const setInterfaceFont = useStore((s) => s.setInterfaceFont);
-  const textFont = useStore((s) => s.textFont);
-  const setTextFont = useStore((s) => s.setTextFont);
-  const monoFont = useStore((s) => s.monoFont);
-  const setMonoFont = useStore((s) => s.setMonoFont);
+  const actualthemeTweaks = useStore(s=>s.themeTweaks);
+  const themeTweaks = globalEdit ? display!.themeTweaks : actualthemeTweaks;
+  const liveTweak = useStore(s=>s.setThemeTweak);
+  const setThemeTweak: typeof liveTweak = globalEdit ? (key,value)=>{const tweaks={...display!.themeTweaks};if (value) tweaks[key]=value;else delete tweaks[key];editPreferences({themeTweaks:tweaks},"global")} : liveTweak;
+  const liveReset = useStore(s=>s.resetThemeTweaks);
+  const resetThemeTweaks = globalEdit ? ()=> editPreferences({themeTweaks:{}},"global") : liveReset;
+  const actualeditorFontSize = useStore(s=>s.editorFontSize);
+  const editorFontSize = globalEdit ? display!.editorFontSize : actualeditorFontSize;
+  const actualsetEditorFontSize = useStore(s=>s.setEditorFontSize);
+  const setEditorFontSize:typeof actualsetEditorFontSize = globalEdit ? value=>editPreferences({editorFontSize:value},'global') : actualsetEditorFontSize;
+  const actualeditorLineHeight = useStore(s=>s.editorLineHeight);
+  const editorLineHeight = globalEdit ? display!.editorLineHeight : actualeditorLineHeight;
+  const actualsetEditorLineHeight = useStore(s=>s.setEditorLineHeight);
+  const setEditorLineHeight:typeof actualsetEditorLineHeight = globalEdit ? value=>editPreferences({editorLineHeight:value},'global') : actualsetEditorLineHeight;
+  const actualeditorScrollOff = useStore(s=>s.editorScrollOff);
+  const editorScrollOff = globalEdit ? display!.editorScrollOff : actualeditorScrollOff;
+  const actualsetEditorScrollOff = useStore(s=>s.setEditorScrollOff);
+  const setEditorScrollOff:typeof actualsetEditorScrollOff = globalEdit ? value=>editPreferences({editorScrollOff:value},'global') : actualsetEditorScrollOff;
+  const actualtimeFormat = useStore(s=>s.timeFormat);
+  const timeFormat = globalEdit ? display!.timeFormat : actualtimeFormat;
+  const actualsetTimeFormat = useStore(s=>s.setTimeFormat);
+  const setTimeFormat:typeof actualsetTimeFormat = globalEdit ? value=>editPreferences({timeFormat:value},'global') : actualsetTimeFormat;
+  const actualpreviewMaxWidth = useStore(s=>s.previewMaxWidth);
+  const previewMaxWidth = globalEdit ? display!.previewMaxWidth : actualpreviewMaxWidth;
+  const actualsetPreviewMaxWidth = useStore(s=>s.setPreviewMaxWidth);
+  const setPreviewMaxWidth:typeof actualsetPreviewMaxWidth = globalEdit ? value=>editPreferences({previewMaxWidth:value},'global') : actualsetPreviewMaxWidth;
+  const actuallineNumberMode = useStore(s=>s.lineNumberMode);
+  const lineNumberMode = globalEdit ? display!.lineNumberMode : actuallineNumberMode;
+  const actualsetLineNumberMode = useStore(s=>s.setLineNumberMode);
+  const setLineNumberMode:typeof actualsetLineNumberMode = globalEdit ? value=>editPreferences({lineNumberMode:value},'global') : actualsetLineNumberMode;
+  const actualviewSettingsScope = useStore(s=>s.viewSettingsScope);
+  const viewSettingsScope = globalEdit ? display!.viewSettingsScope : actualviewSettingsScope;
+  const actualsetViewSettingsScope = useStore(s=>s.setViewSettingsScope);
+  const setViewSettingsScope:typeof actualsetViewSettingsScope = globalEdit ? value=>editPreferences({viewSettingsScope:value},'global') : actualsetViewSettingsScope;
+  const actuallineNumberPosition = useStore(s=>s.lineNumberPosition);
+  const lineNumberPosition = globalEdit ? display!.lineNumberPosition : actuallineNumberPosition;
+  const actualsetLineNumberPosition = useStore(s=>s.setLineNumberPosition);
+  const setLineNumberPosition:typeof actualsetLineNumberPosition = globalEdit ? value=>editPreferences({lineNumberPosition:value},'global') : actualsetLineNumberPosition;
+  const actualinterfaceFont = useStore(s=>s.interfaceFont);
+  const interfaceFont = globalEdit ? display!.interfaceFont : actualinterfaceFont;
+  const actualsetInterfaceFont = useStore(s=>s.setInterfaceFont);
+  const setInterfaceFont:typeof actualsetInterfaceFont = globalEdit ? value=>editPreferences({interfaceFont:value},'global') : actualsetInterfaceFont;
+  const actualtextFont = useStore(s=>s.textFont);
+  const textFont = globalEdit ? display!.textFont : actualtextFont;
+  const actualsetTextFont = useStore(s=>s.setTextFont);
+  const setTextFont:typeof actualsetTextFont = globalEdit ? value=>editPreferences({textFont:value},'global') : actualsetTextFont;
+  const actualmonoFont = useStore(s=>s.monoFont);
+  const monoFont = globalEdit ? display!.monoFont : actualmonoFont;
+  const actualsetMonoFont = useStore(s=>s.setMonoFont);
+  const setMonoFont:typeof actualsetMonoFont = globalEdit ? value=>editPreferences({monoFont:value},'global') : actualsetMonoFont;
   const systemFolderLabels = useStore((s) => s.systemFolderLabels);
   const setSystemFolderLabel = useStore((s) => s.setSystemFolderLabel);
-  const darkSidebar = useStore((s) => s.darkSidebar);
-  const showWindowTitleBar = useStore((s) => s.showWindowTitleBar);
+  const actualdarkSidebar = useStore(s=>s.darkSidebar);
+  const darkSidebar = globalEdit ? display!.darkSidebar : actualdarkSidebar;
+  const actualshowWindowTitleBar = useStore(s=>s.showWindowTitleBar);
+  const showWindowTitleBar = globalEdit ? display!.showWindowTitleBar : actualshowWindowTitleBar;
   const keepRunningInTray = useTrayStore((s) => s.keepRunningInTray);
-  const setShowWindowTitleBar = useStore((s) => s.setShowWindowTitleBar);
-  const setDarkSidebar = useStore((s) => s.setDarkSidebar);
-  const showSidebarChevrons = useStore((s) => s.showSidebarChevrons);
-  const setShowSidebarChevrons = useStore((s) => s.setShowSidebarChevrons);
-  const nestedTags = useStore((s) => s.nestedTags);
-  const setNestedTags = useStore((s) => s.setNestedTags);
-  const pdfExportUseTheme = useStore((s) => s.pdfExportUseTheme);
-  const setPdfExportUseTheme = useStore((s) => s.setPdfExportUseTheme);
+  const actualsetShowWindowTitleBar = useStore(s=>s.setShowWindowTitleBar);
+  const setShowWindowTitleBar:typeof actualsetShowWindowTitleBar = globalEdit ? value=>editPreferences({showWindowTitleBar:value},'global') : actualsetShowWindowTitleBar;
+  const actualsetDarkSidebar = useStore(s=>s.setDarkSidebar);
+  const setDarkSidebar:typeof actualsetDarkSidebar = globalEdit ? value=>editPreferences({darkSidebar:value},'global') : actualsetDarkSidebar;
+  const actualshowSidebarChevrons = useStore(s=>s.showSidebarChevrons);
+  const showSidebarChevrons = globalEdit ? display!.showSidebarChevrons : actualshowSidebarChevrons;
+  const actualsetShowSidebarChevrons = useStore(s=>s.setShowSidebarChevrons);
+  const setShowSidebarChevrons:typeof actualsetShowSidebarChevrons = globalEdit ? value=>editPreferences({showSidebarChevrons:value},'global') : actualsetShowSidebarChevrons;
+  const actualnestedTags = useStore(s=>s.nestedTags);
+  const nestedTags = globalEdit ? display!.nestedTags : actualnestedTags;
+  const actualsetNestedTags = useStore(s=>s.setNestedTags);
+  const setNestedTags:typeof actualsetNestedTags = globalEdit ? value=>editPreferences({nestedTags:value},'global') : actualsetNestedTags;
+  const actualpdfExportUseTheme = useStore(s=>s.pdfExportUseTheme);
+  const pdfExportUseTheme = globalEdit ? display!.pdfExportUseTheme : actualpdfExportUseTheme;
+  const actualsetPdfExportUseTheme = useStore(s=>s.setPdfExportUseTheme);
+  const setPdfExportUseTheme:typeof actualsetPdfExportUseTheme = globalEdit ? value=>editPreferences({pdfExportUseTheme:value},'global') : actualsetPdfExportUseTheme;
   const [editingRemoteProfile, setEditingRemoteProfile] = useState<{
     mode: "create" | "edit";
     value?: RemoteWorkspaceProfileInput;
@@ -1061,10 +1344,10 @@ export function SettingsModal(): JSX.Element {
   const removeRemoteProfile = useCallback(
     async (profile: RemoteWorkspaceProfile) => {
       const confirmed = await confirmApp({
-        title: `Remove “${profile.name}”?`,
+        title: tr('settings.remove0', {0: profile.name}),
         description:
-          "This only removes the saved connection from ZenNotes. It does not delete anything on the server.",
-        confirmLabel: "Remove",
+          tr('settings.thisOnlyRemovesTheSavedConnectionFrom'),
+        confirmLabel: tr('settings.remove'),
         danger: true,
       });
       if (!confirmed) return;
@@ -1228,9 +1511,9 @@ export function SettingsModal(): JSX.Element {
 
   const removeCustomTheme = async (theme: CustomTheme): Promise<void> => {
     const ok = await confirmApp({
-      title: `Remove “${theme.name}”?`,
-      description: `This deletes the “${theme.slug}” folder from your themes folder. You can add it back any time.`,
-      confirmLabel: "Remove",
+      title: tr('settings.remove0', {0: theme.name}),
+      description: tr('settings.thisDeletesThe0FolderFromYour', {0: theme.slug}),
+      confirmLabel: tr('settings.remove'),
       danger: true,
     });
     if (!ok) return;
@@ -1249,16 +1532,16 @@ export function SettingsModal(): JSX.Element {
 
   const createTheme = async (): Promise<void> => {
     const name = await promptApp({
-      title: "New theme",
+      title: tr('settings.newTheme'),
       description:
-        "Creates a folder with a manifest.json and theme.css you can edit.",
-      placeholder: "My Theme",
-      initialValue: "My Theme",
-      okLabel: "Create",
+        tr('settings.createsAFolderWithAManifestJson'),
+      placeholder: tr('settings.myTheme'),
+      initialValue: tr('settings.myTheme'),
+      okLabel: tr('settings.create'),
     });
     if (name === null) return;
     const slug = await window.zen.createCustomTheme?.({
-      name: name.trim() || "My Theme",
+      name: name.trim() || tr('settings.myTheme'),
     });
     if (slug) {
       refreshCustomThemes();
@@ -1301,7 +1584,7 @@ export function SettingsModal(): JSX.Element {
       <button
         type="button"
         onClick={() => setThemeTweak(t.slug, null)}
-        title={`Reset ${t.label}`}
+        title={tr('settings.reset0', {0: t.label})}
         className="shrink-0 text-ink-400 transition-colors hover:text-ink-800"
       >
         ↺
@@ -1376,9 +1659,9 @@ export function SettingsModal(): JSX.Element {
 
   const removeOverride = async (override: Override): Promise<void> => {
     const ok = await confirmApp({
-      title: `Remove “${override.name}”?`,
-      description: `This deletes ${override.name} from your overrides folder. You can add it back any time.`,
-      confirmLabel: "Remove",
+      title: tr('settings.remove0', {0: override.name}),
+      description: tr('settings.thisDeletes0FromYourOverridesFolder', {0: override.name}),
+      confirmLabel: tr('settings.remove'),
       danger: true,
     });
     if (!ok) return;
@@ -1446,27 +1729,27 @@ export function SettingsModal(): JSX.Element {
   );
   const resolvedVaultTextSearchMessage = useMemo(() => {
     if (!vaultTextSearchCapabilities)
-      return "Checking configured search tools…";
+      return tr('settings.checkingConfiguredSearchTools');
     if (vaultTextSearchBackend === "builtin") {
-      return "Current runtime backend: Built-in, by explicit choice.";
+      return tr('settings.currentRuntimeBackendBuiltInByExplicit');
     }
     if (vaultTextSearchBackend === "ripgrep") {
       return vaultTextSearchCapabilities.ripgrep
-        ? "Current runtime backend: ripgrep."
-        : "Current runtime backend: Built-in fallback, because ripgrep is not available from the configured path or PATH.";
+        ? tr('settings.currentRuntimeBackendRipgrep')
+        : tr('settings.currentRuntimeBackendBuiltInFallbackBecause');
     }
     if (vaultTextSearchBackend === "fzf") {
       return vaultTextSearchCapabilities.fzf
-        ? "Current runtime backend: fzf."
-        : "Current runtime backend: Built-in fallback, because fzf is not available from the configured path or PATH.";
+        ? tr('settings.currentRuntimeBackendFzf')
+        : tr('settings.currentRuntimeBackendBuiltInFallbackBecause2');
     }
     if (vaultTextSearchCapabilities.fzf) {
-      return "Current runtime backend: fzf, selected automatically.";
+      return tr('settings.currentRuntimeBackendFzfSelectedAutomatically');
     }
     if (vaultTextSearchCapabilities.ripgrep) {
-      return "Current runtime backend: ripgrep, selected automatically.";
+      return tr('settings.currentRuntimeBackendRipgrepSelectedAutomatically');
     }
-    return "Current runtime backend: Built-in, because no external search tool is available.";
+    return tr('settings.currentRuntimeBackendBuiltInBecauseNo');
   }, [vaultTextSearchBackend, vaultTextSearchCapabilities]);
 
   // Dismiss Settings and hand keyboard focus back to the editor so vim motions
@@ -1548,17 +1831,308 @@ export function SettingsModal(): JSX.Element {
     ? "daily-notes-rollover"
     : "enable-daily-notes";
 
+  const {overview: connected} = useSupervisor();
+  const liveChat = useChatDisplayPrefs();
+  const chatPrefs: typeof liveChat = globalEdit ? {...liveChat,...normalizeChatDisplayPrefs(globalPrefs),setPref:(key,value)=>editPreferences({[key]:value},'global'), reset:()=>editPreferences({...DEFAULT_CHAT_DISPLAY_PREFS},'global')} : liveChat;
+  const liveStyle = useActivityBarPrefs((s)=>s.style);
+  const activityBarStyle = globalEdit ? parseStyle(globalPrefs.activityBarStyle) : liveStyle;
+  const liveSetStyle = useActivityBarPrefs(s=>s.setStyle);
+  const setActivityBarStyle: typeof liveSetStyle = globalEdit ? style=>editPreferences({activityBarStyle:style},'global') : liveSetStyle;
+  const liveSize = useActivityBarPrefs((s)=>s.size);
+  const activityBarSize = globalEdit ? parseSize(globalPrefs.activityBarSize) : liveSize;
+  const liveSetSize = useActivityBarPrefs(s=>s.setSize);
+  const setActivityBarSize: typeof liveSetSize = globalEdit ? size=>editPreferences({activityBarSize:size},'global') : liveSetSize;
+  const chatPreviewProps = chatDisplayRootProps(chatPrefs);
   const categories: SettingsCategory[] = [
     {
+      id: "notifications",
+      title: tr('nav.notifications'),
+      description: tr('settings.backgroundSessionsAndApprovalAlerts'),
+      keywords: ["desktop", "notification", "桌面通知", "拍板"],
+      content: <Section title={tr('nav.notifications')}><DesktopPreference /></Section>,
+    },
+    {
+      id: "chat",
+      title: tr('settings.chatAppearance'),
+      description: tr('settings.customizeWidthADETurnsTextDensityCode'),
+      keywords: ["chat", "session", "会话", "聊天", "宽度", "mermaid", "代码", "气泡", "ade", "字号", "密度"],
+      searchItems: [
+        { id: "chat-width-preset", title: tr('settings.defaultReadingWidth'), description: tr('settings.maximumWidthOfMessagesAndComposer'), keywords: ["width", "宽度", "铺满", "standard", "wide", "full"] },
+        { id: "chat-density", title: tr('settings.density'), description: tr('settings.messageSpacingAndPadding'), keywords: ["density", "compact", "spacious", "密度", "紧凑", "宽松"] },
+        { id: "chat-font-size", title: tr('settings.chatFontSize'), description: tr('settings.adjustMessageAndComposerText'), keywords: ["font", "size", "字号"] },
+        { id: "chat-line-height", title: tr('settings.chatLineHeight'), description: tr('settings.spacingBetweenLines'), keywords: ["line height", "行高"] },
+        { id: "chat-message-style", title: tr('settings.messageStyle'), description: tr('settings.adeDocumentMinimalOrBubbles'), keywords: ["style", "ade", "minimal", "bubble", "气泡", "布局"] },
+        { id: "chat-user-accent", title: tr('settings.userMessageAccent'), description: tr('settings.highlightQuestions'), keywords: ["user", "accent", "强调", "用户消息"] },
+        { id: "chat-role-headers", title: tr('settings.showRoleHeaders'), description: tr('settings.showYouAndMaxaRoleAboveMessages'), keywords: ["role", "header", "角色", "标识"] },
+        { id: "chat-turn-numbers", title: tr('settings.showTurnNumbers'), description: tr('settings.numberTurnsInHeaders'), keywords: ["turn", "cycle", "回合", "编号"] },
+        { id: "chat-turn-dividers", title: tr('settings.showTurnDividers'), description: tr('settings.drawASubtleLineBelowReplies'), keywords: ["divider", "分隔线"] },
+        { id: "chat-code-font-size", title: tr('settings.codeFontSize'), description: tr('settings.textSizeForCodeAndTables'), keywords: ["code", "font", "代码"] },
+        { id: "chat-code-wrap", title: tr('settings.wrapCode'), description: tr('settings.wrapLongLinesOrScrollHorizontally'), keywords: ["wrap", "换行", "代码"] },
+        { id: "chat-code-max-height", title: tr('settings.maximumCodeHeight'), description: tr('settings.scrollWithinLongCodeBlocks'), keywords: ["max height", "折叠", "高度"] },
+        { id: "chat-render-mermaid", title: tr('settings.renderMermaidAndDiagrams'), description: tr('settings.renderMermaidD2AndTikzFences'), keywords: ["mermaid", "diagram", "图表"] },
+        { id: "chat-actions-visibility", title: tr('settings.messageActions'), description: tr('settings.showCopyRewindAndForkAlwaysOr'), keywords: ["actions", "hover", "always", "操作栏"] },
+        { id: "chat-auto-expand-tools", title: tr('settings.expandToolActivity'), description: tr('settings.expandToolDetailsDuringRuns'), keywords: ["tools", "activity", "展开", "过程"] },
+        { id: "chat-auto-collapse-composer", title: tr('settings.collapseComposerAfterSending'), description: tr('settings.allowMoreSpaceForMessages'), keywords: ["composer", "collapse", "发送", "折叠", "输入框"] },
+      ],
+      content: (
+        <div className="space-y-6">
+          <Section
+            title={tr('settings.livePreview')}
+            description={tr('settings.previewLayoutDensityTypographyAndCode')}
+          >
+            <div className="px-5 py-4">
+              <div
+                className="zn-chat rounded-xl border border-paper-300/80 bg-paper-50/70 px-4 py-3"
+                {...chatPreviewProps}
+              >
+                <div className="zn-chat-message" data-user="true" style={{ marginTop: 0 }}>
+                  {chatPrefs.showRoleHeaders && (
+                    <div className="zn-chat-role-bar">
+                      <span className="zn-chat-role-badge" data-user="true">
+                        <span className="zn-chat-role-dot" aria-hidden="true" />
+                        <span>{tr('sessions.you')}</span>
+                      </span>
+                      {chatPrefs.showTurnNumbers && <span className="zn-chat-cycle">#1</span>}
+                    </div>
+                  )}
+                  <div className="zn-chat-markdown">
+                    <p style={{ marginBlock: 0 }}>{tr('settings.whyAreOnlyTwoSessionsListedDraw')}</p>
+                  </div>
+                </div>
+                <div className="zn-chat-message" data-user="false" style={{ marginBottom: 0 }}>
+                  {chatPrefs.showRoleHeaders && (
+                    <div className="zn-chat-role-bar">
+                      <span className="zn-chat-role-badge" data-user="false">
+                        <span className="zn-chat-role-dot" aria-hidden="true" />
+                        <span>Maxa · @architect</span>
+                      </span>
+                      {chatPrefs.showTurnNumbers && <span className="zn-chat-cycle">#1</span>}
+                    </div>
+                  )}
+                  <div className="zn-chat-markdown">
+                    <p>{tr('settings.found37TruncatedUTF8SequencesCausing')}</p>
+                    <pre style={{ marginBottom: 0 }}>
+                      <code className="hljs">
+                        <span className="hljs-keyword">const</span> mode = <span className="hljs-string">"{chatPrefs.messageStyle}"</span>; <span className="hljs-comment">// width={chatPrefs.widthPreset}, code={chatPrefs.codeFontSize}px</span>
+                      </code>
+                    </pre>
+                  </div>
+                  <div
+                    className="zn-chat-actions flex gap-3 text-xs text-ink-500"
+                    style={{ opacity: chatPrefs.actionsVisibility === "always" ? 1 : 0.65 }}
+                  >
+                    <span>{tr('sessions.copySource')}</span>
+                    <span>{tr('settings.activityTrace')}</span>
+                    <span>{tr('sessions.fork')}</span>
+                  </div>
+                </div>
+              </div>
+              <div className="mt-3 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => chatPrefs.reset()}
+                  className="rounded-lg border border-paper-300/80 px-3 py-1.5 text-xs text-ink-600 transition-colors hover:bg-paper-200 hover:text-ink-900"
+                >
+                  {tr('settings.restoreDefaults')}
+                </button>
+              </div>
+            </div>
+          </Section>
+
+          <Section
+            title={tr('settings.layoutAndTypography')}
+            description={tr('settings.adjustReadingWidthPaddingAndTypography')}
+          >
+            <PreferenceRow settingId="chat-width-preset"><SegmentedRow<ChatWidthPreset>
+              label={tr('settings.defaultReadingWidth')}
+              description={tr('settings.maximumWidthForMessagesAndComposerSynced')}
+              value={chatPrefs.widthPreset}
+              settingId="chat-width-preset"
+              options={[
+                { value: "standard", label: tr('settings.standard54rem') },
+                { value: "wide", label: tr('settings.wide76rem') },
+                { value: "full", label: tr('settings.full100') },
+              ]}
+              onChange={(next) => chatPrefs.setPref("widthPreset", next)}
+            /></PreferenceRow>
+            <PreferenceRow settingId="chat-density"><SegmentedRow<ChatDensity>
+              label={tr('settings.density')}
+              description={tr('settings.compactForDebuggingSpaciousForLongReads')}
+              value={chatPrefs.density}
+              settingId="chat-density"
+              options={[
+                { value: "compact", label: tr('settings.compact') },
+                { value: "comfortable", label: tr('settings.comfortable') },
+                { value: "spacious", label: tr('settings.spacious') },
+              ]}
+              onChange={(next) => chatPrefs.setPref("density", next)}
+            /></PreferenceRow>
+            <PreferenceRow settingId="chat-font-size"><SliderRow
+              label={tr('settings.chatFontSize')}
+              description={tr('settings.appliesToMessagesAndComposerIndependentOf')}
+              value={chatPrefs.fontSize}
+              min={13}
+              max={20}
+              step={1}
+              unit="px"
+              settingId="chat-font-size"
+              onChange={(next) => chatPrefs.setPref("fontSize", next)}
+            /></PreferenceRow>
+            <PreferenceRow settingId="chat-line-height"><SliderRow
+              label={tr('settings.chatLineHeight')}
+              description={tr('settings.verticalSpacingForParagraphsAndLists')}
+              value={chatPrefs.lineHeight}
+              min={1.35}
+              max={1.95}
+              step={0.05}
+              settingId="chat-line-height"
+              format={(v) => v.toFixed(2)}
+              onChange={(next) => chatPrefs.setPref("lineHeight", next)}
+            /></PreferenceRow>
+          </Section>
+
+          <Section
+            title={tr('settings.messagesAndTurns')}
+            description={tr('settings.distinguishQuestionsRepliesAndSpeakers')}
+          >
+            <PreferenceRow settingId="chat-message-style"><SegmentedRow<ChatMessageStyle>
+              label={tr('settings.messageStyle')}
+              description={tr('settings.adeGivesDiagramsFullWidthMinimalIs')}
+              value={chatPrefs.messageStyle}
+              settingId="chat-message-style"
+              options={[
+                { value: "ade", label: tr('settings.adeDocument') },
+                { value: "minimal", label: tr('settings.minimal') },
+                { value: "bubble", label: tr('settings.classicBubbles') },
+              ]}
+              onChange={(next) => chatPrefs.setPref("messageStyle", next)}
+            /></PreferenceRow>
+            <PreferenceRow settingId="chat-user-accent"><SegmentedRow<ChatUserAccentStyle>
+              label={tr('settings.userAccent')}
+              description={tr('settings.highlightYourMessages')}
+              value={chatPrefs.userAccentStyle}
+              settingId="chat-user-accent"
+              options={[
+                { value: "bar", label: tr('settings.leftBar') },
+                { value: "tint", label: tr('settings.tint') },
+                { value: "outline", label: tr('settings.outline') },
+              ]}
+              onChange={(next) => chatPrefs.setPref("userAccentStyle", next)}
+            /></PreferenceRow>
+            <PreferenceRow settingId="chat-role-headers"><ToggleRow
+              label={tr('settings.showRoleHeaders')}
+              description={tr('settings.showYouOrMaxaRoleAboveEach')}
+              value={chatPrefs.showRoleHeaders}
+              settingId="chat-role-headers"
+              onChange={(next) => chatPrefs.setPref("showRoleHeaders", next)}
+            /></PreferenceRow>
+            <PreferenceRow settingId="chat-turn-numbers"><ToggleRow
+              label={tr('settings.showTurnNumbers')}
+              description={tr('settings.showTurnNumbersToHelpLocateForks')}
+              value={chatPrefs.showTurnNumbers}
+              settingId="chat-turn-numbers"
+              onChange={(next) => chatPrefs.setPref("showTurnNumbers", next)}
+            /></PreferenceRow>
+            <PreferenceRow settingId="chat-turn-dividers"><ToggleRow
+              label={tr('settings.showTurnDividers')}
+              description={tr('settings.drawASubtleLineBetweenTurns')}
+              value={chatPrefs.showTurnDividers}
+              settingId="chat-turn-dividers"
+              onChange={(next) => chatPrefs.setPref("showTurnDividers", next)}
+            /></PreferenceRow>
+          </Section>
+
+          <Section
+            title={tr('settings.codeDiagramsAndActions')}
+            description={tr('settings.configureSnippetsDiagramsAndToolPanels')}
+          >
+            <PreferenceRow settingId="chat-code-font-size"><SliderRow
+              label={tr('settings.codeFontSize')}
+              description={tr('settings.fontSizeForFencedBlocksAndTables')}
+              value={chatPrefs.codeFontSize}
+              min={11}
+              max={16}
+              step={1}
+              unit="px"
+              settingId="chat-code-font-size"
+              onChange={(next) => chatPrefs.setPref("codeFontSize", next)}
+            /></PreferenceRow>
+            <PreferenceRow settingId="chat-code-wrap"><ToggleRow
+              label={tr('settings.wrapCode')}
+              description={tr('settings.wrapLongLinesOrScrollHorizontally2')}
+              value={chatPrefs.codeWrap}
+              settingId="chat-code-wrap"
+              onChange={(next) => chatPrefs.setPref("codeWrap", next)}
+            /></PreferenceRow>
+            <PreferenceRow settingId="chat-code-max-height"><SegmentedRow<ChatCodeMaxHeight>
+              label={tr('settings.maximumCodeHeight')}
+              description={tr('settings.scrollInsideLongBlocks')}
+              value={chatPrefs.codeMaxHeight}
+              settingId="chat-code-max-height"
+              options={[
+                { value: "none", label: tr('supervisor.any2') },
+                { value: "sm", label: "240px" },
+                { value: "md", label: "400px" },
+                { value: "lg", label: "600px" },
+              ]}
+              onChange={(next) => chatPrefs.setPref("codeMaxHeight", next)}
+            /></PreferenceRow>
+            <PreferenceRow settingId="chat-render-mermaid"><ToggleRow
+              label={tr('settings.renderMermaidAndDiagrams')}
+              description={tr('settings.renderMermaidD2AndTikzBlocksAs')}
+              value={chatPrefs.renderMermaid}
+              settingId="chat-render-mermaid"
+              onChange={(next) => chatPrefs.setPref("renderMermaid", next)}
+            /></PreferenceRow>
+            <PreferenceRow settingId="chat-actions-visibility"><SegmentedRow<ChatActionsVisibility>
+              label={tr('settings.messageActions')}
+              description={tr('settings.chooseWhenToDisplayMessageActions')}
+              value={chatPrefs.actionsVisibility}
+              settingId="chat-actions-visibility"
+              options={[
+                { value: "hover", label: tr('settings.onHover') },
+                { value: "always", label: tr('settings.always') },
+              ]}
+              onChange={(next) => chatPrefs.setPref("actionsVisibility", next)}
+            /></PreferenceRow>
+            <PreferenceRow settingId="chat-auto-expand-tools"><ToggleRow
+              label={tr('settings.expandToolActivity')}
+              description={tr('settings.expandStepsWhileToolsRun')}
+              value={chatPrefs.autoExpandTools}
+              settingId="chat-auto-expand-tools"
+              onChange={(next) => chatPrefs.setPref("autoExpandTools", next)}
+            /></PreferenceRow>
+            <PreferenceRow settingId="chat-auto-collapse-composer"><ToggleRow
+              label={tr('settings.collapseComposerAfterSending')}
+              description={tr('settings.collapseAfterSendingExpandToContinue')}
+              value={chatPrefs.autoCollapseComposer}
+              settingId="chat-auto-collapse-composer"
+              onChange={(next) => chatPrefs.setPref("autoCollapseComposer", next)}
+            /></PreferenceRow>
+          </Section>
+        </div>
+      ),
+    },
+    {id:"channels",title:tr('settings.channels'),description:tr('settings.telegramTopicsAndWeComConnections'),keywords:["telegram","wecom","通道"],content:<div className="sv rounded-lg" style={{height:'auto'}}><ServiceScope host><Channels/></ServiceScope></div>},
+    {
+      id: "quota",
+      title: tr('settings.quota'),
+      description: tr('settings.viewAndRefreshAntigravityQuota'),
+      keywords: ["配额", "刷新配额", "quota", "agy"],
+      content: <div className="sv rounded-lg" style={{ height: "auto" }}><ServiceScope><QuotaPanel /></ServiceScope></div>,
+    },
+    {id:"storage",title:tr('settings.storageAndMaintenance'),description:tr('settings.usageColdArchivesAndCompaction'),keywords:["存储","维护","vacuum","清理"],content:<div className="sv rounded-lg" style={{height:'auto'}}><ServiceScope host><Storage/></ServiceScope></div>},
+    {
       id: "appearance",
-      title: "Appearance",
-      description: "Theme family, mode, and chrome surface styling.",
+      title: tr('settings.appearance'),
+      description: tr('settings.themeFamilyModeAndChromeSurfaceStyling'),
       keywords: ["theme", "mode", "variant", "dark sidebar", "surface", "look"],
       searchItems: [
+        {id:'locale', title:t('settings.language'), keywords:['language','locale','语言','中文','english','en-US','zh-CN']},
         {
           id: "theme-family",
-          title: "Theme family",
-          description: "Pick the visual system ZenNotes uses across the app.",
+          title: tr('settings.themeFamily'),
+          description: tr('settings.pickTheVisualSystemZenNotesUsesAcross'),
           keywords: [
             "theme",
             "family",
@@ -1573,59 +2147,75 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "theme-mode",
-          title: "Theme mode",
-          description: "Choose light, dark, or automatic theme mode.",
+          title: tr('settings.themeMode'),
+          description: tr('settings.chooseLightDarkOrAutomaticThemeMode'),
           keywords: ["light", "dark", "auto", "mode"],
         },
         {
+          id: 'theme-tweaks',title:tr('settings.quickTweaks'),keywords:['accent','css','微调']
+        },
+        {
           id: "theme-variant",
-          title: "Theme variant",
-          description: "Choose a family-specific contrast, flavor, or variant.",
+          title: tr('settings.themeVariant'),
+          description: tr('settings.chooseAFamilySpecificContrastFlavorOr'),
           keywords: ["variant", "contrast", "flavor"],
           available: visibleVariants.length > 1,
         },
         {
-          id: "dark-sidebar",
-          title: "Dark sidebar",
+          id: "activity-bar-style",
+          title: tr('settings.activityBarStyle'),
           description:
-            "Tint the sidebar one step darker than the canvas so the chrome reads as a separate surface.",
+            tr('settings.showLabelsCompactLabelsOrIconsOnly'),
+          keywords: ["activity bar", "sidebar", "icon", "label", "边栏", "图标", "文字", "不显示文字", "紧凑"],
+        },
+        {
+          id: "activity-bar-size",
+          title: tr('settings.activityBarSize'),
+          description: tr('settings.scaleActivityBarIconsAndLabels'),
+          keywords: ["activity bar", "sidebar", "size", "scale", "small", "medium", "large", "边栏", "大小", "尺寸", "缩放", "小", "中", "大"],
+        },
+        {
+          id: "dark-sidebar",
+          title: tr('settings.darkSidebar'),
+          description:
+            tr('settings.tintTheSidebarOneStepDarkerThan'),
         },
         {
           id: "window-title-bar",
-          title: appInfo.runtime === "desktop" ? "Window title bar" : "Title bar",
+          title: appInfo.runtime === "desktop" ? tr('settings.windowTitleBar') : tr('settings.titleBar'),
           description:
             appInfo.runtime === "desktop"
-              ? "Show the main window title and controls, or hide them to reclaim vertical space."
-              : "Show the bar with the open note's title, or hide it to reclaim vertical space.",
+              ? tr('settings.showTheMainWindowTitleAndControls')
+              : tr('settings.showTheBarWithTheOpenNote'),
           keywords: ["decorations", "frameless", "traffic lights", "tiling", "hyprland", "linux", "header"],
         },
         {
           id: "keep-running-in-tray",
-          title: "Keep running in the tray",
+          title: tr('settings.keepRunningInTheTray'),
           description:
-            "Closing the last window hides it to the tray, so Cloud sync and the Quick capture hotkey keep working.",
+            tr('settings.closingTheLastWindowHidesItTo'),
           keywords: ["tray", "system tray", "menu bar", "background", "close", "quit", "minimize", "hide", "tiling", "waybar"],
           available: appInfo.runtime === "desktop",
         },
         {
           id: "sidebar-arrows",
-          title: "Sidebar arrows",
+          title: tr('settings.sidebarArrows'),
           description:
-            "Show disclosure arrows for collapsible folders and sidebar sections.",
+            tr('settings.showDisclosureArrowsForCollapsibleFoldersAnd'),
           keywords: ["chevrons", "disclosure"],
         },
         {
           id: "nested-tags",
-          title: "Nested tags (tree view)",
+          title: tr('settings.nestedTagsTreeView'),
           description:
-            "Show /-separated tags as a collapsible tree in the sidebar and Tags view instead of a flat list.",
+            tr('settings.showSeparatedTagsAsACollapsibleTree'),
           keywords: ["hierarchical", "tree", "tags", "nested", "hierarchy"],
         },
         {
           id: "pdf-export-use-theme",
-          title: "Use theme for PDF export",
+          title: tr('settings.useThemeForPDFExport'),
           description:
-            "Export PDFs in your current theme, snippets, and color tweaks, or in a clean light theme for printing.",
+            tr('settings.exportPDFsInYourCurrentThemeSnippets'),
           keywords: [
             "pdf",
             "export pdf",
@@ -1638,14 +2228,17 @@ export function SettingsModal(): JSX.Element {
       ],
       content: (
         <div className="space-y-6">
+          <Section title={t('settings.language')}>
+            <PreferenceRow settingId="locale"><SegmentedRow settingId="locale" label={t('settings.language')} value={locale} options={[{value:'system',label:t('settings.system')},{value:'zh-CN',label:'简体中文'},{value:'en-US',label:'English'}]} onChange={next=>editPreferences({locale:next},scope)} /></PreferenceRow>
+          </Section>
           <Section
-            title="Theme"
-            description="Pick the visual system ZenNotes uses across the app."
+            title={tr('settings.theme')}
+            description={tr('settings.pickTheVisualSystemZenNotesUsesAcross')}
           >
             <div className="flex flex-col gap-5 px-5 py-5">
-              <div {...settingsSearchTargetProps("theme-family")}>
+              <PreferenceRow settingId="theme-variant"><PreferenceRow settingId="theme-family"><div {...settingsSearchTargetProps("theme-family")}>
                 <div className="mb-2 text-xs font-medium uppercase tracking-[0.18em] text-ink-500">
-                  Family
+                  {tr('settings.family')}
                 </div>
                 <div className="grid grid-cols-2 gap-2 xl:grid-cols-3">
                   {familyOptions.map((f) => (
@@ -1663,11 +2256,11 @@ export function SettingsModal(): JSX.Element {
                     </button>
                   ))}
                 </div>
-              </div>
+              </div></PreferenceRow></PreferenceRow>
 
-              <div {...settingsSearchTargetProps("theme-mode")}>
+              <PreferenceRow settingId="theme-mode"><div {...settingsSearchTargetProps("theme-mode")}>
                 <div className="mb-2 text-xs font-medium uppercase tracking-[0.18em] text-ink-500">
-                  Mode
+                  {tr('settings.mode')}
                 </div>
                 <div className="inline-flex rounded-xl border border-paper-300/70 bg-paper-100/75 p-1">
                   {(["light", "dark", "auto"] as ThemeMode[]).map((m) => (
@@ -1685,16 +2278,16 @@ export function SettingsModal(): JSX.Element {
                     </button>
                   ))}
                 </div>
-              </div>
+              </div></PreferenceRow>
 
               {visibleVariants.length > 1 && (
                 <div {...settingsSearchTargetProps("theme-variant")}>
                   <div className="mb-2 text-xs font-medium uppercase tracking-[0.18em] text-ink-500">
                     {themeFamily === "gruvbox"
-                      ? "Contrast"
+                      ? tr('settings.contrast')
                       : themeFamily === "catppuccin"
-                        ? "Flavor"
-                        : "Variant"}
+                        ? tr('settings.flavor')
+                        : tr('settings.variant')}
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {visibleVariants.map((v) => (
@@ -1718,33 +2311,32 @@ export function SettingsModal(): JSX.Element {
               <div>
                 <div className="mb-2 flex items-center justify-between gap-3">
                   <div className="text-xs font-medium uppercase tracking-[0.18em] text-ink-500">
-                    Custom
+                    {tr('settings.custom')}
                   </div>
                   <div className="flex items-center gap-3">
                     <button
                       onClick={() => void createTheme()}
                       className="text-xs text-ink-500 transition-colors hover:text-ink-800"
                     >
-                      New theme
+                      {tr('settings.newTheme')}
                     </button>
                     <button
                       onClick={revealThemesFolder}
                       className="text-xs text-ink-500 transition-colors hover:text-ink-800"
                     >
-                      Open themes folder
+                      {tr('settings.openThemesFolder')}
                     </button>
                   </div>
                 </div>
                 {customThemes.length === 0 ? (
                   <p className="rounded-xl border border-dashed border-paper-300/70 px-3 py-3 text-xs leading-5 text-ink-500">
-                    Create a theme, or drop a folder with a{" "}
+                    {tr('settings.createAThemeOrDropAFolder')}{" "}
                     <span className="font-mono text-ink-700">
                       manifest.json
                     </span>{" "}
                     + <span className="font-mono text-ink-700">theme.css</span>{" "}
-                    into your themes folder. Start from the bundled{" "}
-                    <span className="text-ink-700">Soft Paper</span> example or
-                    its <span className="font-mono text-ink-700">README</span>.
+                    {tr('settings.intoYourThemesFolderStartFromThe')}{" "}
+                    <span className="text-ink-700">Soft Paper</span> {tr('settings.exampleOrIts')} <span className="font-mono text-ink-700">README</span>.
                   </p>
                 ) : (
                   <div className="grid grid-cols-2 gap-2 xl:grid-cols-3">
@@ -1806,8 +2398,8 @@ export function SettingsModal(): JSX.Element {
                             <button
                               type="button"
                               onClick={() => revealCustomTheme(theme)}
-                              aria-label={`Reveal ${theme.name} in file manager`}
-                              title="Reveal file"
+                              aria-label={tr('settings.reveal0InFileManager', {0: theme.name})}
+                              title={tr('settings.revealFile')}
                               className="flex h-6 w-6 items-center justify-center rounded-md text-ink-400 transition-colors hover:bg-paper-300/70 hover:text-ink-800 focus:opacity-100 focus:outline-none"
                             >
                               <ExternalIcon width={13} height={13} />
@@ -1815,8 +2407,8 @@ export function SettingsModal(): JSX.Element {
                             <button
                               type="button"
                               onClick={() => void removeCustomTheme(theme)}
-                              aria-label={`Remove ${theme.name}`}
-                              title="Remove theme"
+                              aria-label={tr('settings.remove02', {0: theme.name})}
+                              title={tr('settings.removeTheme')}
                               className="flex h-6 w-6 items-center justify-center rounded-md text-ink-400 transition-colors hover:bg-paper-300/70 hover:text-danger focus:opacity-100 focus:outline-none"
                             >
                               <TrashIcon width={13} height={13} />
@@ -1832,37 +2424,35 @@ export function SettingsModal(): JSX.Element {
               <div>
                 <div className="mb-2 flex items-center justify-between gap-3">
                   <div className="text-xs font-medium uppercase tracking-[0.18em] text-ink-500">
-                    Quick tweaks
+                    {tr('settings.quickTweaks')}
                   </div>
-                  {Object.keys(themeTweaks).length > 0 && (
+                  <PreferenceRow settingId="theme-tweaks"><div {...settingsSearchTargetProps('theme-tweaks')}>{Object.keys(themeTweaks).length > 0 && (
                     <div className="flex items-center gap-3">
                       <button
                         onClick={copyTweaksCss}
-                        title="Copy these tweaks as CSS you can paste into an override"
+                        title={tr('settings.copyTheseTweaksAsCSSYouCan')}
                         className="text-xs text-ink-500 transition-colors hover:text-ink-800"
                       >
-                        Copy CSS
+                        {tr('settings.copyCSS')}
                       </button>
                       <button
                         onClick={resetThemeTweaks}
                         className="text-xs text-ink-500 transition-colors hover:text-ink-800"
                       >
-                        Reset
+                        {tr('settings.reset2')}
                       </button>
                     </div>
-                  )}
+                  )}</div></PreferenceRow>
                 </div>
                 <p className="mb-2.5 text-xs leading-5 text-ink-500">
-                  Adjust the active theme (colors and a few layout options)
-                  with no CSS. These apply on top of whichever theme is
-                  selected; reset any one with ↺.
+                  {tr('settings.adjustTheActiveThemeColorsAndA')}
                 </p>
                 <div className="flex flex-col gap-2.5">
                   {TWEAKABLE_TOKENS.filter((t) => t.group === "accent").map(
                     renderTweak,
                   )}
                   <div className="mt-1 text-xs uppercase tracking-wide text-ink-400">
-                    Syntax &amp; diagnostic colors
+                    {tr('settings.syntaxAmpDiagnosticColors')}
                   </div>
                   <div className="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3">
                     {TWEAKABLE_TOKENS.filter((t) => t.group === "syntax").map(
@@ -1870,7 +2460,7 @@ export function SettingsModal(): JSX.Element {
                     )}
                   </div>
                   <div className="mt-1 text-xs uppercase tracking-wide text-ink-400">
-                    Layout
+                    {tr('settings.layout')}
                   </div>
                   <div className="flex flex-col gap-2.5">
                     {TWEAKABLE_TOKENS.filter((t) => t.group === "layout").map(
@@ -1883,7 +2473,7 @@ export function SettingsModal(): JSX.Element {
                     without closing the modal to look at the app behind it. */}
                 <div className="mt-3 rounded-lg border border-paper-300/60 bg-paper-100/50 p-3">
                   <div className="mb-2 text-xs uppercase tracking-wide text-ink-400">
-                    Preview
+                    {tr('settings.preview')}
                   </div>
                   {/* mock tab strip — tracks tab density (height + padding) + corner radius */}
                   <div className="flex items-stretch overflow-hidden rounded-md bg-paper-200 p-1">
@@ -1902,7 +2492,7 @@ export function SettingsModal(): JSX.Element {
                   </div>
                   {/* mock note rows — track row density (height) + corner radius + accent */}
                   <div className="mt-2 flex flex-col gap-0.5">
-                    {["Roadmap", "Meeting notes"].map((label, i) => (
+                    {[tr('settings.roadmap'), tr('settings.meetingNotes')].map((label, i) => (
                       <div
                         key={label}
                         className={`flex items-center gap-2 rounded-md px-2 text-xs ${
@@ -1918,13 +2508,13 @@ export function SettingsModal(): JSX.Element {
                   {/* button + accent selection — track corner radius + accent color */}
                   <div className="mt-2 flex flex-wrap items-center gap-2">
                     <span className="rounded-md bg-ink-900 px-3 py-1 text-xs font-medium text-paper-50">
-                      Button
+                      {tr('settings.button')}
                     </span>
                     <span className="rounded-md border border-accent/45 bg-accent/10 px-2.5 py-1 text-xs font-medium text-accent">
-                      Selected
+                      {tr('settings.selected')}
                     </span>
                     <span className="text-xs font-medium text-accent">
-                      link
+                      {tr('settings.link')}
                     </span>
                   </div>
                 </div>
@@ -1933,32 +2523,30 @@ export function SettingsModal(): JSX.Element {
               <div>
                 <div className="mb-2 flex items-center justify-between gap-3">
                   <div className="text-xs font-medium uppercase tracking-[0.18em] text-ink-500">
-                    Overrides
+                    {tr('settings.overrides')}
                   </div>
                   <div className="flex items-center gap-3">
                     {appInfo.runtime === "desktop" && (
                       <button
                         onClick={openDevTools}
-                        title="Inspect elements to find --z-* tokens and class names"
+                        title={tr('settings.inspectElementsToFindZTokensAnd')}
                         className="text-xs text-ink-500 transition-colors hover:text-ink-800"
                       >
-                        Developer tools
+                        {tr('settings.developerTools')}
                       </button>
                     )}
                     <button
                       onClick={revealOverridesFolder}
                       className="text-xs text-ink-500 transition-colors hover:text-ink-800"
                     >
-                      Open overrides folder
+                      {tr('settings.openOverridesFolder')}
                     </button>
                   </div>
                 </div>
                 {overrides.length === 0 ? (
                   <p className="rounded-xl border border-dashed border-paper-300/70 px-3 py-3 text-xs leading-5 text-ink-500">
-                    Drop a <span className="font-mono text-ink-700">.css</span>{" "}
-                    file into your overrides folder to tweak any theme, then
-                    toggle it on here. Overrides layer on top of whichever theme
-                    is active.
+                    {tr('settings.dropA')} <span className="font-mono text-ink-700">.css</span>{" "}
+                    {tr('settings.fileIntoYourOverridesFolderToTweak')}
                   </p>
                 ) : (
                   <div className="flex flex-col gap-1.5">
@@ -1991,7 +2579,7 @@ export function SettingsModal(): JSX.Element {
                               className="shrink-0 text-xs text-danger"
                               title={override.error}
                             >
-                              error
+                              {tr('settings.error')}
                             </span>
                           )}
                         </label>
@@ -1999,8 +2587,8 @@ export function SettingsModal(): JSX.Element {
                           <button
                             type="button"
                             onClick={() => revealOverride(override)}
-                            aria-label={`Reveal ${override.name} in file manager`}
-                            title="Reveal file"
+                            aria-label={tr('settings.reveal0InFileManager', {0: override.name})}
+                            title={tr('settings.revealFile')}
                             className="flex h-6 w-6 items-center justify-center rounded-md text-ink-400 transition-colors hover:bg-paper-300/70 hover:text-ink-800 focus:opacity-100 focus:outline-none"
                           >
                             <ExternalIcon width={13} height={13} />
@@ -2008,8 +2596,8 @@ export function SettingsModal(): JSX.Element {
                           <button
                             type="button"
                             onClick={() => void removeOverride(override)}
-                            aria-label={`Remove ${override.name}`}
-                            title="Remove override"
+                            aria-label={tr('settings.remove02', {0: override.name})}
+                            title={tr('settings.removeOverride')}
                             className="flex h-6 w-6 items-center justify-center rounded-md text-ink-400 transition-colors hover:bg-paper-300/70 hover:text-danger focus:opacity-100 focus:outline-none"
                           >
                             <TrashIcon width={13} height={13} />
@@ -2024,56 +2612,116 @@ export function SettingsModal(): JSX.Element {
           </Section>
 
           <Section
-            title="Chrome"
-            description="Small visual adjustments that change how the shell feels."
+            title={tr('settings.chrome')}
+            description={tr('settings.smallVisualAdjustmentsThatChangeHowThe')}
           >
             {appInfo.runtime === "desktop" ? (
-              <ToggleRow
-                label="Window title bar"
-                description="Show the main window’s title and controls. Turn off to reclaim vertical space. Drag blank space in the tab strip or the sidebar header to move the window, or use your window manager’s shortcuts."
+              <PreferenceRow settingId="window-title-bar"><ToggleRow
+                label={tr('settings.windowTitleBar')}
+                description={tr('settings.showTheMainWindowSTitleAnd')}
                 value={showWindowTitleBar}
                 settingId="window-title-bar"
                 onChange={setShowWindowTitleBar}
-              />
+              /></PreferenceRow>
             ) : (
-              <ToggleRow
-                label="Title bar"
-                description="Show the bar with the open note’s title above the workspace. Turn off to reclaim vertical space."
+              <PreferenceRow settingId="window-title-bar"><ToggleRow
+                label={tr('settings.titleBar')}
+                description={tr('settings.showTheBarWithTheOpenNote')}
                 value={showWindowTitleBar}
                 settingId="window-title-bar"
                 onChange={setShowWindowTitleBar}
-              />
+              /></PreferenceRow>
             )}
-            <ToggleRow
-              label="Dark sidebar"
-              description="Tint the sidebar one step darker than the canvas so the chrome reads as a separate surface."
+            <PreferenceRow settingId="activity-bar-style"><div
+              {...settingsSearchTargetProps("activity-bar-style")}
+              className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="min-w-0 pr-4">
+                <div className="text-sm font-medium text-ink-900">{tr('settings.activityBarStyle')}</div>
+                <p className="mt-0.5 text-xs leading-5 text-ink-500">
+                  {tr('settings.showOrHideLabelsAndAdjustCompactness')}
+                </p>
+              </div>
+              <div className="inline-flex shrink-0 rounded-xl border border-paper-300/70 bg-paper-100/75 p-1">
+                {ACTIVITY_BAR_STYLE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    title={opt.description}
+                    aria-pressed={activityBarStyle === opt.value}
+                    onClick={() => setActivityBarStyle(opt.value)}
+                    className={[
+                      "rounded-lg px-3 py-1.5 text-xs transition-colors",
+                      activityBarStyle === opt.value
+                        ? "bg-paper-50 font-medium text-ink-900 shadow-sm"
+                        : "text-ink-600 hover:text-ink-900",
+                    ].join(" ")}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div></PreferenceRow>
+            <PreferenceRow settingId="activity-bar-size"><div
+              {...settingsSearchTargetProps("activity-bar-size")}
+              className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="min-w-0 pr-4">
+                <div className="text-sm font-medium text-ink-900">{tr('settings.activityBarSize')}</div>
+                <p className="mt-0.5 text-xs leading-5 text-ink-500">
+                  {tr('settings.scaleActivityBarIconsAndLabels')}
+                </p>
+              </div>
+              <div className="inline-flex shrink-0 rounded-xl border border-paper-300/70 bg-paper-100/75 p-1">
+                {ACTIVITY_BAR_SIZE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    title={opt.description}
+                    aria-pressed={activityBarSize === opt.value}
+                    onClick={() => setActivityBarSize(opt.value)}
+                    className={[
+                      "rounded-lg px-3 py-1.5 text-xs transition-colors",
+                      activityBarSize === opt.value
+                        ? "bg-paper-50 font-medium text-ink-900 shadow-sm"
+                        : "text-ink-600 hover:text-ink-900",
+                    ].join(" ")}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div></PreferenceRow>
+            <PreferenceRow settingId="dark-sidebar"><ToggleRow
+              label={tr('settings.darkSidebar')}
+              description={tr('settings.tintTheSidebarOneStepDarkerThan')}
               value={darkSidebar}
               settingId="dark-sidebar"
               onChange={setDarkSidebar}
-            />
-            <ToggleRow
-              label="Sidebar arrows"
-              description="Show disclosure arrows for collapsible folders and sidebar sections."
+            /></PreferenceRow>
+            <PreferenceRow settingId="sidebar-arrows"><ToggleRow
+              label={tr('settings.sidebarArrows')}
+              description={tr('settings.showDisclosureArrowsForCollapsibleFoldersAnd')}
               value={showSidebarChevrons}
               settingId="sidebar-arrows"
               onChange={setShowSidebarChevrons}
-            />
-            <ToggleRow
-              label="Nested tags (tree view)"
-              description="Show /-separated tags (like project/compiler) as a collapsible tree in the sidebar and Tags view. Turn off for a flat list of full tag names."
+            /></PreferenceRow>
+            <PreferenceRow settingId="nested-tags"><ToggleRow
+              label={tr('settings.nestedTagsTreeView')}
+              description={tr('settings.showSeparatedTagsLikeProjectCompilerAs')}
               value={nestedTags}
               settingId="nested-tags"
               onChange={setNestedTags}
-            />
+            /></PreferenceRow>
           </Section>
 
           {appInfo.runtime === "desktop" && (
             <Section
-              title="Window"
-              description="What closing the window does."
+              title={tr('settings.window')}
+              description={tr('settings.whatClosingTheWindowDoes')}
             >
               <ToggleRow
-                label="Keep running in the tray"
+                label={tr('settings.keepRunningInTheTray')}
                 description={keepRunningInTrayDescription(zenBridge.platformSync())}
                 value={keepRunningInTray}
                 settingId="keep-running-in-tray"
@@ -2084,24 +2732,24 @@ export function SettingsModal(): JSX.Element {
 
           <Section
             title="PDF export"
-            description="How notes look when you export them to PDF."
+            description={tr('settings.howNotesLookWhenYouExportThem')}
           >
-            <ToggleRow
-              label="Use theme for PDF export"
-              description="On: exported PDFs match your preview, your current theme (colors and dark/light, including custom themes) plus your CSS snippets and color tweaks. Off: a clean light theme, best for printing on paper."
+            <PreferenceRow settingId="pdf-export-use-theme"><ToggleRow
+              label={tr('settings.useThemeForPDFExport')}
+              description={tr('settings.onExportedPDFsMatchYourPreviewYour')}
               value={pdfExportUseTheme}
               settingId="pdf-export-use-theme"
               onChange={setPdfExportUseTheme}
-            />
+            /></PreferenceRow>
           </Section>
         </div>
       ),
     },
     {
       id: "editor",
-      title: "Editor",
+      title: tr('settings.editor'),
       description:
-        "Vim, leader hints, live preview, tabs, and writing behavior.",
+        tr('settings.vimLeaderHintsLivePreviewTabsAnd'),
       keywords: [
         "vim",
         "leader",
@@ -2124,37 +2772,37 @@ export function SettingsModal(): JSX.Element {
       searchItems: [
         {
           id: "external-application-links",
-          title: "External application links",
-          description: "Open links in enabled applications such as Zotero, Obsidian, and VS Code.",
+          title: tr('settings.externalApplicationLinks'),
+          description: tr('settings.openLinksInEnabledApplicationsSuchAs'),
           keywords: ["uri", "scheme", "protocol", "zotero", "obsidian", "vscode", "external"],
           available: appInfo.runtime === "desktop",
         },
         {
           id: "vim-mode",
-          title: "Vim mode",
-          description: "First-class Vim motions in the markdown editor.",
+          title: tr('settings.vimMode'),
+          description: tr('settings.firstClassVimMotionsInTheMarkdown'),
           keywords: ["vim", "motions"],
         },
         {
           id: "wrapped-line-motions",
-          title: "Wrapped line motions",
+          title: tr('settings.wrappedLineMotions'),
           description:
-            "Choose whether $, I, A, and dependent operators follow a visible display row or the complete logical line.",
+            tr('settings.chooseWhetherIAAndDependentOperators'),
           keywords: ["vim", "word wrap", "display row", "logical line", "$", "I", "A"],
           targetId: wrappedLineMotionsTargetId,
         },
         {
           id: "vim-insert-escape",
-          title: "Exit insert mode with",
+          title: tr('settings.exitInsertModeWith'),
           description:
-            "Map a key sequence like jk or jj to Escape in insert mode.",
+            tr('settings.mapAKeySequenceLikeJkOr'),
           keywords: ["vim", "jk", "jj", "escape", "insert mode", "esc"],
         },
         {
           id: "vim-yank-to-clipboard",
-          title: "Sync clipboard with Vim registers",
+          title: tr('settings.syncClipboardWithVimRegisters'),
           description:
-            "Yank, delete, and change to the system clipboard, and paste from it with p / P.",
+            tr('settings.yankDeleteAndChangeToTheSystem'),
           keywords: [
             "vim",
             "yank",
@@ -2168,9 +2816,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "vim-block-ime-in-normal-mode",
-          title: "Keep the input method out of normal mode",
+          title: tr('settings.keepTheInputMethodOutOfNormal'),
           description:
-            "With a Korean, Chinese, or Japanese input method on, normal-mode keys stay Vim motions instead of composing text.",
+            tr('settings.withAKoreanChineseOrJapaneseInput'),
           keywords: [
             "vim",
             "ime",
@@ -2186,71 +2834,71 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "leader-key-hints",
-          title: "Leader key hints",
+          title: tr('settings.leaderKeyHints'),
           description:
-            "Show a which-key style guide after pressing the Leader key so the next available actions stay visible.",
+            tr('settings.showAWhichKeyStyleGuideAfter'),
           keywords: ["leader", "which-key"],
           targetId: leaderKeyHintsTargetId,
         },
         {
           id: "leader-hint-behavior",
-          title: "Leader hint behavior",
+          title: tr('settings.leaderHintBehavior'),
           description:
-            "Timed auto-hides after a short delay. Sticky keeps the leader overlay open until you dismiss it.",
+            tr('settings.timedAutoHidesAfterAShortDelay'),
           keywords: ["leader", "sticky", "timed"],
           targetId: leaderHintBehaviorTargetId,
         },
         {
           id: "leader-hint-duration",
-          title: "Leader hint duration",
+          title: tr('settings.leaderHintDuration'),
           description:
-            "How long the leader overlay stays visible, and how long the pending leader sequence remains armed.",
+            tr('settings.howLongTheLeaderOverlayStaysVisible'),
           keywords: ["leader", "timeout", "delay"],
           targetId: leaderHintDurationTargetId,
         },
         {
           id: "scroll-off",
-          title: "Scroll offset",
-          description: "Vim scrolloff: lines kept above and below the cursor.",
+          title: tr('settings.scrollOffset'),
+          description: tr('settings.vimScrolloffLinesKeptAboveAndBelow'),
           keywords: ["scroll", "scrolloff", "vim", "cursor", "margin"],
         },
         {
           id: "search-tagged-blocks",
-          title: "Show tagged blocks in note search",
+          title: tr('settings.showTaggedBlocksInNoteSearch'),
           description:
-            "When a Search notes query has a #tag, list the tagged blocks under each note, so a matching idea opens at its line.",
+            tr('settings.whenASearchNotesQueryHasA'),
           keywords: ["search", "tags", "blocks", "palette", "note search", "ideas", "clutter"],
         },
         {
           id: "vault-text-search-backend",
-          title: "Vault text search backend",
+          title: tr('settings.vaultTextSearchBackend'),
           description:
-            "Auto prefers fzf when available, then ripgrep, and falls back to the built-in searcher.",
+            tr('settings.autoPrefersFzfWhenAvailableThenRipgrep'),
           keywords: ["search", "backend", "ripgrep", "rg", "fzf", "built-in"],
         },
         {
           id: "ripgrep-binary-path",
           title: "ripgrep binary path",
-          description: "Optional. Leave blank to use `rg` from your PATH.",
+          description: tr('settings.optionalLeaveBlankToUseRgFrom'),
           keywords: ["search", "rg", "path"],
         },
         {
           id: "fzf-binary-path",
           title: "fzf binary path",
-          description: "Optional. Leave blank to use `fzf` from your PATH.",
+          description: tr('settings.optionalLeaveBlankToUseFzfFrom'),
           keywords: ["search", "path"],
         },
         {
           id: "live-preview",
-          title: "Live preview",
-          description: "Hide markdown syntax on lines you are not editing.",
+          title: tr('settings.livePreview'),
+          description: tr('settings.hideMarkdownSyntaxOnLinesYouAre'),
           keywords: ["preview", "markdown"],
         },
         {
           id: "render-tables",
-          title: "Render tables in live preview",
+          title: tr('settings.renderTablesInLivePreview'),
           description:
-            "Show Markdown tables as interactive widgets, or keep them as plain editable text.",
+            tr('settings.showMarkdownTablesAsInteractiveWidgetsOr'),
           keywords: [
             "table",
             "tables",
@@ -2263,9 +2911,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "completed-task-style",
-          title: "Completed task style",
+          title: tr('settings.completedTaskStyle'),
           description:
-            "Strike through or gray out a checked task's text in the editor and preview, or both.",
+            tr('settings.strikeThroughOrGrayOutAChecked'),
           keywords: [
             "checkbox",
             "done",
@@ -2281,16 +2929,16 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "math-font-scale",
-          title: "Math size",
+          title: tr('settings.mathSize'),
           description:
-            "Scale inline and block math relative to the surrounding text.",
+            tr('settings.scaleInlineAndBlockMathRelativeTo'),
           keywords: ["math", "size", "scale", "font", "katex", "typst", "latex", "formula", "equation"],
         },
         {
           id: "math-renderer",
-          title: "Math renderer",
+          title: tr('settings.mathRenderer'),
           description:
-            "Choose KaTeX or Typst to typeset $…$ and $$…$$ math in the editor and reading view.",
+            tr('settings.chooseKaTeXOrTypstToTypesetAnd'),
           keywords: [
             "math",
             "katex",
@@ -2306,9 +2954,9 @@ export function SettingsModal(): JSX.Element {
           ? [
               {
                 id: "harper-enabled",
-                title: "Grammar and spelling with Harper",
+                title: tr('settings.grammarAndSpellingWithHarper'),
                 description:
-                  "Underline grammar and spelling problems as you write, checked on this device by Harper. Off by default.",
+                  tr('settings.underlineGrammarAndSpellingProblemsAsYou'),
                 keywords: [
                   "harper",
                   "grammar",
@@ -2321,18 +2969,18 @@ export function SettingsModal(): JSX.Element {
               },
               {
                 id: "harper-dialect",
-                title: "Harper dialect",
+                title: tr('settings.harperDialect'),
                 description:
-                  "The English Harper checks against: American, British, Australian, Canadian, or Indian.",
+                  tr('settings.theEnglishHarperChecksAgainstAmericanBritish'),
                 keywords: ["harper", "dialect", "english", "british", "american"],
               },
             ]
           : []),
         {
           id: "typst-tag-preambles",
-          title: "Typst definitions from tags",
+          title: tr('settings.typstDefinitionsFromTags'),
           description:
-            "Let a note's tags decide which Typst definitions its formulas compile against. Preambles are ordinary notes in the preamble folder.",
+            tr('settings.letANoteSTagsDecideWhich'),
           keywords: [
             "typst",
             "preamble",
@@ -2345,9 +2993,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "typst-preamble-folder",
-          title: "Typst preamble folder",
+          title: tr('settings.typstPreambleFolder'),
           description:
-            "Which folder holds Typst preamble notes. Its notes are left out of the tag list, so rename it if you keep ordinary tagged notes in a folder called typst.",
+            tr('settings.whichFolderHoldsTypstPreambleNotesIts'),
           keywords: [
             "typst",
             "preamble",
@@ -2361,9 +3009,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "loose-math-delimiters",
-          title: "Relaxed $$ math delimiters",
+          title: tr('settings.relaxedMathDelimiters'),
           description:
-            "Render $$…$$ display math even with text before or after the fences, like LaTeX.",
+            tr('settings.renderDisplayMathEvenWithTextBefore'),
           keywords: [
             "math",
             "display",
@@ -2378,9 +3026,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "default-view-mode",
-          title: "Default view mode",
+          title: tr('settings.defaultViewMode'),
           description:
-            "The mode a note opens in before you pick one for it: Edit, Split, or Preview.",
+            tr('settings.theModeANoteOpensInBefore'),
           keywords: [
             "view mode",
             "edit",
@@ -2394,16 +3042,16 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "keep-view-mode",
-          title: "Keep view mode when switching notes",
+          title: tr('settings.keepViewModeWhenSwitchingNotes'),
           description:
-            "Stay in the current Edit / Split / Preview mode when you open another note.",
+            tr('settings.stayInTheCurrentEditSplitPreview'),
           keywords: ["view mode", "edit", "split", "preview", "sticky", "switch", "per note"],
         },
         {
           id: "keep-panels",
-          title: "Keep panels when switching notes",
+          title: tr('settings.keepPanelsWhenSwitchingNotes'),
           description:
-            "Connections, Outline, Comments and Calendar stay as you set them, or each note remembers its own.",
+            tr('settings.connectionsOutlineCommentsAndCalendarStayAs'),
           keywords: [
             "panels",
             "connections",
@@ -2420,9 +3068,9 @@ export function SettingsModal(): JSX.Element {
           ? [
               {
                 id: "persist-undo-history",
-                title: "Keep undo history after quitting",
+                title: tr('settings.keepUndoHistoryAfterQuitting'),
                 description:
-                  "Undo still works on a note after you quit and reopen ZenNotes, like Vim's undofile.",
+                  tr('settings.undoStillWorksOnANoteAfter'),
                 keywords: [
                   "undofile",
                   "undo",
@@ -2438,9 +3086,9 @@ export function SettingsModal(): JSX.Element {
           : []),
         {
           id: "sync-title-heading-on-rename",
-          title: "Sync title heading on rename",
+          title: tr('settings.syncTitleHeadingOnRename'),
           description:
-            "Renaming a note rewrites its leading # heading to the new name.",
+            tr('settings.renamingANoteRewritesItsLeadingHeading'),
           keywords: [
             "rename",
             "title",
@@ -2453,9 +3101,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "markdown-overrides",
-          title: "Auto-close Markdown",
+          title: tr('settings.autoCloseMarkdown'),
           description:
-            "Auto-close markdown delimiters as you type (** then Space, ``` then Enter).",
+            tr('settings.autoCloseMarkdownDelimitersAsYouType'),
           keywords: [
             "overrides",
             "auto close",
@@ -2468,33 +3116,33 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "heading-level-labels",
-          title: "Heading level labels",
+          title: tr('settings.headingLevelLabels'),
           description:
-            "Show H1, H2, H3, and other level labels beside headings.",
+            tr('settings.showH1H2H3AndOtherLevel'),
           keywords: ["heading", "header", "h1", "h2", "outline", "level"],
         },
         {
           id: "editor-tab-size",
-          title: "Tab size",
-          description: "Choose how many spaces a tab occupies in the editor.",
+          title: tr('settings.tabSize'),
+          description: tr('settings.chooseHowManySpacesATabOccupies'),
           keywords: ["tab", "indent", "spaces", "width"],
         },
         {
           id: "list-indent-guides",
-          title: "Indent guides",
-          description: "Vertical guide lines at each nested list level.",
+          title: tr('settings.indentGuides'),
+          description: tr('settings.verticalGuideLinesAtEachNestedList'),
           keywords: ["indent", "guides", "list", "nested", "outline", "lines"],
         },
         {
           id: "link-popover-on-hover",
-          title: "Link popover on hover",
-          description: "Rest the pointer on a [[wikilink]] to edit or create its note in place.",
+          title: tr('settings.linkPopoverOnHover'),
+          description: tr('settings.restThePointerOnAWikilinkTo'),
           keywords: ["link", "popover", "hover", "preview", "wikilink", "peek", "floating", "create"],
         },
         {
           id: "text-replacements-enabled",
-          title: "Text replacements",
-          description: "Replace typed snippets such as -> with →.",
+          title: tr('settings.textReplacements'),
+          description: tr('settings.replaceTypedSnippetsSuchAsWith'),
           keywords: [
             "snippet",
             "replacement",
@@ -2505,9 +3153,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "auto-pairs",
-          title: "Auto-pair brackets and delimiters",
+          title: tr('settings.autoPairBracketsAndDelimiters'),
           description:
-            "Insert matching [] () and {} as you type; quotes pair in Markdown code.",
+            tr('settings.insertMatchingAndAsYouTypeQuotes'),
           keywords: [
             "auto pair",
             "autopair",
@@ -2522,36 +3170,36 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "auto-pair-quotes-in-prose",
-          title: "Auto-pair quotes in prose",
-          description: "Also insert matching quotes outside Markdown code.",
+          title: tr('settings.autoPairQuotesInProse'),
+          description: tr('settings.alsoInsertMatchingQuotesOutsideMarkdownCode'),
           keywords: ["auto pair", "autopair", "quotes", "prose", "code blocks"],
         },
         {
           id: "note-tabs",
-          title: "Note tabs",
+          title: tr('settings.noteTabs'),
           description:
-            "Open notes in tabs and allow split-friendly tab workflows.",
+            tr('settings.openNotesInTabsAndAllowSplit'),
           keywords: ["tabs"],
         },
         {
           id: "wrap-note-tabs",
-          title: "Wrap note tabs",
+          title: tr('settings.wrapNoteTabs'),
           description:
-            "Move overflowing tabs onto additional rows instead of horizontal scrolling.",
+            tr('settings.moveOverflowingTabsOntoAdditionalRowsInstead'),
           keywords: ["tabs", "wrap", "new line", "overflow"],
         },
         {
           id: "word-wrap",
-          title: "Word wrap",
+          title: tr('settings.wordWrap'),
           description:
-            "Wrap long lines to the editor width. Turn off to scroll horizontally instead.",
+            tr('settings.wrapLongLinesToTheEditorWidth'),
           keywords: ["wrap", "line wrap"],
         },
         {
           id: "cursor-blink",
-          title: "Blinking cursor",
+          title: tr('settings.blinkingCursor'),
           description:
-            "Blink the editor caret and Vim block cursor, or keep it solid.",
+            tr('settings.blinkTheEditorCaretAndVimBlock'),
           keywords: [
             "cursor",
             "caret",
@@ -2564,22 +3212,22 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "smooth-preview-scroll",
-          title: "Smooth preview scroll",
+          title: tr('settings.smoothPreviewScroll'),
           description:
-            "Animate Ctrl+D / Ctrl+U half-page jumps in preview mode.",
+            tr('settings.animateCtrlDCtrlUHalfPage'),
           keywords: ["preview", "scroll"],
         },
         {
           id: "pdfs-in-edit-mode",
           title: "PDFs in edit mode",
           description:
-            "Compact keeps the editor focused. Full inlines the PDF viewer under your cursor.",
+            tr('settings.compactKeepsTheEditorFocusedFullInlines'),
           keywords: ["pdf", "embed"],
         },
         {
           id: "time-format",
-          title: "Time format",
-          description: "Clock format the @time macro inserts.",
+          title: tr('settings.timeFormat'),
+          description: tr('settings.clockFormatTheTimeMacroInserts'),
           keywords: [
             "time",
             "clock",
@@ -2592,29 +3240,29 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "date-titled-quick-notes",
-          title: "Date-titled Quick Notes",
+          title: tr('settings.dateTitledQuickNotes'),
           description:
-            "New Quick Notes use YYYY-MM-DD instead of timestamp-style titles.",
+            tr('settings.newQuickNotesUseYYYYMMDD'),
           keywords: ["quick note", "date", "title"],
         },
         {
           id: "quick-note-prefix",
-          title: "Quick Note prefix",
-          description: "Used when naming new Quick Notes.",
+          title: tr('settings.quickNotePrefix'),
+          description: tr('settings.usedWhenNamingNewQuickNotes'),
           keywords: ["quick note", "prefix"],
         },
         {
           id: "quick-capture-hotkey",
-          title: "Quick capture hotkey",
+          title: tr('settings.quickCaptureHotkey'),
           description:
-            "System-wide shortcut to open the floating capture window.",
+            tr('settings.systemWideShortcutToOpenTheFloating'),
           keywords: ["quick capture", "hotkey", "shortcut"],
         },
         {
           id: "custom-code-languages",
-          title: "Custom code languages",
+          title: tr('settings.customCodeLanguages'),
           description:
-            "Import TextMate grammars for custom fenced code-block highlighting.",
+            tr('settings.importTextMateGrammarsForCustomFencedCode'),
           keywords: [
             "syntax",
             "highlight",
@@ -2626,16 +3274,16 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "atlas-enabled",
-          title: "Atlas",
+          title: tr('settings.atlas'),
           description:
-            "The Atlas map: the whole vault as notes and links, in 2D or 3D.",
+            tr('settings.theAtlasMapTheWholeVaultAs'),
           keywords: ["atlas", "map", "graph", "visualize", "links", "network", "sky", "3d"],
         },
         {
           id: "workflows-enabled",
-          title: "Workflows",
+          title: tr('settings.workflows'),
           description:
-            "The Workflows canvas for running repeatable, file-changing steps over the vault.",
+            tr('settings.theWorkflowsCanvasForRunningRepeatableFile'),
           keywords: [
             "workflow",
             "workflows",
@@ -2649,9 +3297,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "workflow-event-triggers",
-          title: "Event triggers",
+          title: tr('settings.eventTriggers'),
           description:
-            "Let active workflows run on their own when you create, save, move, or tag a note in this app.",
+            tr('settings.letActiveWorkflowsRunOnTheirOwn'),
           keywords: [
             "workflow",
             "workflows",
@@ -2667,9 +3315,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "workflow-tutorial",
-          title: "Guided tutorial",
+          title: tr('settings.guidedTutorial'),
           description:
-            "A hands-on Workflows walkthrough on a practice folder, cleaned up when you finish.",
+            tr('settings.aHandsOnWorkflowsWalkthroughOnA'),
           keywords: [
             "workflow",
             "workflows",
@@ -2682,9 +3330,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "workflow-hidden-recipes",
-          title: "Built-in recipes",
+          title: tr('settings.builtInRecipes'),
           description:
-            "Hide or restore the shipped recipes in the recipe gallery behind New workflow.",
+            tr('settings.hideOrRestoreTheShippedRecipesIn'),
           keywords: [
             "workflow",
             "workflows",
@@ -2716,57 +3364,57 @@ export function SettingsModal(): JSX.Element {
             <div className="space-y-6">
               <Section
                 title="Vim"
-                description="Keyboard-first editing behavior and leader guidance."
+                description={tr('settings.keyboardFirstEditingBehaviorAndLeaderGuidance')}
               >
-                <ToggleRow
-                  label="Vim mode"
-                  description="First-class Vim motions in the markdown editor."
+                <PreferenceRow settingId="vim-mode"><ToggleRow
+                  label={tr('settings.vimMode')}
+                  description={tr('settings.firstClassVimMotionsInTheMarkdown')}
                   value={vimMode}
                   settingId="vim-mode"
                   onChange={setVimMode}
-                />
+                /></PreferenceRow>
                 {vimMode ? (
                   <>
-                    <SegmentedRow
-                      label="Wrapped line motions"
-                      description="Display row keeps $, I, A, v$, y$, d$, and c$ on the visible wrapped row. Logical line restores traditional Vim behavior; g0, g^, and g$ still target the display row."
+                    <PreferenceRow settingId="wrapped-line-motions"><SegmentedRow
+                      label={tr('settings.wrappedLineMotions')}
+                      description={tr('settings.displayRowKeepsIAVY')}
                       value={vimWrappedLineMotions}
                       settingId="wrapped-line-motions"
                       options={[
-                        { value: "display", label: "Display row" },
-                        { value: "logical", label: "Logical line" },
+                        { value: "display", label: tr('settings.displayRow') },
+                        { value: "logical", label: tr('settings.logicalLine') },
                       ]}
                       onChange={(next) =>
                         setVimWrappedLineMotions(
                           next as VimWrappedLineMotionMode,
                         )
                       }
-                    />
-                    <TextInputRow
-                      label="Exit insert mode with"
-                      description="Type this key sequence in insert mode to act as Escape, e.g. jk or jj. Leave empty to disable."
+                    /></PreferenceRow>
+                    <PreferenceRow settingId="vim-insert-escape"><TextInputRow
+                      label={tr('settings.exitInsertModeWith')}
+                      description={tr('settings.typeThisKeySequenceInInsertMode')}
                       value={vimInsertEscape}
                       placeholder="jk"
                       settingId="vim-insert-escape"
                       onChange={(next) => setVimInsertEscape(next ?? "")}
-                    />
-                    <ToggleRow
-                      label="Sync clipboard with Vim registers"
-                      description="Copy yanked, deleted, and changed text to the system clipboard, and paste from it with p / P (like Vim's clipboard=unnamed), so y/d/c/x/p work across apps."
+                    /></PreferenceRow>
+                    <PreferenceRow settingId="vim-yank-to-clipboard"><ToggleRow
+                      label={tr('settings.syncClipboardWithVimRegisters')}
+                      description={tr('settings.vimYanksAlreadyCopyToTheSystem')}
                       value={vimYankToClipboard}
                       settingId="vim-yank-to-clipboard"
                       onChange={setVimYankToClipboard}
-                    />
-                    <ToggleRow
-                      label="Keep the input method out of normal mode"
-                      description="With a Korean, Chinese, or Japanese input method active, normal-mode keys were composed into syllables instead of running as motions. On, the editor takes no text input outside insert mode, so h j k l stay motions and i / a start a clean composition. Skipped on touch devices."
+                    /></PreferenceRow>
+                    <PreferenceRow settingId="vim-block-ime-in-normal-mode"><ToggleRow
+                      label={tr('settings.keepTheInputMethodOutOfNormal')}
+                      description={tr('settings.withAKoreanChineseOrJapaneseInput2')}
                       value={vimBlockImeInNormalMode}
                       settingId="vim-block-ime-in-normal-mode"
                       onChange={setVimBlockImeInNormalMode}
-                    />
-                    <SliderRow
-                      label="Scroll offset"
-                      description="Vim scrolloff: lines kept above and below the cursor while scrolling. 0 disables it."
+                    /></PreferenceRow>
+                    <PreferenceRow settingId="scroll-off"><SliderRow
+                      label={tr('settings.scrollOffset')}
+                      description={tr('settings.vimScrolloffLinesKeptAboveAndBelow2')}
                       value={editorScrollOff}
                       min={0}
                       max={20}
@@ -2774,33 +3422,33 @@ export function SettingsModal(): JSX.Element {
                       unit=" lines"
                       settingId="scroll-off"
                       onChange={setEditorScrollOff}
-                    />
-                    <ToggleRow
-                      label="Leader key hints"
-                      description="Show a which-key style guide after pressing the Leader key so the next available actions stay visible."
+                    /></PreferenceRow>
+                    <PreferenceRow settingId="leader-key-hints"><ToggleRow
+                      label={tr('settings.leaderKeyHints')}
+                      description={tr('settings.showAWhichKeyStyleGuideAfter')}
                       value={whichKeyHints}
                       settingId="leader-key-hints"
                       onChange={setWhichKeyHints}
-                    />
+                    /></PreferenceRow>
                     {whichKeyHints && (
                       <>
-                        <SegmentedRow
-                          label="Leader hint behavior"
-                          description="Timed auto-hides after a short delay. Sticky keeps the leader overlay open until you dismiss it."
+                        <PreferenceRow settingId="leader-hint-behavior"><SegmentedRow
+                          label={tr('settings.leaderHintBehavior')}
+                          description={tr('settings.timedAutoHidesAfterAShortDelay')}
                           value={whichKeyHintMode}
                           settingId="leader-hint-behavior"
                           options={[
-                            { value: "timed", label: "Timed" },
-                            { value: "sticky", label: "Sticky" },
+                            { value: "timed", label: tr('settings.timed') },
+                            { value: "sticky", label: tr('settings.sticky') },
                           ]}
                           onChange={(next) =>
                             setWhichKeyHintMode(next as WhichKeyHintMode)
                           }
-                        />
+                        /></PreferenceRow>
                         {whichKeyHintMode === "timed" && (
-                          <SliderRow
-                            label="Leader hint duration"
-                            description="How long the leader overlay stays visible, and how long the pending leader sequence remains armed."
+                          <PreferenceRow settingId="leader-hint-duration"><SliderRow
+                            label={tr('settings.leaderHintDuration')}
+                            description={tr('settings.howLongTheLeaderOverlayStaysVisible')}
                             value={whichKeyHintTimeoutMs}
                             min={400}
                             max={3000}
@@ -2808,15 +3456,14 @@ export function SettingsModal(): JSX.Element {
                             format={(v) => `${(v / 1000).toFixed(1)}s`}
                             settingId="leader-hint-duration"
                             onChange={setWhichKeyHintTimeoutMs}
-                          />
+                          /></PreferenceRow>
                         )}
                       </>
                     )}
                   </>
                 ) : (
                   <InlineNote>
-                    Leader key hints are only available while Vim mode is
-                    enabled.
+                    {tr('settings.leaderKeyHintsAreOnlyAvailableWhile')}
                   </InlineNote>
                 )}
               </Section>
@@ -2825,7 +3472,7 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "search",
-          title: "Search",
+          title: tr('settings.search'),
           searchIds: [
             "search-tagged-blocks",
             "vault-text-search-backend",
@@ -2835,29 +3482,29 @@ export function SettingsModal(): JSX.Element {
           content: (
             <div className="space-y-6">
               <Section
-                title="Note search"
-                description="What the Search notes palette lists."
+                title={tr('settings.noteSearch')}
+                description={tr('settings.whatTheSearchNotesPaletteLists')}
               >
-                <ToggleRow
-                  label="Show tagged blocks in note search"
-                  description="When your query has a #tag, list up to two tagged blocks under each note (the list item, paragraph or section carrying the tag), with a row that opens the rest in the Tags view. Off keeps one row per note."
+                <PreferenceRow settingId="search-tagged-blocks"><ToggleRow
+                  label={tr('settings.showTaggedBlocksInNoteSearch')}
+                  description={tr('settings.whenYourQueryHasATagList')}
                   value={searchTaggedBlocks}
                   settingId="search-tagged-blocks"
                   onChange={setSearchTaggedBlocks}
-                />
+                /></PreferenceRow>
               </Section>
               <Section
-                title="Search"
-                description="Choose how vault-wide text search is powered."
+                title={tr('settings.search')}
+                description={tr('settings.chooseHowVaultWideTextSearchIs')}
               >
-                <SegmentedRow
-                  label="Vault text search backend"
-                  description="Auto prefers fzf when available, then ripgrep, and falls back to the built-in searcher."
+                <PreferenceRow settingId="vault-text-search-backend"><SegmentedRow
+                  label={tr('settings.vaultTextSearchBackend')}
+                  description={tr('settings.autoPrefersFzfWhenAvailableThenRipgrep')}
                   value={vaultTextSearchBackend}
                   settingId="vault-text-search-backend"
                   options={[
-                    { value: "auto", label: "Auto" },
-                    { value: "builtin", label: "Built-in" },
+                    { value: "auto", label: tr('settings.auto') },
+                    { value: "builtin", label: tr('settings.builtIn') },
                     { value: "ripgrep", label: "ripgrep" },
                     { value: "fzf", label: "fzf" },
                   ]}
@@ -2866,10 +3513,10 @@ export function SettingsModal(): JSX.Element {
                       next as VaultTextSearchBackendPreference,
                     )
                   }
-                />
+                /></PreferenceRow>
                 <TextInputRow
                   label="ripgrep binary path"
-                  description="Optional. Leave blank to use `rg` from your PATH."
+                  description={tr('settings.optionalLeaveBlankToUseRgFrom')}
                   value={ripgrepBinaryPath ?? ""}
                   placeholder="/custom/bin/rg"
                   settingId="ripgrep-binary-path"
@@ -2877,14 +3524,14 @@ export function SettingsModal(): JSX.Element {
                 />
                 <TextInputRow
                   label="fzf binary path"
-                  description="Optional. Leave blank to use `fzf` from your PATH."
+                  description={tr('settings.optionalLeaveBlankToUseFzfFrom')}
                   value={fzfBinaryPath ?? ""}
                   placeholder="/custom/bin/fzf"
                   settingId="fzf-binary-path"
                   onChange={(next) => setFzfBinaryPath(next)}
                 />
                 <InlineNote>
-                  Runtime backend:{" "}
+                  {tr('settings.runtimeBackend')}{" "}
                   {resolvedVaultTextSearchBackendLabel(
                     resolvedVaultTextSearchBackend,
                   )}
@@ -2892,10 +3539,10 @@ export function SettingsModal(): JSX.Element {
                 <InlineNote>{resolvedVaultTextSearchMessage}</InlineNote>
                 <InlineNote>
                   {vaultTextSearchCapabilities == null
-                    ? "Checking configured search tools…"
+                    ? tr('settings.checkingConfiguredSearchTools')
                     : availableVaultTextSearchTools.length > 0
-                      ? `Available with the current paths: ${availableVaultTextSearchTools.join(", ")}.`
-                      : "No usable ripgrep or fzf binary was detected from the configured paths or PATH. ZenNotes will use the built-in search backend."}
+                      ? tr('settings.availableWithTheCurrentPaths0', {0: availableVaultTextSearchTools.join(", ")})
+                      : tr('settings.noUsableRipgrepOrFzfBinaryWas')}
                 </InlineNote>
               </Section>
             </div>
@@ -2903,13 +3550,13 @@ export function SettingsModal(): JSX.Element {
         },
         ...(appInfo.runtime === "desktop" ? [{
           id: "links",
-          title: "Links",
+          title: tr('settings.links'),
           searchIds: ["external-application-links"],
           content: (
-            <Section title="Links" description="Open application links from your notes.">
-              <TextInputRow
-                label="External application links"
-                description="Enter application prefixes separated by commas, such as zotero, obsidian, or vscode. Enabled links open in the installed app. Saved in config.toml."
+            <Section title={tr('settings.links')} description={tr('settings.openApplicationLinksFromYourNotes')}>
+              <PreferenceRow settingId="external-application-links"><TextInputRow
+                label={tr('settings.externalApplicationLinks')}
+                description={tr('settings.enterApplicationPrefixesSeparatedByCommasSuch')}
                 value={externalApplicationSchemes.join(", ")}
                 placeholder="zotero, obsidian, vscode"
                 settingId="external-application-links"
@@ -2925,13 +3572,13 @@ export function SettingsModal(): JSX.Element {
                   setExternalApplicationIssue(null);
                   setExternalApplicationSchemes(normalizeApplicationSchemes(entries));
                 }}
-              />
+              /></PreferenceRow>
             </Section>
           ),
         }] : []),
         {
           id: "writing",
-          title: "Writing",
+          title: tr('settings.writing'),
           searchIds: [
             "live-preview",
             "render-tables",
@@ -2968,41 +3615,41 @@ export function SettingsModal(): JSX.Element {
           content: (
             <div className="space-y-6">
               <Section
-                title="Writing"
-                description="Controls that change how notes render while you work."
+                title={tr('settings.writing')}
+                description={tr('settings.controlsThatChangeHowNotesRenderWhile')}
               >
-                <ToggleRow
-                  label="Live preview"
-                  description="Hide markdown syntax on lines you're not editing. Turn off to always see raw #, **, [[…]], and other source text."
+                <PreferenceRow settingId="live-preview"><ToggleRow
+                  label={tr('settings.livePreview')}
+                  description={tr('settings.hideMarkdownSyntaxOnLinesYouRe')}
                   value={livePreview}
                   settingId="live-preview"
                   onChange={setLivePreview}
-                />
+                /></PreferenceRow>
                 {livePreview && (
-                  <ToggleRow
-                    label="Render tables in live preview"
-                    description="Show Markdown tables as interactive widgets. Turn off to keep tables as plain markdown text, so you can edit them with the keyboard (and Vim motions) like any other line."
+                  <PreferenceRow settingId="render-tables"><ToggleRow
+                    label={tr('settings.renderTablesInLivePreview')}
+                    description={tr('settings.showMarkdownTablesAsInteractiveWidgetsTurn')}
                     value={renderTablesInLivePreview}
                     settingId="render-tables"
                     onChange={setRenderTablesInLivePreview}
-                  />
+                  /></PreferenceRow>
                 )}
-                <SegmentedRow
-                  label="Completed task style"
-                  description="How a checked task's text looks in the editor and preview: strike it through, gray it out, or both. The checkbox always shows checked."
+                <PreferenceRow settingId="completed-task-style"><SegmentedRow
+                  label={tr('settings.completedTaskStyle')}
+                  description={tr('settings.howACheckedTaskSTextLooks')}
                   value={completedTaskStyle}
                   settingId="completed-task-style"
                   options={[
-                    { value: "none", label: "None" },
-                    { value: "strikethrough", label: "Strikethrough" },
-                    { value: "gray", label: "Gray" },
-                    { value: "gray-strikethrough", label: "Both" },
+                    { value: "none", label: tr('settings.none') },
+                    { value: "strikethrough", label: tr('settings.strikethrough') },
+                    { value: "gray", label: tr('settings.gray') },
+                    { value: "gray-strikethrough", label: tr('settings.both') },
                   ]}
                   onChange={(next) => setCompletedTaskStyle(next)}
-                />
-                <SegmentedRow
-                  label="Math renderer"
-                  description="Which typesetter draws $…$ and $$…$$ math, in both the editor and the reading view. KaTeX reads the math as LaTeX; Typst reads it as Typst markup, so switching reinterprets existing formulas, and each note's math is written for whichever engine you pick."
+                /></PreferenceRow>
+                <PreferenceRow settingId="math-renderer"><SegmentedRow
+                  label={tr('settings.mathRenderer')}
+                  description={tr('settings.whichTypesetterDrawsAndMathInBoth')}
                   value={mathRenderer}
                   settingId="math-renderer"
                   options={[
@@ -3010,10 +3657,10 @@ export function SettingsModal(): JSX.Element {
                     { value: "typst", label: "Typst" },
                   ]}
                   onChange={(next) => setMathRenderer(next)}
-                />
-                <SliderRow
-                  label="Math size"
-                  description="Scale inline $…$ and block $$…$$ math relative to the surrounding text, in both the editor and the reading view."
+                /></PreferenceRow>
+                <PreferenceRow settingId="math-font-scale"><SliderRow
+                  label={tr('settings.mathSize')}
+                  description={tr('settings.scaleInlineAndBlockMathRelativeTo2')}
                   value={mathFontScale}
                   min={50}
                   max={200}
@@ -3021,32 +3668,32 @@ export function SettingsModal(): JSX.Element {
                   unit="%"
                   settingId="math-font-scale"
                   onChange={setMathFontScale}
-                />
+                /></PreferenceRow>
                 {mathRenderer === "typst" && (
-                  <ToggleRow
-                    label="Typst definitions from tags"
-                    description="Prepend shared Typst definitions to a note's formulas based on its tags, so the same notation can mean different things per subject. Write a preamble as an ordinary note in the preamble folder (`typst` by default), titled with the tag path in dots: `typst/physics.md` applies to #physics, `typst/physics.mechanics.md` to #physics/mechanics, layered general to specific. Preamble notes sync and are editable like any other note, but they never contribute #tags, because their `#let` definitions are Typst variables."
+                  <PreferenceRow settingId="typst-tag-preambles"><ToggleRow
+                    label={tr('settings.typstDefinitionsFromTags')}
+                    description={tr('settings.prependSharedTypstDefinitionsToANote')}
                     value={typstTagPreambles}
                     settingId="typst-tag-preambles"
                     onChange={setTypstTagPreambles}
-                  />
+                  /></PreferenceRow>
                 )}
                 {mathRenderer === "typst" && typstTagPreambles && (
                   <TypstPreambleFolderRow settingId="typst-preamble-folder" />
                 )}
                 {harperSupported() && (
-                <ToggleRow
-                  label="Grammar and spelling with Harper"
-                  description="Underline grammar and spelling problems as you write. Harper (writewithharper.com) runs on this device; no text leaves the app. Hover a mark or press z= in Vim mode for the fixes, ]s and [s jump between them, zg adds a word to this vault's dictionary. Off by default."
+                <PreferenceRow settingId="harper-enabled"><ToggleRow
+                  label={tr('settings.grammarAndSpellingWithHarper')}
+                  description={tr('settings.underlineGrammarAndSpellingProblemsAsYou')}
                   value={harperEnabled}
                   settingId="harper-enabled"
                   onChange={setHarperEnabled}
-                />
+                /></PreferenceRow>
                 )}
                 {harperSupported() && harperEnabled && (
-                  <SegmentedRow
-                    label="Harper dialect"
-                    description="The English Harper checks against."
+                  <PreferenceRow settingId="harper-dialect"><SegmentedRow
+                    label={tr('settings.harperDialect')}
+                    description={tr('settings.theEnglishHarperChecksAgainst')}
                     value={harperDialect}
                     settingId="harper-dialect"
                     options={HARPER_DIALECTS.map((dialect) => ({
@@ -3054,74 +3701,74 @@ export function SettingsModal(): JSX.Element {
                       label: dialect.label,
                     }))}
                     onChange={setHarperDialect}
-                  />
+                  /></PreferenceRow>
                 )}
-                <ToggleRow
-                  label="Relaxed $$ math delimiters"
-                  description="Render a $$…$$ display block even when text sits before the opening $$ (`Note: $$…$$`) or after the closing $$ (`$$…$$ done`), like LaTeX. Off by default; the surrounding text moves to its own line in the reading view, while the editor keeps showing the raw source. Leave off if you write literal $$ in prose."
+                <PreferenceRow settingId="loose-math-delimiters"><ToggleRow
+                  label={tr('settings.relaxedMathDelimiters')}
+                  description={tr('settings.renderADisplayBlockEvenWhenText')}
                   value={looseMathDelimiters}
                   settingId="loose-math-delimiters"
                   onChange={setLooseMathDelimiters}
-                />
-                <SegmentedRow
-                  label="Default view mode"
-                  description="The mode a note opens in before you have picked one for it: Edit to write, Preview to read, Split for both. Each note still remembers the mode you last used on it."
+                /></PreferenceRow>
+                <PreferenceRow settingId="default-view-mode"><SegmentedRow
+                  label={tr('settings.defaultViewMode')}
+                  description={tr('settings.theModeANoteOpensInBefore')}
                   value={defaultPaneMode}
                   settingId="default-view-mode"
                   options={[
-                    { value: "edit", label: "Edit" },
-                    { value: "split", label: "Split" },
-                    { value: "preview", label: "Preview" },
+                    { value: "edit", label: tr('settings.edit') },
+                    { value: "split", label: tr('settings.split') },
+                    { value: "preview", label: tr('settings.preview') },
                   ]}
                   onChange={(next) => setDefaultPaneMode(next)}
-                />
-                <ToggleRow
-                  label="Keep view mode when switching notes"
-                  description="Stay in the current Edit / Split / Preview mode when you open another note, instead of each note reopening in its own last mode. Handy if you like reading in Preview."
+                /></PreferenceRow>
+                <PreferenceRow settingId="keep-view-mode"><ToggleRow
+                  label={tr('settings.keepViewModeWhenSwitchingNotes')}
+                  description={tr('settings.stayInTheCurrentEditSplitPreview2')}
                   value={keepViewModeAcrossNotes}
                   settingId="keep-view-mode"
                   onChange={setKeepViewModeAcrossNotes}
-                />
-                <ToggleRow
-                  label="Keep panels when switching notes"
-                  description="Connections, Outline, Comments and Calendar stay as you set them while you move between notes. Turn off and each note remembers its own panels, across restarts too, so a note you have not opened yet starts with none."
+                /></PreferenceRow>
+                <PreferenceRow settingId="keep-panels"><ToggleRow
+                  label={tr('settings.keepPanelsWhenSwitchingNotes')}
+                  description={tr('settings.connectionsOutlineCommentsAndCalendarStayAs2')}
                   value={keepPanelsAcrossNotes}
                   settingId="keep-panels"
                   onChange={setKeepPanelsAcrossNotes}
-                />
+                /></PreferenceRow>
                 {supportsUndoFile && (
-                  <ToggleRow
-                    label="Keep undo history after quitting"
-                    description="Each note already keeps its undo history while ZenNotes is open. Turn this on and it also survives quitting, like Vim's undofile: reopen a note tomorrow and u / Mod+Z still steps back through your edits, as long as the note was not changed elsewhere in the meantime. The history is stored with the app on this computer, never in your vault, and it contains text you deleted. Turning this off erases it."
+                  <PreferenceRow settingId="persist-undo-history"><ToggleRow
+                    label={tr('settings.keepUndoHistoryAfterQuitting')}
+                    description={tr('settings.eachNoteAlreadyKeepsItsUndoHistory')}
                     value={persistUndoHistory}
                     settingId="persist-undo-history"
                     onChange={setPersistUndoHistory}
-                  />
+                  /></PreferenceRow>
                 )}
-                <ToggleRow
-                  label="Sync title heading on rename"
-                  description="Renaming a note also rewrites its leading `# heading` to the new name, so the title line stops drifting from the filename. Only an existing top-level heading is rewritten: a note that opens with prose, a list, or a deeper heading is left alone, so deleting the `#` line opts that note out for good."
+                <PreferenceRow settingId="sync-title-heading-on-rename"><ToggleRow
+                  label={tr('settings.syncTitleHeadingOnRename')}
+                  description={tr('settings.renamingANoteAlsoRewritesItsLeading')}
                   value={syncTitleHeadingOnRename}
                   settingId="sync-title-heading-on-rename"
                   onChange={setSyncTitleHeadingOnRename}
-                />
-                <ToggleRow
-                  label="Auto-close Markdown"
-                  description="Auto-close markdown as you type: ** / __ / ~~ / ` / == / [[ / %% then Space wrap the cursor, and ``` / ~~~ / $$ then Enter expand a fenced block. Never fires inside a code block or inline code, so a == comparison in code stays code. In Vim mode this only applies in insert mode."
+                /></PreferenceRow>
+                <PreferenceRow settingId="markdown-overrides"><ToggleRow
+                  label={tr('settings.autoCloseMarkdown')}
+                  description={tr('settings.autoCloseMarkdownAsYouTypeThen')}
                   value={markdownSnippets}
                   settingId="markdown-overrides"
                   onChange={setMarkdownSnippets}
-                />
-                <ToggleRow
-                  label="Heading level labels"
-                  description="Show H1, H2, H3, and other level labels before headings. Heading fold arrows remain available either way."
+                /></PreferenceRow>
+                <PreferenceRow settingId="heading-level-labels"><ToggleRow
+                  label={tr('settings.headingLevelLabels')}
+                  description={tr('settings.showH1H2H3AndOtherLevel2')}
                   value={showHeadingLevelLabels}
                   settingId="heading-level-labels"
                   onChange={setShowHeadingLevelLabels}
-                />
-                <SliderRow
-                  label="Tab size"
-                  description="How many spaces a tab occupies in the editor and when indenting. Nested list levels also render this many columns deep, whatever the note's source spacing."
+                /></PreferenceRow>
+                <PreferenceRow settingId="editor-tab-size"><SliderRow
+                  label={tr('settings.tabSize')}
+                  description={tr('settings.howManySpacesATabOccupiesIn')}
                   value={editorTabSize}
                   min={1}
                   max={8}
@@ -3129,88 +3776,88 @@ export function SettingsModal(): JSX.Element {
                   unit=" spaces"
                   settingId="editor-tab-size"
                   onChange={setEditorTabSize}
-                />
-                <ToggleRow
-                  label="Indent guides"
-                  description="Draw a vertical guide line at each nested list level in the editor. Guides sit at the Tab size columns."
+                /></PreferenceRow>
+                <PreferenceRow settingId="list-indent-guides"><ToggleRow
+                  label={tr('settings.indentGuides')}
+                  description={tr('settings.drawAVerticalGuideLineAtEach')}
                   value={listIndentGuides}
                   settingId="list-indent-guides"
                   onChange={setListIndentGuides}
-                />
-                <ToggleRow
-                  label="Link popover on hover"
-                  description={`Rest the pointer on a [[wikilink]] in the editor to open its note in a small floating editor, or to create it when it does not exist yet. Off, the link popover still opens from the keyboard: ${vimMode && getKeymapDisplay(keymapOverrides, "vim.linkPopover") ? `${getKeymapDisplay(keymapOverrides, "vim.linkPopover")} on the link, or ` : ""}${getKeymapDisplay(keymapOverrides, "editor.linkPopover") || "the Open Link Popover command"}.`}
+                /></PreferenceRow>
+                <PreferenceRow settingId="link-popover-on-hover"><ToggleRow
+                  label={tr('settings.linkPopoverOnHover')}
+                  description={tr('settings.restThePointerOnAWikilinkIn', {0: vimMode && getKeymapDisplay(keymapOverrides, "vim.linkPopover") ? `${getKeymapDisplay(keymapOverrides, "vim.linkPopover")} on the link, or ` : "", 1: getKeymapDisplay(keymapOverrides, "editor.linkPopover") || "the Open Link Popover command"})}
                   value={linkPopoverOnHover}
                   settingId="link-popover-on-hover"
                   onChange={setLinkPopoverOnHover}
-                />
-                <ToggleRow
-                  label="Auto-pair brackets and delimiters"
-                  description="Insert matching [] () and {} as you type, wrap selected text, and skip over a closing delimiter that is already present. Quotes pair inside inline code and fenced code blocks. In Vim mode this only applies in insert mode."
+                /></PreferenceRow>
+                <PreferenceRow settingId="auto-pairs"><ToggleRow
+                  label={tr('settings.autoPairBracketsAndDelimiters')}
+                  description={tr('settings.insertMatchingAndAsYouTypeWrap')}
                   value={autoPairs}
                   settingId="auto-pairs"
                   onChange={setAutoPairs}
-                />
+                /></PreferenceRow>
                 {autoPairs && (
-                  <ToggleRow
-                    label="Auto-pair quotes in prose"
+                  <PreferenceRow settingId="auto-pair-quotes-in-prose"><ToggleRow
+                    label={tr('settings.autoPairQuotesInProse')}
                     description={
-                      "Also insert matching \"\" and '' outside inline code and fenced code blocks."
+                      tr('settings.alsoInsertMatchingAndOutsideInlineCode')
                     }
                     value={autoPairQuotesInProse}
                     settingId="auto-pair-quotes-in-prose"
                     onChange={setAutoPairQuotesInProse}
-                  />
+                  /></PreferenceRow>
                 )}
-                <ToggleRow
-                  label="Note tabs"
-                  description="Open notes in tabs and allow split-friendly tab workflows. Turn off to keep the simpler single-note behavior."
+                <PreferenceRow settingId="note-tabs"><ToggleRow
+                  label={tr('settings.noteTabs')}
+                  description={tr('settings.openNotesInTabsAndAllowSplit')}
                   value={tabsEnabled}
                   settingId="note-tabs"
                   onChange={setTabsEnabled}
-                />
-                <ToggleRow
-                  label="Wrap note tabs"
-                  description="Move overflowing tabs onto additional rows instead of using a horizontal scrollbar."
+                /></PreferenceRow>
+                <PreferenceRow settingId="wrap-note-tabs"><ToggleRow
+                  label={tr('settings.wrapNoteTabs')}
+                  description={tr('settings.moveOverflowingTabsOntoAdditionalRowsInstead2')}
                   value={wrapTabs}
                   settingId="wrap-note-tabs"
                   onChange={setWrapTabs}
-                />
-                <ToggleRow
-                  label="Word wrap"
-                  description="Wrap long lines to the editor width. Turn off to scroll horizontally instead."
+                /></PreferenceRow>
+                <PreferenceRow settingId="word-wrap"><ToggleRow
+                  label={tr('settings.wordWrap')}
+                  description={tr('settings.wrapLongLinesToTheEditorWidth')}
                   value={wordWrap}
                   settingId="word-wrap"
                   onChange={setWordWrap}
-                />
-                <ToggleRow
-                  label="Blinking cursor"
-                  description="Blink the editor caret and the Vim block cursor. Turn off for a solid cursor, e.g. to match the macOS 'Prefer non-blinking cursor' accessibility setting."
+                /></PreferenceRow>
+                <PreferenceRow settingId="cursor-blink"><ToggleRow
+                  label={tr('settings.blinkingCursor')}
+                  description={tr('settings.blinkTheEditorCaretAndTheVim')}
                   value={cursorBlink}
                   settingId="cursor-blink"
                   onChange={setCursorBlink}
-                />
-                <ToggleRow
-                  label="Smooth preview scroll"
-                  description="Animate Ctrl+D / Ctrl+U half-page jumps in preview mode. Turn off for an instant snap that keeps position predictable."
+                /></PreferenceRow>
+                <PreferenceRow settingId="smooth-preview-scroll"><ToggleRow
+                  label={tr('settings.smoothPreviewScroll')}
+                  description={tr('settings.animateCtrlDCtrlUHalfPage2')}
                   value={previewSmoothScroll}
                   settingId="smooth-preview-scroll"
                   onChange={setPreviewSmoothScroll}
-                />
-                <SegmentedRow
+                /></PreferenceRow>
+                <PreferenceRow settingId="pdfs-in-edit-mode"><SegmentedRow
                   label="PDFs in edit mode"
-                  description="Compact keeps the editor focused. Full inlines the PDF viewer under your cursor."
+                  description={tr('settings.compactKeepsTheEditorFocusedFullInlines')}
                   value={pdfEmbedInEditMode}
                   settingId="pdfs-in-edit-mode"
                   options={[
-                    { value: "compact", label: "Compact" },
-                    { value: "full", label: "Full" },
+                    { value: "compact", label: tr('settings.compact') },
+                    { value: "full", label: tr('settings.full') },
                   ]}
                   onChange={(next) => setPdfEmbedInEditMode(next)}
-                />
-                <SegmentedRow
-                  label="Time format"
-                  description="Clock format the @time macro inserts (@time / @now in a note)."
+                /></PreferenceRow>
+                <PreferenceRow settingId="time-format"><SegmentedRow
+                  label={tr('settings.timeFormat')}
+                  description={tr('settings.clockFormatTheTimeMacroInsertsTime')}
                   value={timeFormat}
                   settingId="time-format"
                   options={[
@@ -3218,45 +3865,45 @@ export function SettingsModal(): JSX.Element {
                     { value: "24h", label: "24-hour" },
                   ]}
                   onChange={(next) => setTimeFormat(next)}
-                />
-                <ToggleRow
-                  label="Date-titled Quick Notes"
-                  description="New Quick Notes use YYYY-MM-DD instead of timestamp-style titles."
+                /></PreferenceRow>
+                <PreferenceRow settingId="date-titled-quick-notes"><ToggleRow
+                  label={tr('settings.dateTitledQuickNotes')}
+                  description={tr('settings.newQuickNotesUseYYYYMMDD')}
                   value={quickNoteDateTitle}
                   settingId="date-titled-quick-notes"
                   onChange={setQuickNoteDateTitle}
-                />
-                <TextInputRow
-                  label="Quick Note prefix"
-                  description="Used when naming new Quick Notes. Leave blank for a bare timestamp or date."
+                /></PreferenceRow>
+                <PreferenceRow settingId="quick-note-prefix"><TextInputRow
+                  label={tr('settings.quickNotePrefix')}
+                  description={tr('settings.usedWhenNamingNewQuickNotesLeave')}
                   value={quickNoteTitlePrefix ?? ""}
-                  placeholder="Quick Note"
+                  placeholder={tr('settings.quickNote')}
                   settingId="quick-note-prefix"
                   onChange={setQuickNoteTitlePrefix}
-                />
+                /></PreferenceRow>
               </Section>
             </div>
           ),
         },
         {
           id: "text-replacements",
-          title: "Text replacements",
+          title: tr('settings.textReplacements'),
           description:
-            "Expand short triggers into symbols, words, or phrases as you type.",
+            tr('settings.expandShortTriggersIntoSymbolsWordsOr'),
           searchIds: ["text-replacements-enabled"],
           content: (
             <div className="space-y-6">
               <Section
-                title="Text replacements"
-                description="Create snippets that expand immediately in the note editor."
+                title={tr('settings.textReplacements')}
+                description={tr('settings.createSnippetsThatExpandImmediatelyInThe')}
               >
-                <ToggleRow
-                  label="Enable text replacements"
-                  description="Replace matching text as you type. The default rule turns -> into →. In Vim mode, replacements run only in insert mode."
+                <PreferenceRow settingId="text-replacements-enabled"><ToggleRow
+                  label={tr('settings.enableTextReplacements')}
+                  description={tr('settings.replaceMatchingTextAsYouTypeThe')}
                   value={textReplacementsEnabled}
                   settingId="text-replacements-enabled"
                   onChange={setTextReplacementsEnabled}
-                />
+                /></PreferenceRow>
                 <TextReplacementsSettings
                   replacements={textReplacements}
                   onChange={setTextReplacements}
@@ -3267,7 +3914,7 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "languages",
-          title: "Languages",
+          title: tr('settings.languages'),
           searchIds: ["custom-code-languages"],
           content: supportsCustomCodeLanguages ? (
             <div {...settingsSearchTargetProps("custom-code-languages")}>
@@ -3275,19 +3922,19 @@ export function SettingsModal(): JSX.Element {
             </div>
           ) : (
             <InlineNote>
-              Custom code languages are available in the desktop app.
+              {tr('settings.customCodeLanguagesAreAvailableInThe')}
             </InlineNote>
           ),
         },
         {
           id: "quick-capture",
-          title: "Quick capture",
+          title: tr('settings.quickCapture'),
           searchIds: ["quick-capture-hotkey"],
           content: (
             <div className="space-y-6">
               <Section
-                title="Quick capture"
-                description="Floating capture window for thoughts you want in the vault without leaving whatever you're doing."
+                title={tr('settings.quickCapture')}
+                description={tr('settings.floatingCaptureWindowForThoughtsYouWant')}
               >
                 <QuickCaptureHotkeyRow settingId="quick-capture-hotkey" />
               </Section>
@@ -3296,32 +3943,32 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "atlas",
-          title: "Atlas",
+          title: tr('settings.atlas'),
           description:
-            "The Atlas map of the vault, and whether it appears in the app at all.",
+            tr('settings.theAtlasMapOfTheVaultAnd'),
           searchIds: ["atlas-enabled"],
           content: (
             <div className="space-y-6">
               <Section
-                title="Atlas"
-                description="The whole vault drawn as a map: every note a point, every wikilink a line, regions from your top-level folders. On by default."
+                title={tr('settings.atlas')}
+                description={tr('settings.theWholeVaultDrawnAsAMap')}
               >
-                <ToggleRow
-                  label="Atlas"
-                  description="Show the Atlas view: the sidebar row, the Open Atlas command, and the Space g leader binding in Vim mode. Custom themes can restyle it through the --z-atlas-region-1 to --z-atlas-region-8 and --z-atlas-bg CSS variables."
+                <PreferenceRow settingId="atlas-enabled"><ToggleRow
+                  label={tr('settings.atlas')}
+                  description={tr('settings.showTheAtlasViewTheSidebarRow')}
                   value={atlasEnabled}
                   settingId="atlas-enabled"
                   onChange={setAtlasEnabled}
-                />
+                /></PreferenceRow>
               </Section>
             </div>
           ),
         },
         {
           id: "workflows",
-          title: "Workflows",
+          title: tr('settings.workflows'),
           description:
-            "The Workflows canvas, and whether it appears in the app at all.",
+            tr('settings.theWorkflowsCanvasAndWhetherItAppears'),
           searchIds: [
             "workflows-enabled",
             "workflow-event-triggers",
@@ -3331,36 +3978,33 @@ export function SettingsModal(): JSX.Element {
           content: (
             <div className="space-y-6">
               <Section
-                title="Workflows"
-                description="Repeatable steps you write once and run over the vault, edited on a canvas in their own view."
+                title={tr('settings.workflows')}
+                description={tr('settings.repeatableStepsYouWriteOnceAndRun')}
               >
-                <ToggleRow
-                  label="Workflows"
-                  description="Run saved, repeatable steps over your notes from a canvas view. Off by default; turning it on adds the Workflows view with its sidebar row, command, and Leader shortcut. Turning it off hides all of that again and closes the view if it is open."
+                <PreferenceRow settingId="workflows-enabled"><ToggleRow
+                  label={tr('settings.workflows')}
+                  description={tr('settings.runSavedRepeatableStepsOverYourNotes')}
                   value={workflowsEnabled}
                   settingId="workflows-enabled"
                   onChange={setWorkflowsEnabled}
-                />
-                <ToggleRow
-                  label="Event triggers"
-                  description="Let an active workflow whose trigger is on note-created, note-saved, note-moved or tag-added run on its own when you make that change in this app. Each run sees only the note that changed, applies without a confirmation, and leaves a receipt with Undo. Off silences every event trigger on this device; a workflow of its own is silenced by trigger: manual or status: draft."
+                /></PreferenceRow>
+                <PreferenceRow settingId="workflow-event-triggers"><ToggleRow
+                  label={tr('settings.eventTriggers')}
+                  description={tr('settings.letAnActiveWorkflowWhoseTriggerIs')}
                   value={workflowEventTriggers}
                   settingId="workflow-event-triggers"
                   onChange={setWorkflowEventTriggers}
-                />
+                /></PreferenceRow>
                 <div
                   className="flex flex-wrap items-center justify-between gap-x-5 gap-y-3 px-5 py-4"
                   {...settingsSearchTargetProps("workflow-tutorial")}
                 >
                   <div className="min-w-0 flex-1 basis-56">
                     <div className="text-sm font-medium text-ink-900">
-                      Guided tutorial
+                      {tr('settings.guidedTutorial')}
                     </div>
                     <div className="mt-1 text-xs leading-5 text-ink-500">
-                      A hands-on walkthrough of the whole loop: canvas, text,
-                      editing, activating, the dry run, apply, and undo. It
-                      seeds a small practice folder to learn on and removes
-                      everything it created when you finish.
+                      {tr('settings.aHandsOnWalkthroughOfTheWhole')}
                     </div>
                   </div>
                   <Button
@@ -3369,7 +4013,7 @@ export function SettingsModal(): JSX.Element {
                     className="shrink-0"
                     onClick={() => void startWorkflowTutorial()}
                   >
-                    Start tutorial
+                    {tr('settings.startTutorial')}
                   </Button>
                 </div>
                 {(() => {
@@ -3379,9 +4023,9 @@ export function SettingsModal(): JSX.Element {
                   ).length;
                   const copy =
                     hidden === 0
-                      ? `All ${total} shipped recipes appear in the recipe gallery, behind New workflow in the Workflows view.`
+                      ? tr('settings.all0ShippedRecipesAppearInThe', {0: total})
                       : hidden === total
-                        ? "Every shipped recipe is hidden; the recipe gallery (New workflow) starts from Blank."
+                        ? tr('settings.everyShippedRecipeIsHiddenTheRecipe')
                         : `${hidden} of ${total} recipes are hidden from the recipe gallery, behind New workflow (press x on a recipe there to hide one at a time).`;
                   return (
                     <div
@@ -3390,7 +4034,7 @@ export function SettingsModal(): JSX.Element {
                     >
                       <div className="min-w-0 flex-1 basis-56">
                         <div className="text-sm font-medium text-ink-900">
-                          Built-in recipes
+                          {tr('settings.builtInRecipes')}
                         </div>
                         <div className="mt-1 text-xs leading-5 text-ink-500">
                           {copy}
@@ -3406,14 +4050,14 @@ export function SettingsModal(): JSX.Element {
                             )
                           }
                         >
-                          Hide all
+                          {tr('settings.hideAll')}
                         </Button>
                         <Button
                           size="sm"
                           disabled={hidden === 0}
                           onClick={() => setHiddenWorkflowPresets([])}
                         >
-                          Restore all
+                          {tr('settings.restoreAll')}
                         </Button>
                       </div>
                     </div>
@@ -3427,15 +4071,15 @@ export function SettingsModal(): JSX.Element {
     },
     {
       id: "keymaps",
-      title: "Keymap",
-      description: "Remap global shortcuts, Vim bindings, and view navigation.",
+      title: tr('settings.keymap'),
+      description: tr('settings.remapGlobalShortcutsVimBindingsAndView'),
       keywords: ["shortcuts", "bindings", "leader", "vim", "remap", "keyboard"],
       searchItems: [
         {
           id: "ignored-keys",
-          title: "Ignored keys",
+          title: tr('settings.ignoredKeys'),
           description:
-            "Keys the app never sees, such as the no-op a Kanata or QMK tap-hold layer sends with every keystroke.",
+            tr('settings.keysTheAppNeverSeesSuchAs'),
           keywords: [
             "ignore",
             "ignored",
@@ -3451,9 +4095,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "shortcut-editor",
-          title: "Shortcut editor",
+          title: tr('settings.shortcutEditor'),
           description:
-            "Record a new key or sequence for the app’s keyboard-first actions.",
+            tr('settings.recordANewKeyOrSequenceFor'),
           keywords: [
             "shortcuts",
             "bindings",
@@ -3480,8 +4124,8 @@ export function SettingsModal(): JSX.Element {
     },
     {
       id: "tasks",
-      title: "Tasks",
-      description: "Kanban columns and workflow for the vault-wide Tasks view.",
+      title: tr('settings.tasks'),
+      description: tr('settings.kanbanColumnsAndWorkflowForTheVault'),
       keywords: [
         "kanban",
         "status",
@@ -3495,9 +4139,9 @@ export function SettingsModal(): JSX.Element {
       searchItems: [
         {
           id: "kanban-statuses",
-          title: "Custom Kanban statuses",
+          title: tr('settings.customKanbanStatuses'),
           description:
-            "Add, rename, reorder, and remove the columns for the Tasks Kanban Custom status board.",
+            tr('settings.addRenameReorderAndRemoveTheColumns'),
           keywords: [
             "kanban",
             "status",
@@ -3512,9 +4156,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "kanban-folder-root",
-          title: "Folder board root",
+          title: tr('settings.folderBoardRoot'),
           description:
-            "Group the Tasks Kanban Folder board by the folders inside one folder, such as Projects, instead of each note's own folder.",
+            tr('settings.groupTheTasksKanbanFolderBoardBy'),
           keywords: [
             "kanban",
             "folder",
@@ -3528,9 +4172,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "tasks-list-order",
-          title: "Tasks list order",
+          title: tr('settings.tasksListOrder'),
           description:
-            "Order the tasks in each group of the Tasks list by their notes' line order or by priority.",
+            tr('settings.orderTheTasksInEachGroupOf'),
           keywords: [
             "tasks",
             "list",
@@ -3543,9 +4187,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "kanban-card-sort",
-          title: "Kanban card order",
+          title: tr('settings.kanbanCardOrder'),
           description:
-            "Order the cards in each Kanban column by hand or by due date.",
+            tr('settings.orderTheCardsInEachKanbanColumn'),
           keywords: [
             "kanban",
             "sort",
@@ -3559,9 +4203,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "show-archived-tasks",
-          title: "Show tasks from archived notes",
+          title: tr('settings.showTasksFromArchivedNotes'),
           description:
-            "Keep archived notes' tasks in the Tasks list, boards, and calendars instead of retiring them with the note.",
+            tr('settings.keepArchivedNotesTasksInTheTasks'),
           keywords: [
             "archive",
             "archived",
@@ -3574,9 +4218,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "tasks-task-folders",
-          title: "Task folders",
+          title: tr('settings.taskFolders'),
           description:
-            "Collect tasks only from the folders you list and leave every other checkbox alone. Empty means the whole vault. Stored in the vault, honored by every runtime.",
+            tr('settings.collectTasksOnlyFromTheFoldersYou'),
           keywords: [
             "task folders",
             "only",
@@ -3591,9 +4235,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "tasks-excluded-folders",
-          title: "Folders excluded from Tasks",
+          title: tr('settings.foldersExcludedFromTasks'),
           description:
-            "Keep checkbox-heavy folders (reading lists, media backlogs) out of the Tasks list, boards, and calendars. Stored in the vault, honored by every runtime.",
+            tr('settings.keepCheckboxHeavyFoldersReadingListsMedia'),
           keywords: [
             "exclude",
             "excluded",
@@ -3609,64 +4253,64 @@ export function SettingsModal(): JSX.Element {
       content: (
         <div className="space-y-6">
           <Section
-            title="Kanban statuses"
-            description="Set up the columns for the Tasks Kanban Custom status board. Other @field boards (sprint, area, …) appear automatically as you tag tasks, with no setup needed."
+            title={tr('settings.kanbanStatuses')}
+            description={tr('settings.setUpTheColumnsForTheTasks')}
           >
             <KanbanStatusesRow settingId="kanban-statuses" />
           </Section>
           <Section
-            title="Folder board"
-            description="The Kanban Folder board gives every note folder its own column. Point it at one folder to make that folder's children the columns instead."
+            title={tr('settings.folderBoard')}
+            description={tr('settings.theKanbanFolderBoardGivesEveryNote')}
           >
             <KanbanFolderRootRow settingId="kanban-folder-root" />
           </Section>
           <Section
-            title="Card order"
-            description="How the cards inside each Kanban column are ordered, on every board."
+            title={tr('settings.cardOrder')}
+            description={tr('settings.howTheCardsInsideEachKanbanColumn')}
           >
-            <SegmentedRow
-              label="Kanban card order"
-              description="Manual keeps the order you drag cards into, saved per column. Due date sorts each column by due date, earliest first and undated cards last; your manual order is kept and comes back when you switch back. On the board: the Order menu, or s in Vim mode."
+            <PreferenceRow settingId="kanban-card-sort"><SegmentedRow
+              label={tr('settings.kanbanCardOrder')}
+              description={tr('settings.manualKeepsTheOrderYouDragCards')}
               value={kanbanCardSort}
               settingId="kanban-card-sort"
               options={[
-                { value: "manual", label: "Manual" },
-                { value: "due", label: "Due date" },
+                { value: "manual", label: tr('settings.manual') },
+                { value: "due", label: tr('settings.dueDate') },
               ]}
               onChange={(next) => setKanbanCardSort(next)}
-            />
+            /></PreferenceRow>
           </Section>
           <Section
-            title="List order"
-            description="How the tasks inside each group of the Tasks list are ordered."
+            title={tr('settings.listOrder')}
+            description={tr('settings.howTheTasksInsideEachGroupOf')}
           >
-            <SegmentedRow
-              label="Tasks list order"
-              description="Note order follows each note's line order, which Shift+J/K and dragging rearrange. Priority puts high priority first, then medium, low, and none, with ties by due date; reordering works in Note order. In the list: the Order menu, or s in Vim mode."
+            <PreferenceRow settingId="tasks-list-order"><SegmentedRow
+              label={tr('settings.tasksListOrder')}
+              description={tr('settings.noteOrderFollowsEachNoteSLine')}
               value={tasksListOrder}
               settingId="tasks-list-order"
               options={[
-                { value: "note", label: "Note order" },
-                { value: "priority", label: "Priority" },
+                { value: "note", label: tr('settings.noteOrder') },
+                { value: "priority", label: tr('settings.priority') },
               ]}
               onChange={(next) => setTasksListOrder(next)}
-            />
+            /></PreferenceRow>
           </Section>
           <Section
-            title="Archived notes"
-            description="What happens to a note's tasks when the note moves to the Archive."
+            title={tr('settings.archivedNotes')}
+            description={tr('settings.whatHappensToANoteSTasks')}
           >
-            <ToggleRow
-              label="Show tasks from archived notes"
-              description="Keep archived notes' tasks in the Tasks list, boards, and calendars. Off by default: archiving a note retires its tasks with it (the markdown is untouched, and un-archiving brings them back). Archiving a note that still has open tasks always asks first."
+            <PreferenceRow settingId="show-archived-tasks"><ToggleRow
+              label={tr('settings.showTasksFromArchivedNotes')}
+              description={tr('settings.keepArchivedNotesTasksInTheTasks2')}
               value={showArchivedTasks}
               settingId="show-archived-tasks"
               onChange={setShowArchivedTasks}
-            />
+            /></PreferenceRow>
           </Section>
           <Section
-            title="Checklists"
-            description="Not every checkbox is a task. Collect tasks only from your Task folders, exclude whole folders, or opt out a single note with tasks: false in its frontmatter (tasks: note keeps a #task note on the board while silencing its checklist)."
+            title={tr('settings.checklists')}
+            description={tr('settings.notEveryCheckboxIsATaskCollect')}
           >
             <TasksFolderListRow
               list="includedFolders"
@@ -3685,16 +4329,16 @@ export function SettingsModal(): JSX.Element {
             }}
             className="inline-flex items-center gap-1 px-1 text-xs font-medium text-accent hover:underline"
           >
-            Learn how the Tasks Kanban and custom fields work →
+            {tr('settings.learnHowTheTasksKanbanAndCustom')}
           </button>
         </div>
       ),
     },
     {
       id: "typography",
-      title: "Typography",
+      title: tr('settings.typography'),
       description:
-        "Fonts, line height, reading width, alignment, and line numbers.",
+        tr('settings.fontsLineHeightReadingWidthAlignmentAnd'),
       keywords: [
         "font",
         "size",
@@ -3706,107 +4350,107 @@ export function SettingsModal(): JSX.Element {
       searchItems: [
         {
           id: "interface-font",
-          title: "Interface font",
-          description: "Used for the sidebar, menus, and window chrome.",
+          title: tr('settings.interfaceFont'),
+          description: tr('settings.usedForTheSidebarMenusAndWindow'),
           keywords: ["font"],
         },
         {
           id: "text-font",
-          title: "Text font",
-          description: "Used for editing and reading views.",
+          title: tr('settings.textFont'),
+          description: tr('settings.usedForEditingAndReadingViews'),
           keywords: ["font"],
         },
         {
           id: "monospace-font",
-          title: "Monospace font",
-          description: "Used for code blocks, inline code, and frontmatter.",
+          title: tr('settings.monospaceFont'),
+          description: tr('settings.usedForCodeBlocksInlineCodeAnd'),
           keywords: ["font", "mono", "code"],
         },
         {
           id: "font-size",
-          title: "Font size",
-          description: "Editor and preview text size.",
+          title: tr('settings.fontSize'),
+          description: tr('settings.editorAndPreviewTextSize'),
           keywords: ["size"],
         },
         {
           id: "line-height",
-          title: "Line height",
-          description: "Editor and preview line spacing.",
+          title: tr('settings.lineHeight'),
+          description: tr('settings.editorAndPreviewLineSpacing'),
           keywords: ["spacing"],
         },
         {
           id: "reading-width",
-          title: "Reading width",
-          description: "Maximum width for preview and split-preview content.",
+          title: tr('settings.readingWidth'),
+          description: tr('settings.maximumWidthForPreviewAndSplitPreview'),
           keywords: ["width", "preview"],
         },
         {
           id: "editor-width",
-          title: "Editor width",
+          title: tr('settings.editorWidth'),
           description:
-            "Caps and centers the editor column so lines do not stretch edge-to-edge on large windows.",
+            tr('settings.capsAndCentersTheEditorColumnSo'),
           keywords: ["width"],
         },
         {
           id: "content-alignment",
-          title: "Content alignment",
+          title: tr('settings.contentAlignment'),
           description:
-            "Center note content within the column or left-align it to the pane edge.",
+            tr('settings.centerNoteContentWithinTheColumnOr'),
           keywords: ["alignment", "center", "left"],
         },
         {
           id: "line-numbers",
-          title: "Line numbers",
-          description: "Show editor gutter numbers.",
+          title: tr('settings.lineNumbers'),
+          description: tr('settings.showEditorGutterNumbers'),
           keywords: ["numbers", "gutter", "relative", "absolute"],
         },
         {
           id: "line-number-position",
-          title: "Line number position",
+          title: tr('settings.lineNumberPosition'),
           description:
-            "Place the line-number gutter next to the text or at the editor edge.",
+            tr('settings.placeTheLineNumberGutterNextTo'),
           keywords: ["numbers", "gutter", "position", "edge", "text", "align"],
         },
       ],
       content: (
         <div className="space-y-6">
           <Section
-            title="Fonts"
-            description="Separate the app chrome, reading text, and code treatment."
+            title={tr('settings.fonts')}
+            description={tr('settings.separateTheAppChromeReadingTextAnd')}
           >
-            <FontRow
-              label="Interface font"
-              description="Used for the sidebar, menus, and window chrome."
+            <PreferenceRow settingId="interface-font"><FontRow
+              label={tr('settings.interfaceFont')}
+              description={tr('settings.usedForTheSidebarMenusAndWindow')}
               value={interfaceFont}
               options={systemFonts}
               settingId="interface-font"
               onChange={setInterfaceFont}
-            />
-            <FontRow
-              label="Text font"
-              description="Used for editing and reading views."
+            /></PreferenceRow>
+            <PreferenceRow settingId="text-font"><FontRow
+              label={tr('settings.textFont')}
+              description={tr('settings.usedForEditingAndReadingViews')}
               value={textFont}
               options={systemFonts}
               settingId="text-font"
               onChange={setTextFont}
-            />
-            <FontRow
-              label="Monospace font"
-              description="Used for code blocks, inline code, and frontmatter."
+            /></PreferenceRow>
+            <PreferenceRow settingId="monospace-font"><FontRow
+              label={tr('settings.monospaceFont')}
+              description={tr('settings.usedForCodeBlocksInlineCodeAnd')}
               value={monoFont}
               options={systemFonts}
               settingId="monospace-font"
               onChange={setMonoFont}
-            />
+            /></PreferenceRow>
           </Section>
 
           <Section
-            title="Layout"
-            description="Tune reading density and how notes sit in the pane."
+            title={tr('settings.layout')}
+            description={tr('settings.tuneReadingDensityAndHowNotesSit')}
           >
-            <SliderRow
-              label="Font size"
-              description="Editor and preview text size."
+            <PreferenceRow settingId="font-size"><SliderRow
+              label={tr('settings.fontSize')}
+              description={tr('settings.editorAndPreviewTextSize')}
               value={editorFontSize}
               min={12}
               max={32}
@@ -3814,10 +4458,10 @@ export function SettingsModal(): JSX.Element {
               unit="px"
               settingId="font-size"
               onChange={setEditorFontSize}
-            />
-            <SliderRow
-              label="Line height"
-              description="Editor and preview line spacing."
+            /></PreferenceRow>
+            <PreferenceRow settingId="line-height"><SliderRow
+              label={tr('settings.lineHeight')}
+              description={tr('settings.editorAndPreviewLineSpacing')}
               value={editorLineHeight}
               min={1.2}
               max={2.4}
@@ -3825,10 +4469,10 @@ export function SettingsModal(): JSX.Element {
               settingId="line-height"
               onChange={setEditorLineHeight}
               format={(v) => v.toFixed(2)}
-            />
-            <SliderRow
-              label="Reading width"
-              description="Maximum width for preview and split-preview content."
+            /></PreferenceRow>
+            <PreferenceRow settingId="reading-width"><SliderRow
+              label={tr('settings.readingWidth')}
+              description={tr('settings.maximumWidthForPreviewAndSplitPreview')}
               value={previewMaxWidth}
               min={640}
               max={1600}
@@ -3836,10 +4480,10 @@ export function SettingsModal(): JSX.Element {
               unit="px"
               settingId="reading-width"
               onChange={setPreviewMaxWidth}
-            />
-            <SliderRow
-              label="Editor width"
-              description="Caps and centers the editor column so lines do not stretch edge-to-edge on large windows."
+            /></PreferenceRow>
+            <PreferenceRow settingId="editor-width"><SliderRow
+              label={tr('settings.editorWidth')}
+              description={tr('settings.capsAndCentersTheEditorColumnSo')}
               value={editorMaxWidth}
               min={640}
               max={1600}
@@ -3847,42 +4491,42 @@ export function SettingsModal(): JSX.Element {
               unit="px"
               settingId="editor-width"
               onChange={setEditorMaxWidth}
-            />
-            <SegmentedRow
-              label="Content alignment"
-              description="Center note content within the column or left-align it to the pane edge."
+            /></PreferenceRow>
+            <PreferenceRow settingId="content-alignment"><SegmentedRow
+              label={tr('settings.contentAlignment')}
+              description={tr('settings.centerNoteContentWithinTheColumnOr')}
               value={contentAlign}
               settingId="content-alignment"
               options={[
-                { value: "center", label: "Center" },
-                { value: "left", label: "Left" },
+                { value: "center", label: tr('settings.center') },
+                { value: "left", label: tr('settings.left') },
               ]}
               onChange={(next) => setContentAlign(next)}
-            />
-            <SegmentedRow
-              label="Line numbers"
-              description="Show editor gutter numbers. Relative uses Vim-style numbering with the current line shown normally."
+            /></PreferenceRow>
+            <PreferenceRow settingId="line-numbers"><SegmentedRow
+              label={tr('settings.lineNumbers')}
+              description={tr('settings.showEditorGutterNumbersRelativeUsesVim')}
               value={lineNumberMode}
               settingId="line-numbers"
               options={[
-                { value: "off", label: "Off" },
-                { value: "absolute", label: "Absolute" },
-                { value: "relative", label: "Relative" },
+                { value: "off", label: tr('settings.off') },
+                { value: "absolute", label: tr('settings.absolute') },
+                { value: "relative", label: tr('settings.relative') },
               ]}
               onChange={(next) => setLineNumberMode(next)}
-            />
+            /></PreferenceRow>
             {lineNumberMode !== "off" && (
-              <SegmentedRow
-                label="Line number position"
-                description="With centered content, keep the numbers next to the text column or pin them to the editor's left edge."
+              <PreferenceRow settingId="line-number-position"><SegmentedRow
+                label={tr('settings.lineNumberPosition')}
+                description={tr('settings.withCenteredContentKeepTheNumbersNext')}
                 value={lineNumberPosition}
                 settingId="line-number-position"
                 options={[
-                  { value: "text", label: "Next to text" },
-                  { value: "edge", label: "Editor edge" },
+                  { value: "text", label: tr('settings.nextToText') },
+                  { value: "edge", label: tr('settings.editorEdge') },
                 ]}
                 onChange={(next) => setLineNumberPosition(next)}
-              />
+              /></PreferenceRow>
             )}
           </Section>
         </div>
@@ -3892,9 +4536,9 @@ export function SettingsModal(): JSX.Element {
       ? [
           {
             id: "cloud" as const,
-            title: "Cloud",
+            title: tr('settings.cloud'),
             description:
-              "Connect your account, review plan access, and sync this vault.",
+              tr('settings.connectYourAccountReviewPlanAccessAnd'),
             keywords: [
               "cloud",
               "account",
@@ -3906,23 +4550,23 @@ export function SettingsModal(): JSX.Element {
             searchItems: [
               {
                 id: "cloud-account",
-                title: "ZenNotes Cloud account",
+                title: tr('settings.zennotesCloudAccount'),
                 description:
-                  "Connect or disconnect this app from ZenNotes Cloud.",
+                  tr('settings.connectOrDisconnectThisAppFromZenNotes'),
                 keywords: ["login", "sign in", "account", "device"],
               },
               {
                 id: "cloud-plan",
-                title: "Cloud plan access",
+                title: tr('settings.cloudPlanAccess'),
                 description:
-                  "See whether sync, backup, and publishing are included.",
+                  tr('settings.seeWhetherSyncBackupAndPublishingAre'),
                 keywords: ["subscription", "entitlement", "features"],
               },
               {
                 id: "cloud-encryption",
-                title: "End-to-end encryption",
+                title: tr('settings.endToEndEncryption'),
                 description:
-                  "Encrypt Cloud vaults with a passphrase only you know, and unlock this device.",
+                  tr('settings.encryptCloudVaultsWithAPassphraseOnly'),
                 keywords: [
                   "encryption",
                   "e2ee",
@@ -3935,8 +4579,8 @@ export function SettingsModal(): JSX.Element {
               },
               {
                 id: "cloud-vault",
-                title: "Cloud vault link",
-                description: "Link this local vault and run a manual sync.",
+                title: tr('settings.cloudVaultLink'),
+                description: tr('settings.linkThisLocalVaultAndRunA'),
                 keywords: ["sync", "link", "create", "conflict", "encrypt"],
               },
             ],
@@ -3948,7 +4592,7 @@ export function SettingsModal(): JSX.Element {
                     !!vault &&
                     vault.temporary !== true
                   }
-                  localVaultName={vault?.name ?? "My notes"}
+                  localVaultName={vault?.name ?? tr('settings.myNotes')}
                   revealVault={cloudVaultReveal}
                   onVaultRevealed={settleCloudVaultReveal}
                 />
@@ -3959,45 +4603,45 @@ export function SettingsModal(): JSX.Element {
       : []),
     {
       id: "vault",
-      title: "Vault",
+      title: tr('settings.vault'),
       description:
-        "Vault location, note organization, periodic notes, and folder labels.",
+        tr('settings.vaultLocationNoteOrganizationPeriodicNotesAnd'),
       keywords: ["folder", "root", "location", "open vault", "change"],
       searchItems: [
         {
           id: "vault-location",
-          title: "Vault location",
+          title: tr('settings.vaultLocation'),
           description:
-            "ZenNotes reads markdown directly from the selected vault folder.",
+            tr('settings.zennotesReadsMarkdownDirectlyFromTheSelected'),
           keywords: ["folder", "root", "location", "open vault", "change"],
         },
         {
           id: "vault-name",
-          title: "Vault name",
+          title: tr('settings.vaultName'),
           description:
-            "What the sidebar and the vault switcher call this vault; the folder keeps its own name.",
+            tr('settings.whatTheSidebarAndTheVaultSwitcher'),
           keywords: ["vault name", "display name", "rename vault", "rename", "title", "label", "switcher"],
         },
         {
           id: "saved-remote-workspaces",
-          title: "Saved Remote Workspaces",
+          title: tr('settings.savedRemoteWorkspaces'),
           description:
-            "Keep multiple ZenNotes servers and vaults ready to reconnect.",
+            tr('settings.keepMultipleZenNotesServersAndVaultsReady'),
           keywords: ["remote", "server", "workspace", "connect"],
           available: supportsRemoteWorkspace,
         },
         {
           id: "primary-notes-location",
-          title: "Primary notes location",
+          title: tr('settings.primaryNotesLocation'),
           description:
-            "Choose whether ZenNotes treats `inbox/` as the main notes area or uses the vault root directly.",
+            tr('settings.chooseWhetherZenNotesTreatsInboxAsThe'),
           keywords: ["primary notes", "inbox", "vault root"],
         },
         {
           id: "drawings-location",
-          title: "Default drawings location",
+          title: tr('settings.defaultDrawingsLocation'),
           description:
-            "Where new Excalidraw drawings are created: your primary notes area, the active note's folder, or a folder you name.",
+            tr('settings.whereNewExcalidrawDrawingsAreCreatedYour'),
           keywords: [
             "drawings",
             "drawing folder",
@@ -4008,9 +4652,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "databases-location",
-          title: "Default databases location",
+          title: tr('settings.defaultDatabasesLocation'),
           description:
-            "Where new databases are created: your primary notes area, the active note's folder, or a folder you name.",
+            tr('settings.whereNewDatabasesAreCreatedYourPrimary'),
           keywords: [
             "databases",
             "database folder",
@@ -4021,9 +4665,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "tasks-location",
-          title: "Default tasks location",
+          title: tr('settings.defaultTasksLocation'),
           description:
-            "Where new task files are created: your primary notes area, the active note's folder, or a folder you name.",
+            tr('settings.whereNewTaskFilesAreCreatedYour'),
           keywords: [
             "tasks",
             "task folder",
@@ -4036,9 +4680,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "view-settings-scope",
-          title: "View settings",
+          title: tr('settings.viewSettings'),
           description:
-            "Apply note-list & view preferences (sort, grouping, the Tasks view) the same everywhere, or independently per vault.",
+            tr('settings.applyNoteListViewPreferencesSortGrouping'),
           keywords: [
             "view",
             "per vault",
@@ -4051,35 +4695,35 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "enable-daily-notes",
-          title: "Enable daily notes",
+          title: tr('settings.enableDailyNotes'),
           description:
-            "Adds a dedicated daily-notes workflow without changing ordinary note creation.",
+            tr('settings.addsADedicatedDailyNotesWorkflowWithout'),
           keywords: ["daily notes"],
         },
         {
           id: "daily-notes-directory",
-          title: "Daily notes directory pattern",
-          description: "Stored inside your primary notes area.",
+          title: tr('settings.dailyNotesDirectoryPattern'),
+          description: tr('settings.storedInsideYourPrimaryNotesArea'),
           keywords: ["daily notes", "directory", "folder", "pattern", "date"],
         },
         {
           id: "daily-note-title-pattern",
-          title: "Daily note naming pattern",
-          description: "Used as the daily note title and filename.",
+          title: tr('settings.dailyNoteNamingPattern'),
+          description: tr('settings.usedAsTheDailyNoteTitleAnd'),
           keywords: ["daily notes", "title", "filename", "pattern", "date"],
         },
         {
           id: "daily-note-locale",
-          title: "Daily note locale",
+          title: tr('settings.dailyNoteLocale'),
           description:
-            "Used for localized month and weekday names in daily note patterns.",
+            tr('settings.usedForLocalizedMonthAndWeekdayNames'),
           keywords: ["daily notes", "locale", "month", "weekday", "pattern"],
         },
         {
           id: "daily-note-pattern-support",
-          title: "Supported date note pattern tokens",
+          title: tr('settings.supportedDateNotePatternTokens'),
           description:
-            "Reference for supported date tokens, quoted literals, and example outputs.",
+            tr('settings.referenceForSupportedDateTokensQuotedLiterals'),
           keywords: [
             "daily notes",
             "weekly notes",
@@ -4094,9 +4738,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "daily-note-pattern-reset",
-          title: "Reset daily note patterns to defaults",
+          title: tr('settings.resetDailyNotePatternsToDefaults'),
           description:
-            "Restore the daily directory, naming, and locale patterns to their defaults.",
+            tr('settings.restoreTheDailyDirectoryNamingAndLocale'),
           keywords: [
             "daily notes",
             "reset",
@@ -4108,21 +4752,21 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "open-todays-daily-note",
-          title: "Open today's daily note",
-          description: "Opens today's note if it exists, otherwise creates it.",
+          title: tr('settings.openTodaySDailyNote'),
+          description: tr('settings.opensTodaySNoteIfItExists'),
           keywords: ["daily notes", "today"],
         },
         {
           id: "daily-notes-template",
-          title: "Daily note template",
-          description: "Template applied when a daily note is created.",
+          title: tr('settings.dailyNoteTemplate'),
+          description: tr('settings.templateAppliedWhenADailyNoteIs'),
           keywords: ["daily notes", "template"],
         },
         {
           id: "daily-notes-tasks-due-on-date",
-          title: "Tasks are due on the note's date",
+          title: tr('settings.tasksAreDueOnTheNoteS'),
           description:
-            "A task written in a daily note shows on the calendar for that day, without typing a due date.",
+            tr('settings.aTaskWrittenInADailyNote'),
           keywords: [
             "daily notes",
             "tasks",
@@ -4135,9 +4779,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "daily-notes-rollover",
-          title: "Roll over unfinished tasks to today",
+          title: tr('settings.rollOverUnfinishedTasksToToday'),
           description:
-            "When today's daily note opens, move every unchecked task from past daily notes into it.",
+            tr('settings.whenTodaySDailyNoteOpensMove'),
           keywords: [
             "daily notes",
             "rollover",
@@ -4152,15 +4796,15 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "enable-weekly-notes",
-          title: "Enable weekly notes",
+          title: tr('settings.enableWeeklyNotes'),
           description:
-            "Adds a dedicated weekly-notes workflow alongside daily notes.",
+            tr('settings.addsADedicatedWeeklyNotesWorkflowAlongside'),
           keywords: ["weekly notes"],
         },
         {
           id: "weekly-notes-directory",
-          title: "Weekly notes directory pattern",
-          description: "Stored inside your primary notes area.",
+          title: tr('settings.weeklyNotesDirectoryPattern'),
+          description: tr('settings.storedInsideYourPrimaryNotesArea'),
           keywords: [
             "weekly notes",
             "directory",
@@ -4172,8 +4816,8 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "weekly-note-title-pattern",
-          title: "Weekly note naming pattern",
-          description: "Used as the weekly note title and filename.",
+          title: tr('settings.weeklyNoteNamingPattern'),
+          description: tr('settings.usedAsTheWeeklyNoteTitleAnd'),
           keywords: [
             "weekly notes",
             "title",
@@ -4185,16 +4829,16 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "weekly-note-locale",
-          title: "Weekly note locale",
+          title: tr('settings.weeklyNoteLocale'),
           description:
-            "Used for localized month and weekday names in weekly note patterns.",
+            tr('settings.usedForLocalizedMonthAndWeekdayNames2'),
           keywords: ["weekly notes", "locale", "month", "weekday", "pattern"],
         },
         {
           id: "weekly-note-pattern-support",
-          title: "Supported date note pattern tokens",
+          title: tr('settings.supportedDateNotePatternTokens'),
           description:
-            "Reference for supported date tokens, ISO week tokens, quoted literals, and example outputs.",
+            tr('settings.referenceForSupportedDateTokensISOWeek'),
           keywords: [
             "weekly notes",
             "pattern",
@@ -4207,9 +4851,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "weekly-note-pattern-reset",
-          title: "Reset weekly note patterns to defaults",
+          title: tr('settings.resetWeeklyNotePatternsToDefaults'),
           description:
-            "Restore the weekly directory, naming, and locale patterns to their defaults.",
+            tr('settings.restoreTheWeeklyDirectoryNamingAndLocale'),
           keywords: [
             "weekly notes",
             "reset",
@@ -4221,28 +4865,28 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "weekly-notes-template",
-          title: "Weekly note template",
-          description: "Template applied when a weekly note is created.",
+          title: tr('settings.weeklyNoteTemplate'),
+          description: tr('settings.templateAppliedWhenAWeeklyNoteIs'),
           keywords: ["weekly notes", "template"],
         },
         {
           id: "open-this-week-note",
-          title: "Open this week's note",
+          title: tr('settings.openThisWeekSNote'),
           description:
-            "Opens this week's note if it exists, otherwise creates it.",
+            tr('settings.opensThisWeekSNoteIfIt'),
           keywords: ["weekly notes", "this week"],
         },
         {
           id: "enable-monthly-notes",
-          title: "Enable monthly notes",
+          title: tr('settings.enableMonthlyNotes'),
           description:
-            "Adds a dedicated monthly-notes workflow alongside daily and weekly notes.",
+            tr('settings.addsADedicatedMonthlyNotesWorkflowAlongside'),
           keywords: ["monthly notes", "month", "review", "reflection"],
         },
         {
           id: "monthly-notes-directory",
-          title: "Monthly notes directory pattern",
-          description: "Stored inside your primary notes area.",
+          title: tr('settings.monthlyNotesDirectoryPattern'),
+          description: tr('settings.storedInsideYourPrimaryNotesArea'),
           keywords: [
             "monthly notes",
             "directory",
@@ -4254,8 +4898,8 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "monthly-note-title-pattern",
-          title: "Monthly note naming pattern",
-          description: "Used as the monthly note title and filename.",
+          title: tr('settings.monthlyNoteNamingPattern'),
+          description: tr('settings.usedAsTheMonthlyNoteTitleAnd'),
           keywords: [
             "monthly notes",
             "title",
@@ -4267,16 +4911,16 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "monthly-note-locale",
-          title: "Monthly note locale",
+          title: tr('settings.monthlyNoteLocale'),
           description:
-            "Used for localized month names in monthly note patterns.",
+            tr('settings.usedForLocalizedMonthNamesInMonthly'),
           keywords: ["monthly notes", "locale", "month", "pattern"],
         },
         {
           id: "monthly-note-pattern-support",
-          title: "Supported date note pattern tokens",
+          title: tr('settings.supportedDateNotePatternTokens'),
           description:
-            "Reference for supported date tokens, quoted literals, and example outputs.",
+            tr('settings.referenceForSupportedDateTokensQuotedLiterals'),
           keywords: [
             "monthly notes",
             "pattern",
@@ -4289,9 +4933,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "monthly-note-pattern-reset",
-          title: "Reset monthly note patterns to defaults",
+          title: tr('settings.resetMonthlyNotePatternsToDefaults'),
           description:
-            "Restore the monthly directory, naming, and locale patterns to their defaults.",
+            tr('settings.restoreTheMonthlyDirectoryNamingAndLocale'),
           keywords: [
             "monthly notes",
             "reset",
@@ -4303,22 +4947,22 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "monthly-notes-template",
-          title: "Monthly note template",
-          description: "Template applied when a monthly note is created.",
+          title: tr('settings.monthlyNoteTemplate'),
+          description: tr('settings.templateAppliedWhenAMonthlyNoteIs'),
           keywords: ["monthly notes", "template"],
         },
         {
           id: "open-this-month-note",
-          title: "Open this month's note",
+          title: tr('settings.openThisMonthSNote'),
           description:
-            "Opens this month's note if it exists, otherwise creates it.",
+            tr('settings.opensThisMonthSNoteIfIt'),
           keywords: ["monthly notes", "this month"],
         },
         {
           id: "auto-calendar-panel",
-          title: "Show calendar in daily & weekly notes",
+          title: tr('settings.showCalendarInDailyWeeklyNotes'),
           description:
-            "Auto-open a calendar panel on the right while viewing a daily or weekly note.",
+            tr('settings.autoOpenACalendarPanelOnThe'),
           keywords: [
             "calendar",
             "daily notes",
@@ -4329,52 +4973,52 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "calendar-week-start",
-          title: "Calendar starts week on",
-          description: "Which weekday the calendar grid begins with.",
+          title: tr('settings.calendarStartsWeekOn'),
+          description: tr('settings.whichWeekdayTheCalendarGridBeginsWith'),
           keywords: ["calendar", "week start", "monday", "sunday", "locale"],
         },
         {
           id: "calendar-week-numbers",
-          title: "Show week numbers",
-          description: "Display the ISO week-number column in the calendar.",
+          title: tr('settings.showWeekNumbers'),
+          description: tr('settings.displayTheISOWeekNumberColumnIn'),
           keywords: ["calendar", "week numbers", "iso week", "weekly notes"],
         },
         {
           id: "inbox-label",
-          title: "Inbox label",
+          title: tr('settings.inboxLabel'),
           description:
-            "Shown in the sidebar, breadcrumbs, commands, and note actions.",
+            tr('settings.shownInTheSidebarBreadcrumbsCommandsAnd'),
           keywords: ["system folders", "folder label"],
         },
         {
           id: "quick-notes-label",
-          title: "Quick Notes label",
-          description: "Display name for the quick-capture area.",
+          title: tr('settings.quickNotesLabel'),
+          description: tr('settings.displayNameForTheQuickCaptureArea'),
           keywords: ["system folders", "folder label", "quick"],
         },
         {
           id: "archive-label",
-          title: "Archive label",
-          description: "Display name for cold-storage notes.",
+          title: tr('settings.archiveLabel'),
+          description: tr('settings.displayNameForColdStorageNotes'),
           keywords: ["system folders", "folder label"],
         },
         {
           id: "trash-label",
-          title: "Trash label",
-          description: "Display name for deleted-note recovery.",
+          title: tr('settings.trashLabel'),
+          description: tr('settings.displayNameForDeletedNoteRecovery'),
           keywords: ["system folders", "folder label"],
         },
         {
           id: "tasks-label",
-          title: "Tasks label",
-          description: "Display name for the vault-wide Tasks view.",
+          title: tr('settings.tasksLabel'),
+          description: tr('settings.displayNameForTheVaultWideTasks'),
           keywords: ["system folders", "tasks", "todos", "goals", "rename"],
         },
         {
           id: "inbox-path",
-          title: "Inbox path",
+          title: tr('settings.inboxPath'),
           description:
-            "The top-level folder that holds the main notes area. Empty uses `inbox`.",
+            tr('settings.theTopLevelFolderThatHoldsThe'),
           keywords: [
             "system folders",
             "folder path",
@@ -4385,9 +5029,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "quick-path",
-          title: "Quick Notes path",
+          title: tr('settings.quickNotesPath'),
           description:
-            "The top-level folder that holds Quick Notes. Empty uses `quick`.",
+            tr('settings.theTopLevelFolderThatHoldsQuick'),
           keywords: [
             "system folders",
             "folder path",
@@ -4398,9 +5042,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "archive-path",
-          title: "Archive path",
+          title: tr('settings.archivePath'),
           description:
-            "The top-level folder that holds archived notes. Empty uses `archive`.",
+            tr('settings.theTopLevelFolderThatHoldsArchived'),
           keywords: [
             "system folders",
             "folder path",
@@ -4411,9 +5055,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "trash-path",
-          title: "Trash path",
+          title: tr('settings.trashPath'),
           description:
-            "The top-level folder that holds deleted notes. Empty uses `trash`.",
+            tr('settings.theTopLevelFolderThatHoldsDeleted'),
           keywords: [
             "system folders",
             "folder path",
@@ -4426,14 +5070,14 @@ export function SettingsModal(): JSX.Element {
       subTabs: [
         {
           id: "location",
-          title: "Location",
-          description: "Where this vault lives, plus saved remote connections.",
+          title: tr('settings.location'),
+          description: tr('settings.whereThisVaultLivesPlusSavedRemote'),
           searchIds: ["vault-location", "vault-name", "saved-remote-workspaces"],
           content: (
             <div className="space-y-6">
               <Section
-                title="Location"
-                description="ZenNotes reads markdown directly from the selected vault folder."
+                title={tr('settings.location')}
+                description={tr('settings.zennotesReadsMarkdownDirectlyFromTheSelected')}
               >
                 {/* The buttons are one group that wraps under the label when
                     the row is too narrow (#871). On one unwrapping line, the
@@ -4446,16 +5090,16 @@ export function SettingsModal(): JSX.Element {
                   <div className="min-w-0 flex-1 basis-56">
                     <div className="text-sm font-medium text-ink-900">
                       {workspaceMode === "remote"
-                        ? "Remote workspace"
-                        : "Vault location"}
+                        ? tr('settings.remoteWorkspace')
+                        : tr('settings.vaultLocation')}
                     </div>
                     <div className="mt-1 truncate text-xs text-ink-500">
-                      {vault?.root ?? "No vault selected"}
+                      {vault?.root ?? tr('settings.noVaultSelected')}
                     </div>
                     {workspaceMode === "remote" &&
                       remoteWorkspaceInfo?.baseUrl && (
                         <div className="mt-1 truncate text-xs text-ink-400">
-                          Connected to {remoteWorkspaceInfo.baseUrl}
+                          {tr('settings.connectedTo')} {remoteWorkspaceInfo.baseUrl}
                         </div>
                       )}
                   </div>
@@ -4469,15 +5113,15 @@ export function SettingsModal(): JSX.Element {
                       className="shrink-0 rounded-xl border border-paper-300/70 bg-paper-100/80 px-3.5 py-2 text-xs font-medium text-ink-800 transition-colors hover:bg-paper-200"
                     >
                       {workspaceMode === "remote"
-                        ? "Change Remote Vault…"
-                        : "Change…"}
+                        ? tr('settings.changeRemoteVault')
+                        : tr('settings.change')}
                     </button>
                     {workspaceMode === "remote" && (
                       <button
                         onClick={() => void disconnectRemoteWorkspace()}
                         className="shrink-0 rounded-xl border border-paper-300/70 bg-paper-100/80 px-3.5 py-2 text-xs font-medium text-ink-800 transition-colors hover:bg-paper-200"
                       >
-                        Return to Local Vault
+                        {tr('settings.returnToLocalVault')}
                       </button>
                     )}
                     {workspaceMode === "remote" && (
@@ -4485,7 +5129,7 @@ export function SettingsModal(): JSX.Element {
                         onClick={() => void openVaultPicker()}
                         className="shrink-0 rounded-xl border border-paper-300/70 bg-paper-100/80 px-3.5 py-2 text-xs font-medium text-ink-800 transition-colors hover:bg-paper-200"
                       >
-                        Open Local Vault…
+                        {tr('settings.openLocalVault')}
                       </button>
                     )}
                     {supportsRemoteWorkspace && (
@@ -4493,7 +5137,7 @@ export function SettingsModal(): JSX.Element {
                         onClick={() => void connectRemoteWorkspace()}
                         className="shrink-0 rounded-xl border border-paper-300/70 bg-paper-100/80 px-3.5 py-2 text-xs font-medium text-ink-800 transition-colors hover:bg-paper-200"
                       >
-                        Quick Connect…
+                        {tr('settings.quickConnect')}
                       </button>
                     )}
                   </div>}
@@ -4503,14 +5147,14 @@ export function SettingsModal(): JSX.Element {
                     belong to the server. */}
                 {appInfo.runtime === "web" && vault && (
                   <div className="px-5 py-5" {...settingsSearchTargetProps("vault-name")}>
-                    <div className="text-sm font-medium text-ink-900">Vault name</div>
+                    <div className="text-sm font-medium text-ink-900">{tr('settings.vaultName')}</div>
                     <div className="mt-1 break-words text-xs text-ink-500">{vault.name}</div>
                   </div>
                 )}
                 {appInfo.runtime !== "web" && workspaceMode !== "remote" && vault && !vault.temporary && (
                   <TextInputRow
-                    label="Vault name"
-                    description={`What the sidebar, the vault switcher and the title bar call this vault. The folder stays ${vaultFolderName(vault)} on disk; leave the field empty to use that name.`}
+                    label={tr('settings.vaultName')}
+                    description={tr('settings.whatTheSidebarTheVaultSwitcherAnd', {0: vaultFolderName(vault)})}
                     value={vaultDisplayName}
                     placeholder={vaultFolderName(vault)}
                     settingId="vault-name"
@@ -4522,8 +5166,8 @@ export function SettingsModal(): JSX.Element {
 
               {supportsRemoteWorkspace && (
                 <Section
-                  title="Saved Remote Workspaces"
-                  description="Keep multiple ZenNotes servers and vaults ready to reconnect without re-entering URLs or tokens."
+                  title={tr('settings.savedRemoteWorkspaces')}
+                  description={tr('settings.keepMultipleZenNotesServersAndVaultsReady2')}
                   settingId="saved-remote-workspaces"
                 >
                   <div className="space-y-3 px-5 py-5">
@@ -4531,24 +5175,23 @@ export function SettingsModal(): JSX.Element {
                         instead of squeezing it to a word per line. */}
                     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
                       <div className="min-w-0 flex-1 basis-56 text-xs text-ink-500">
-                        Saved connections can point at different servers or
-                        different vaults on the same server.
+                        {tr('settings.savedConnectionsCanPointAtDifferentServers')}
                       </div>
                       <button
                         type="button"
                         onClick={openCreateRemoteProfile}
                         className="shrink-0 rounded-xl border border-paper-300/70 bg-paper-100/80 px-3.5 py-2 text-xs font-medium text-ink-800 transition-colors hover:bg-paper-200"
                       >
-                        New Remote…
+                        {tr('settings.newRemote')}
                       </button>
                     </div>
                     {remoteWorkspaceProfiles.length === 0 ? (
                       <div className="rounded-xl border border-paper-300/60 bg-paper-50/60 px-4 py-4 text-sm text-ink-500">
-                        No saved remote workspaces yet. Use{" "}
+                        {tr('settings.noSavedRemoteWorkspacesYetUse')}{" "}
                         <span className="font-medium text-ink-700">
-                          Quick Connect…
+                          {tr('settings.quickConnect')}
                         </span>{" "}
-                        once and ZenNotes will remember it here.
+                        {tr('settings.onceAndZenNotesWillRememberItHere')}
                       </div>
                     ) : (
                       <div className="space-y-3">
@@ -4567,7 +5210,7 @@ export function SettingsModal(): JSX.Element {
                                   </div>
                                   {isCurrent && (
                                     <span className="rounded-full border border-emerald-400/25 bg-emerald-500/10 px-2 py-0.5 text-xs text-emerald-700">
-                                      Connected
+                                      {tr('settings.connected')}
                                     </span>
                                   )}
                                 </div>
@@ -4577,7 +5220,7 @@ export function SettingsModal(): JSX.Element {
                                 <div className="mt-1 truncate text-xs text-ink-400">
                                   {profile.vaultPath
                                     ? profile.vaultPath
-                                    : "Vault picked when connecting"}
+                                    : tr('settings.vaultPickedWhenConnecting')}
                                 </div>
                               </div>
                               <div className="flex shrink-0 items-center gap-2">
@@ -4591,7 +5234,7 @@ export function SettingsModal(): JSX.Element {
                                     }
                                     className="rounded-xl border border-paper-300/70 bg-paper-100/80 px-3 py-2 text-xs font-medium text-ink-800 transition-colors hover:bg-paper-200"
                                   >
-                                    Connect
+                                    {tr('settings.connect')}
                                   </button>
                                 )}
                                 <button
@@ -4599,7 +5242,7 @@ export function SettingsModal(): JSX.Element {
                                   onClick={() => openEditRemoteProfile(profile)}
                                   className="rounded-xl border border-paper-300/70 bg-paper-100/80 px-3 py-2 text-xs font-medium text-ink-800 transition-colors hover:bg-paper-200"
                                 >
-                                  Edit
+                                  {tr('settings.edit')}
                                 </button>
                                 <button
                                   type="button"
@@ -4608,7 +5251,7 @@ export function SettingsModal(): JSX.Element {
                                   }
                                   className="rounded-xl border border-paper-300/70 bg-paper-100/80 px-3 py-2 text-xs font-medium text-ink-800 transition-colors hover:bg-paper-200"
                                 >
-                                  Remove
+                                  {tr('settings.remove')}
                                 </button>
                               </div>
                             </div>
@@ -4624,9 +5267,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "notes",
-          title: "Notes",
+          title: tr('settings.notes'),
           description:
-            "Where primary notes live, where new drawings, databases, and tasks are created, and how view preferences apply.",
+            tr('settings.wherePrimaryNotesLiveWhereNewDrawings'),
           searchIds: [
             "primary-notes-location",
             "drawings-location",
@@ -4637,17 +5280,17 @@ export function SettingsModal(): JSX.Element {
           content: (
             <div className="space-y-6">
               <Section
-                title="Primary Notes"
-                description="Choose whether ZenNotes treats `inbox/` as the main notes area or uses the vault root directly for Obsidian-style flat vaults."
+                title={tr('settings.primaryNotes')}
+                description={tr('settings.chooseWhetherZenNotesTreatsInboxAsThe2')}
               >
                 <SegmentedRow
-                  label="Primary notes location"
+                  label={tr('settings.primaryNotesLocation')}
                   description="`Inbox` keeps ZenNotes' original lifecycle structure. `Vault root` surfaces top-level markdown files and folders directly."
                   value={vaultSettings.primaryNotesLocation}
                   settingId="primary-notes-location"
                   options={[
-                    { value: "inbox", label: "Inbox" },
-                    { value: "root", label: "Vault root" },
+                    { value: "inbox", label: tr('settings.inbox') },
+                    { value: "root", label: tr('settings.vaultRoot') },
                   ]}
                   onChange={(primaryNotesLocation) =>
                     void persistVaultSettings({
@@ -4658,18 +5301,18 @@ export function SettingsModal(): JSX.Element {
                 />
               </Section>
               <Section
-                title="New Drawings, Databases & Tasks"
-                description="Where new Excalidraw drawings, databases, and task files are created, so they don't clutter the root of your vault."
+                title={tr('settings.newDrawingsDatabasesTasks')}
+                description={tr('settings.whereNewExcalidrawDrawingsDatabasesAndTask')}
               >
                 <SegmentedRow
-                  label="Default drawings location"
+                  label={tr('settings.defaultDrawingsLocation')}
                   description="`Primary location` uses your primary notes area, `Active note's folder` puts it beside the note you're viewing, `Specific folder` uses a folder you name inside your primary notes area."
                   value={vaultSettings.drawingsLocation?.mode ?? "primary"}
                   settingId="drawings-location"
                   options={[
-                    { value: "primary", label: "Primary location" },
-                    { value: "active-note", label: "Active note's folder" },
-                    { value: "folder", label: "Specific folder" },
+                    { value: "primary", label: tr('settings.primaryLocation') },
+                    { value: "active-note", label: tr('settings.activeNoteSFolder') },
+                    { value: "folder", label: tr('settings.specificFolder') },
                   ]}
                   onChange={(mode) =>
                     void persistVaultSettings({
@@ -4683,8 +5326,8 @@ export function SettingsModal(): JSX.Element {
                 />
                 {vaultSettings.drawingsLocation?.mode === "folder" && (
                   <TextInputRow
-                    label="Drawings folder"
-                    description={`A folder inside your primary notes area, e.g. \`assets/drawings\`. New drawings go to ${specificFolderDestinationLabel(vaultSettings.drawingsLocation?.folder, vaultSettings)}.`}
+                    label={tr('settings.drawingsFolder')}
+                    description={tr('settings.aFolderInsideYourPrimaryNotesArea', {0: specificFolderDestinationLabel(vaultSettings.drawingsLocation?.folder, vaultSettings)})}
                     value={vaultSettings.drawingsLocation?.folder ?? ""}
                     placeholder="assets/drawings"
                     settingId="drawings-folder"
@@ -4701,14 +5344,14 @@ export function SettingsModal(): JSX.Element {
                   />
                 )}
                 <SegmentedRow
-                  label="Default databases location"
-                  description="Same options as drawings, applied to new databases."
+                  label={tr('settings.defaultDatabasesLocation')}
+                  description={tr('settings.sameOptionsAsDrawingsAppliedToNew')}
                   value={vaultSettings.databasesLocation?.mode ?? "primary"}
                   settingId="databases-location"
                   options={[
-                    { value: "primary", label: "Primary location" },
-                    { value: "active-note", label: "Active note's folder" },
-                    { value: "folder", label: "Specific folder" },
+                    { value: "primary", label: tr('settings.primaryLocation') },
+                    { value: "active-note", label: tr('settings.activeNoteSFolder') },
+                    { value: "folder", label: tr('settings.specificFolder') },
                   ]}
                   onChange={(mode) =>
                     void persistVaultSettings({
@@ -4722,8 +5365,8 @@ export function SettingsModal(): JSX.Element {
                 />
                 {vaultSettings.databasesLocation?.mode === "folder" && (
                   <TextInputRow
-                    label="Databases folder"
-                    description={`A folder inside your primary notes area, e.g. \`assets/databases\`. New databases go to ${specificFolderDestinationLabel(vaultSettings.databasesLocation?.folder, vaultSettings)}.`}
+                    label={tr('settings.databasesFolder')}
+                    description={tr('settings.aFolderInsideYourPrimaryNotesArea', {0: specificFolderDestinationLabel(vaultSettings.databasesLocation?.folder, vaultSettings)})}
                     value={vaultSettings.databasesLocation?.folder ?? ""}
                     placeholder="assets/databases"
                     settingId="databases-folder"
@@ -4740,14 +5383,14 @@ export function SettingsModal(): JSX.Element {
                   />
                 )}
                 <SegmentedRow
-                  label="Default tasks location"
-                  description="Where new task files (from `+ New task`, the `a` key, `:newtask`, or the command palette) are created. `New Task in Folder…` and `:newtask <folder>` still override this per task."
+                  label={tr('settings.defaultTasksLocation')}
+                  description={tr('settings.whereNewTaskFilesFromNewTask')}
                   value={vaultSettings.tasksLocation?.mode ?? "primary"}
                   settingId="tasks-location"
                   options={[
-                    { value: "primary", label: "Primary location" },
-                    { value: "active-note", label: "Active note's folder" },
-                    { value: "folder", label: "Specific folder" },
+                    { value: "primary", label: tr('settings.primaryLocation') },
+                    { value: "active-note", label: tr('settings.activeNoteSFolder') },
+                    { value: "folder", label: tr('settings.specificFolder') },
                   ]}
                   onChange={(mode) =>
                     void persistVaultSettings({
@@ -4758,10 +5401,10 @@ export function SettingsModal(): JSX.Element {
                 />
                 {vaultSettings.tasksLocation?.mode === "folder" && (
                   <TextInputRow
-                    label="Tasks folder"
-                    description={`A folder inside your primary notes area, e.g. \`Tasks\` or \`Projects/Inbox\`. New task files go to ${specificFolderDestinationLabel(vaultSettings.tasksLocation?.folder, vaultSettings)}.`}
+                    label={tr('settings.tasksFolder')}
+                    description={tr('settings.aFolderInsideYourPrimaryNotesArea', {0: specificFolderDestinationLabel(vaultSettings.tasksLocation?.folder, vaultSettings)})}
                     value={vaultSettings.tasksLocation?.folder ?? ""}
-                    placeholder="Tasks"
+                    placeholder={tr('settings.tasks')}
                     settingId="tasks-folder"
                     commitOnBlur
                     onChange={(next) =>
@@ -4774,31 +5417,31 @@ export function SettingsModal(): JSX.Element {
                 )}
               </Section>
               <Section
-                title="View settings"
-                description="Whether note-list & view preferences are shared across all vaults or kept per vault."
+                title={tr('settings.viewSettings')}
+                description={tr('settings.whetherNoteListViewPreferencesAreShared')}
               >
-                <SegmentedRow
-                  label="Apply view settings"
+                <PreferenceRow settingId="view-settings-scope"><SegmentedRow
+                  label={tr('settings.applyViewSettings')}
                   description="`Global` uses one set of view preferences (sort order, grouping, the Tasks view, kanban columns, …) everywhere. `Per vault` lets each vault keep its own, saved in its `.zennotes/`."
                   value={viewSettingsScope}
                   settingId="view-settings-scope"
                   options={[
-                    { value: "global", label: "Global" },
-                    { value: "vault", label: "Per vault" },
+                    { value: "global", label: tr('settings.global2') },
+                    { value: "vault", label: tr('settings.perVault') },
                   ]}
                   onChange={(next) =>
                     setViewSettingsScope(next as "global" | "vault")
                   }
-                />
+                /></PreferenceRow>
               </Section>
             </div>
           ),
         },
         {
           id: "periodic",
-          title: "Periodic notes",
+          title: tr('settings.periodicNotes'),
           description:
-            "Daily, weekly, and monthly note workflows, plus the calendar panel.",
+            tr('settings.dailyWeeklyAndMonthlyNoteWorkflowsPlus'),
           searchIds: [
             "enable-daily-notes",
             "daily-notes-directory",
@@ -4833,12 +5476,12 @@ export function SettingsModal(): JSX.Element {
           content: (
             <div className="space-y-6">
               <Section
-                title="Daily Notes"
-                description="Create one note per day with a simple date title and keep them in a dedicated directory."
+                title={tr('settings.dailyNotes')}
+                description={tr('settings.createOneNotePerDayWithA')}
               >
                 <ToggleRow
-                  label="Enable daily notes"
-                  description="Adds a dedicated daily-notes workflow without changing ordinary note creation."
+                  label={tr('settings.enableDailyNotes')}
+                  description={tr('settings.addsADedicatedDailyNotesWorkflowWithout')}
                   value={vaultSettings.dailyNotes.enabled}
                   settingId="enable-daily-notes"
                   onChange={(enabled) =>
@@ -4854,8 +5497,8 @@ export function SettingsModal(): JSX.Element {
                 {vaultSettings.dailyNotes.enabled && (
                   <>
                     <TextInputRow
-                      label="Daily notes directory pattern"
-                      description="Stored inside your primary notes area. The default is `Daily Notes`."
+                      label={tr('settings.dailyNotesDirectoryPattern')}
+                      description={tr('settings.storedInsideYourPrimaryNotesAreaThe')}
                       value={vaultSettings.dailyNotes.directory}
                       placeholder={DEFAULT_DAILY_NOTES_DIRECTORY}
                       settingId="daily-notes-directory"
@@ -4871,8 +5514,8 @@ export function SettingsModal(): JSX.Element {
                       }
                     />
                     <TextInputRow
-                      label="Daily note naming pattern"
-                      description="Used as the daily note title and filename. The default is `yyyy-MM-dd`."
+                      label={tr('settings.dailyNoteNamingPattern')}
+                      description={tr('settings.usedAsTheDailyNoteTitleAnd')}
                       value={
                         vaultSettings.dailyNotes.titlePattern ??
                         DEFAULT_DAILY_NOTE_TITLE_PATTERN
@@ -4891,8 +5534,8 @@ export function SettingsModal(): JSX.Element {
                       }
                     />
                     <TextInputRow
-                      label="Daily note locale"
-                      description="Used for localized month and weekday names. Use `system`, `en-US`, or `pt-BR`."
+                      label={tr('settings.dailyNoteLocale')}
+                      description={tr('settings.usedForLocalizedMonthAndWeekdayNames3')}
                       value={
                         vaultSettings.dailyNotes.locale ??
                         DEFAULT_DAILY_NOTE_LOCALE
@@ -4940,8 +5583,8 @@ export function SettingsModal(): JSX.Element {
                       settingId="daily-note-pattern-support"
                     />
                     <TemplateSelectRow
-                      label="Daily note template"
-                      description="Applied when a daily note is created. None creates a blank note."
+                      label={tr('settings.dailyNoteTemplate')}
+                      description={tr('settings.appliedWhenADailyNoteIsCreated')}
                       value={vaultSettings.dailyNotes.templateId}
                       templates={allTemplates}
                       settingId="daily-notes-template"
@@ -4956,8 +5599,8 @@ export function SettingsModal(): JSX.Element {
                       }
                     />
                     <ToggleRow
-                      label="Tasks are due on the note's date"
-                      description="A task written inside a daily note is due that day automatically, in the Tasks list, board and calendar and on Home, without typing a due date. An explicit `due:YYYY-MM-DD` still wins."
+                      label={tr('settings.tasksAreDueOnTheNoteS')}
+                      description={tr('settings.aTaskWrittenInsideADailyNote')}
                       value={
                         vaultSettings.dailyNotes.tasksDueOnNoteDate !== false
                       }
@@ -4973,8 +5616,8 @@ export function SettingsModal(): JSX.Element {
                       }
                     />
                     <ToggleRow
-                      label="Roll over unfinished tasks to today"
-                      description="When today's daily note opens, move every unchecked task from previous daily notes into it. Checked tasks stay where they are."
+                      label={tr('settings.rollOverUnfinishedTasksToToday')}
+                      description={tr('settings.whenTodaySDailyNoteOpensMove2')}
                       value={
                         vaultSettings.dailyNotes.rolloverUnfinishedTasks ===
                         true
@@ -4996,11 +5639,10 @@ export function SettingsModal(): JSX.Element {
                     >
                       <div className="min-w-0 flex-1 basis-56">
                         <div className="text-sm font-medium text-ink-900">
-                          Open today's daily note
+                          {tr('settings.openTodaySDailyNote')}
                         </div>
                         <div className="mt-1 text-xs leading-5 text-ink-500">
-                          Opens today's note if it exists, otherwise creates it
-                          with a YYYY-MM-DD title.
+                          {tr('settings.opensTodaySNoteIfItExists2')}
                         </div>
                       </div>
                       <button
@@ -5014,7 +5656,7 @@ export function SettingsModal(): JSX.Element {
                             : "cursor-not-allowed border-paper-300/60 bg-paper-100/45 text-ink-400",
                         ].join(" ")}
                       >
-                        Open today
+                        {tr('settings.openToday')}
                       </button>
                     </div>
                   </>
@@ -5022,12 +5664,12 @@ export function SettingsModal(): JSX.Element {
               </Section>
 
               <Section
-                title="Weekly Notes"
-                description="Create one note per ISO week with a configurable title and keep it in a dedicated directory."
+                title={tr('settings.weeklyNotes')}
+                description={tr('settings.createOneNotePerISOWeekWith')}
               >
                 <ToggleRow
-                  label="Enable weekly notes"
-                  description="Adds a dedicated weekly-notes workflow alongside daily notes."
+                  label={tr('settings.enableWeeklyNotes')}
+                  description={tr('settings.addsADedicatedWeeklyNotesWorkflowAlongside')}
                   value={vaultSettings.weeklyNotes.enabled}
                   settingId="enable-weekly-notes"
                   onChange={(enabled) =>
@@ -5043,8 +5685,8 @@ export function SettingsModal(): JSX.Element {
                 {vaultSettings.weeklyNotes.enabled && (
                   <>
                     <TextInputRow
-                      label="Weekly notes directory pattern"
-                      description="Stored inside your primary notes area. The default is `Weekly Notes`."
+                      label={tr('settings.weeklyNotesDirectoryPattern')}
+                      description={tr('settings.storedInsideYourPrimaryNotesAreaThe')}
                       value={vaultSettings.weeklyNotes.directory}
                       placeholder={DEFAULT_WEEKLY_NOTES_DIRECTORY}
                       settingId="weekly-notes-directory"
@@ -5060,8 +5702,8 @@ export function SettingsModal(): JSX.Element {
                       }
                     />
                     <TextInputRow
-                      label="Weekly note naming pattern"
-                      description="Used as the weekly note title and filename. The default is `yyyy-'W'ww`."
+                      label={tr('settings.weeklyNoteNamingPattern')}
+                      description={tr('settings.usedAsTheWeeklyNoteTitleAnd')}
                       value={
                         vaultSettings.weeklyNotes.titlePattern ??
                         DEFAULT_WEEKLY_NOTE_TITLE_PATTERN
@@ -5080,8 +5722,8 @@ export function SettingsModal(): JSX.Element {
                       }
                     />
                     <TextInputRow
-                      label="Weekly note locale"
-                      description="Used for localized month and weekday names. Use `system`, `en-US`, or `pt-BR`."
+                      label={tr('settings.weeklyNoteLocale')}
+                      description={tr('settings.usedForLocalizedMonthAndWeekdayNames3')}
                       value={
                         vaultSettings.weeklyNotes.locale ??
                         DEFAULT_WEEKLY_NOTE_LOCALE
@@ -5129,8 +5771,8 @@ export function SettingsModal(): JSX.Element {
                       settingId="weekly-note-pattern-support"
                     />
                     <TemplateSelectRow
-                      label="Weekly note template"
-                      description="Applied when a weekly note is created. None creates a blank note."
+                      label={tr('settings.weeklyNoteTemplate')}
+                      description={tr('settings.appliedWhenAWeeklyNoteIsCreated')}
                       value={vaultSettings.weeklyNotes.templateId}
                       templates={allTemplates}
                       settingId="weekly-notes-template"
@@ -5150,11 +5792,10 @@ export function SettingsModal(): JSX.Element {
                     >
                       <div className="min-w-0 flex-1 basis-56">
                         <div className="text-sm font-medium text-ink-900">
-                          Open this week's note
+                          {tr('settings.openThisWeekSNote')}
                         </div>
                         <div className="mt-1 text-xs leading-5 text-ink-500">
-                          Opens this week's note if it exists, otherwise creates
-                          it with the configured weekly title pattern.
+                          {tr('settings.opensThisWeekSNoteIfIt2')}
                         </div>
                       </div>
                       <button
@@ -5168,7 +5809,7 @@ export function SettingsModal(): JSX.Element {
                             : "cursor-not-allowed border-paper-300/60 bg-paper-100/45 text-ink-400",
                         ].join(" ")}
                       >
-                        Open this week
+                        {tr('settings.openThisWeek')}
                       </button>
                     </div>
                   </>
@@ -5176,42 +5817,42 @@ export function SettingsModal(): JSX.Element {
                 {(vaultSettings.dailyNotes.enabled ||
                   vaultSettings.weeklyNotes.enabled) && (
                   <>
-                    <ToggleRow
-                      label="Show calendar in daily & weekly notes"
-                      description="Auto-open a calendar panel on the right while viewing a daily or weekly note, for jumping between dates. Toggle it anytime with the calendar icon or the leader-c shortcut."
+                    <PreferenceRow settingId="auto-calendar-panel"><ToggleRow
+                      label={tr('settings.showCalendarInDailyWeeklyNotes')}
+                      description={tr('settings.autoOpenACalendarPanelOnThe')}
                       value={autoCalendarPanel}
                       settingId="auto-calendar-panel"
                       onChange={setAutoCalendarPanel}
-                    />
-                    <SegmentedRow
-                      label="Calendar starts week on"
-                      description="Which weekday the calendar grid begins with."
+                    /></PreferenceRow>
+                    <PreferenceRow settingId="calendar-week-start"><SegmentedRow
+                      label={tr('settings.calendarStartsWeekOn')}
+                      description={tr('settings.whichWeekdayTheCalendarGridBeginsWith')}
                       value={calendarWeekStart}
                       settingId="calendar-week-start"
                       options={[
-                        { value: "monday", label: "Monday" },
-                        { value: "sunday", label: "Sunday" },
-                        { value: "locale", label: "Locale" },
+                        { value: "monday", label: tr('settings.monday') },
+                        { value: "sunday", label: tr('settings.sunday') },
+                        { value: "locale", label: tr('settings.locale') },
                       ]}
                       onChange={setCalendarWeekStart}
-                    />
-                    <ToggleRow
-                      label="Show week numbers"
-                      description="Display the ISO week-number column in the calendar. Click a week number to open or create its weekly note."
+                    /></PreferenceRow>
+                    <PreferenceRow settingId="calendar-week-numbers"><ToggleRow
+                      label={tr('settings.showWeekNumbers')}
+                      description={tr('settings.displayTheISOWeekNumberColumnIn')}
                       value={calendarShowWeekNumbers}
                       settingId="calendar-week-numbers"
                       onChange={setCalendarShowWeekNumbers}
-                    />
+                    /></PreferenceRow>
                   </>
                 )}
               </Section>
               <Section
-                title="Monthly Notes"
-                description="Create one note per calendar month with a configurable title and keep it in a dedicated directory. Handy for monthly reviews and reflections."
+                title={tr('settings.monthlyNotes')}
+                description={tr('settings.createOneNotePerCalendarMonthWith')}
               >
                 <ToggleRow
-                  label="Enable monthly notes"
-                  description="Adds a dedicated monthly-notes workflow alongside daily and weekly notes."
+                  label={tr('settings.enableMonthlyNotes')}
+                  description={tr('settings.addsADedicatedMonthlyNotesWorkflowAlongside')}
                   value={vaultSettings.monthlyNotes.enabled}
                   settingId="enable-monthly-notes"
                   onChange={(enabled) =>
@@ -5227,8 +5868,8 @@ export function SettingsModal(): JSX.Element {
                 {vaultSettings.monthlyNotes.enabled && (
                   <>
                     <TextInputRow
-                      label="Monthly notes directory pattern"
-                      description="Stored inside your primary notes area. The default is `Monthly Notes`."
+                      label={tr('settings.monthlyNotesDirectoryPattern')}
+                      description={tr('settings.storedInsideYourPrimaryNotesAreaThe')}
                       value={vaultSettings.monthlyNotes.directory}
                       placeholder={DEFAULT_MONTHLY_NOTES_DIRECTORY}
                       settingId="monthly-notes-directory"
@@ -5244,8 +5885,8 @@ export function SettingsModal(): JSX.Element {
                       }
                     />
                     <TextInputRow
-                      label="Monthly note naming pattern"
-                      description="Used as the monthly note title and filename. The default is `yyyy-MM`."
+                      label={tr('settings.monthlyNoteNamingPattern')}
+                      description={tr('settings.usedAsTheMonthlyNoteTitleAnd')}
                       value={
                         vaultSettings.monthlyNotes.titlePattern ??
                         DEFAULT_MONTHLY_NOTE_TITLE_PATTERN
@@ -5265,8 +5906,8 @@ export function SettingsModal(): JSX.Element {
                       }
                     />
                     <TextInputRow
-                      label="Monthly note locale"
-                      description="Used for localized month names. Use `system`, `en-US`, or `pt-BR`."
+                      label={tr('settings.monthlyNoteLocale')}
+                      description={tr('settings.usedForLocalizedMonthNamesUseSystem')}
                       value={
                         vaultSettings.monthlyNotes.locale ??
                         DEFAULT_MONTHLY_NOTE_LOCALE
@@ -5314,8 +5955,8 @@ export function SettingsModal(): JSX.Element {
                       settingId="monthly-note-pattern-support"
                     />
                     <TemplateSelectRow
-                      label="Monthly note template"
-                      description="Applied when a monthly note is created. None creates a blank note."
+                      label={tr('settings.monthlyNoteTemplate')}
+                      description={tr('settings.appliedWhenAMonthlyNoteIsCreated')}
                       value={vaultSettings.monthlyNotes.templateId}
                       templates={allTemplates}
                       settingId="monthly-notes-template"
@@ -5335,11 +5976,10 @@ export function SettingsModal(): JSX.Element {
                     >
                       <div className="min-w-0 flex-1 basis-56">
                         <div className="text-sm font-medium text-ink-900">
-                          Open this month's note
+                          {tr('settings.openThisMonthSNote')}
                         </div>
                         <div className="mt-1 text-xs leading-5 text-ink-500">
-                          Opens this month's note if it exists, otherwise
-                          creates it with the configured monthly title pattern.
+                          {tr('settings.opensThisMonthSNoteIfIt2')}
                         </div>
                       </div>
                       <button
@@ -5347,7 +5987,7 @@ export function SettingsModal(): JSX.Element {
                         onClick={() => void openThisMonthMonthlyNote()}
                         className="shrink-0 rounded-xl border border-paper-300/70 bg-paper-100/80 px-3.5 py-2 text-xs font-medium text-ink-800 transition-colors hover:bg-paper-200"
                       >
-                        Open this month
+                        {tr('settings.openThisMonth')}
                       </button>
                     </div>
                   </>
@@ -5358,9 +5998,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "folders",
-          title: "Folders",
+          title: tr('settings.folders'),
           description:
-            "Rename the built-in folders and the Tasks view as they appear in the UI, and choose which folder on disk each system folder uses.",
+            tr('settings.renameTheBuiltInFoldersAndThe'),
           searchIds: [
             "inbox-label",
             "quick-notes-label",
@@ -5375,84 +6015,84 @@ export function SettingsModal(): JSX.Element {
           content: (
             <div className="space-y-6">
               <Section
-                title="System Folders"
-                description="Customize how the built-in folders and the Tasks view are named in the UI. This changes labels only: the internal folder ids stay `inbox`, `quick`, `archive`, and `trash`, even when primary notes live at the vault root."
+                title={tr('settings.systemFolders')}
+                description={tr('settings.customizeHowTheBuiltInFoldersAnd')}
               >
                 <TextInputRow
-                  label="Inbox label"
-                  description="Shown in the sidebar, breadcrumbs, commands, and note actions."
+                  label={tr('settings.inboxLabel')}
+                  description={tr('settings.shownInTheSidebarBreadcrumbsCommandsAnd')}
                   value={systemFolderLabels.inbox ?? ""}
                   placeholder={DEFAULT_SYSTEM_FOLDER_LABELS.inbox}
                   settingId="inbox-label"
                   onChange={(next) => setSystemFolderLabel("inbox", next)}
                 />
                 <TextInputRow
-                  label="Quick Notes label"
-                  description="Display name for the quick-capture area."
+                  label={tr('settings.quickNotesLabel')}
+                  description={tr('settings.displayNameForTheQuickCaptureArea')}
                   value={systemFolderLabels.quick ?? ""}
                   placeholder={DEFAULT_SYSTEM_FOLDER_LABELS.quick}
                   settingId="quick-notes-label"
                   onChange={(next) => setSystemFolderLabel("quick", next)}
                 />
                 <TextInputRow
-                  label="Archive label"
-                  description="Display name for cold-storage notes."
+                  label={tr('settings.archiveLabel')}
+                  description={tr('settings.displayNameForColdStorageNotes')}
                   value={systemFolderLabels.archive ?? ""}
                   placeholder={DEFAULT_SYSTEM_FOLDER_LABELS.archive}
                   settingId="archive-label"
                   onChange={(next) => setSystemFolderLabel("archive", next)}
                 />
                 <TextInputRow
-                  label="Trash label"
-                  description="Display name for deleted-note recovery."
+                  label={tr('settings.trashLabel')}
+                  description={tr('settings.displayNameForDeletedNoteRecovery')}
                   value={systemFolderLabels.trash ?? ""}
                   placeholder={DEFAULT_SYSTEM_FOLDER_LABELS.trash}
                   settingId="trash-label"
                   onChange={(next) => setSystemFolderLabel("trash", next)}
                 />
                 <TextInputRow
-                  label="Tasks label"
-                  description="Display name for the vault-wide Tasks view in the sidebar, tab, title bar, and command palette."
+                  label={tr('settings.tasksLabel')}
+                  description={tr('settings.displayNameForTheVaultWideTasks2')}
                   value={systemFolderLabels.tasks ?? ""}
                   placeholder={DEFAULT_SYSTEM_FOLDER_LABELS.tasks}
                   settingId="tasks-label"
                   onChange={(next) => setSystemFolderLabel("tasks", next)}
                 />
                 <InlineNote>
-                  Current labels:{" "}
+                  {tr('settings.currentLabels')}{" "}
                   {getSystemFolderLabel("quick", systemFolderLabels)},{" "}
                   {getSystemFolderLabel("inbox", systemFolderLabels)},{" "}
                   {getSystemFolderLabel("archive", systemFolderLabels)},{" "}
-                  {getSystemFolderLabel("trash", systemFolderLabels)}, and{" "}
+                  {getSystemFolderLabel("trash", systemFolderLabels)}{tr('settings.and')}{" "}
                   {getSystemFolderLabel("tasks", systemFolderLabels)}.
                 </InlineNote>
               </Section>
               <Section
-                title="Folder Paths"
-                description="Point each system folder at a directory in your vault: one folder name at the top level, not a nested path. Leave empty for the default. Changing a path does not move existing notes."
+                title={tr('settings.folderPaths')}
+                description={tr('settings.pointEachSystemFolderAtADirectory')}
               >
                 <div className="space-y-6">
                   {(
                     [
                       {
                         key: "inbox" as const,
-                        label: "Inbox path",
-                        desc: "Main notes area.",
+                        label: tr('settings.inboxPath'),
+                        desc: tr('settings.mainNotesArea'),
                       },
                       {
                         key: "quick" as const,
-                        label: "Quick Notes path",
-                        desc: "Quick-capture folder.",
+                        label: tr('settings.quickNotesPath'),
+                        desc: tr('settings.quickCaptureFolder'),
                       },
                       {
                         key: "archive" as const,
-                        label: "Archive path",
-                        desc: "Cold-storage notes.",
+                        label: tr('settings.archivePath'),
+                        desc: tr('settings.coldStorageNotes'),
                       },
                       {
                         key: "trash" as const,
-                        label: "Trash path",
-                        desc: "Deleted-note recovery.",
+                        label: tr('settings.trashPath'),
+                        desc: tr('settings.deletedNoteRecovery'),
                       },
                     ] as const
                   ).map(({ key, label, desc }) => (
@@ -5493,7 +6133,7 @@ export function SettingsModal(): JSX.Element {
                     />
                   ))}
                   <InlineNote>
-                    Resolved paths:{" "}
+                    {tr('settings.resolvedPaths')}{" "}
                     {(["inbox", "quick", "archive", "trash"] as const)
                       .map((f) =>
                         resolveFolderPath(f, vaultSettings.systemFolderPaths),
@@ -5510,9 +6150,9 @@ export function SettingsModal(): JSX.Element {
     },
     {
       id: "templates",
-      title: "Templates",
+      title: tr('settings.templates'),
       description:
-        "Built-in templates plus your own. Create a note from any of them with `Space t`, `:template`, or the command palette.",
+        tr('settings.builtInTemplatesPlusYourOwnCreate'),
       keywords: [
         "templates",
         "template",
@@ -5529,14 +6169,14 @@ export function SettingsModal(): JSX.Element {
       searchItems: [
         {
           id: "templates-list",
-          title: "Template library",
-          description: "Browse built-in templates and manage your custom ones.",
+          title: tr('settings.templateLibrary'),
+          description: tr('settings.browseBuiltInTemplatesAndManageYour'),
           keywords: ["templates", "library", "built-in", "custom"],
         },
         {
           id: "templates-new",
-          title: "Create a custom template",
-          description: "Author a new template stored in .zennotes/templates.",
+          title: tr('settings.createACustomTemplate'),
+          description: tr('settings.authorANewTemplateStoredInZennotes'),
           keywords: ["template", "new", "create", "custom"],
           available: supportsCustomTemplates,
         },
@@ -5544,8 +6184,8 @@ export function SettingsModal(): JSX.Element {
       content: (
         <div className="space-y-6">
           <Section
-            title="Templates"
-            description="Pick any of these from the template picker (`Space t`, `:template`). Built-in templates are read-only; your custom ones can be edited or deleted."
+            title={tr('settings.templates')}
+            description={tr('settings.pickAnyOfTheseFromTheTemplate')}
             settingId="templates-list"
           >
             {supportsCustomTemplates ? (
@@ -5555,10 +6195,10 @@ export function SettingsModal(): JSX.Element {
               >
                 <div className="min-w-0 flex-1 basis-56">
                   <div className="text-sm font-medium text-ink-900">
-                    Create a custom template
+                    {tr('settings.createACustomTemplate')}
                   </div>
                   <div className="mt-1 text-xs leading-5 text-ink-500">
-                    Stored as a markdown file in `.zennotes/templates`.
+                    {tr('settings.storedAsAMarkdownFileInZennotes')}
                   </div>
                 </div>
                 <Button
@@ -5567,30 +6207,29 @@ export function SettingsModal(): JSX.Element {
                   onClick={() => setTemplateEditor({})}
                   className="shrink-0"
                 >
-                  New template
+                  {tr('settings.newTemplate')}
                 </Button>
               </div>
             ) : (
               <InlineNote>
-                Custom templates need ZenNotes server 2.46 or later. Update the
-                server and{" "}
+                {tr('settings.customTemplatesNeedZenNotesServer246')}{" "}
                 {workspaceMode === "remote"
                   ? "reconnect this workspace"
                   : "reload"}
-                ; built-in templates still work here.
+                {tr('settings.builtInTemplatesStillWorkHere')}
               </InlineNote>
             )}
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 border-t border-paper-300/40 px-5 py-4">
               <div className="min-w-0 flex-1 basis-56">
                 <div className="text-sm font-medium text-ink-900">
                   {hideBuiltinTemplates
-                    ? "Built-in templates are hidden"
-                    : "Built-in templates"}
+                    ? tr('settings.builtInTemplatesAreHidden')
+                    : tr('settings.builtInTemplates')}
                 </div>
                 <div className="mt-1 text-xs leading-5 text-ink-500">
                   {hideBuiltinTemplates
-                    ? "The shipped templates are hidden from the picker and palette. Your custom ones still show. Restore them anytime."
-                    : "Hide every shipped template from the picker and palette. Your custom templates are unaffected."}
+                    ? tr('settings.theShippedTemplatesAreHiddenFromThe')
+                    : tr('settings.hideEveryShippedTemplateFromThePicker')}
                 </div>
               </div>
               <Button
@@ -5600,8 +6239,8 @@ export function SettingsModal(): JSX.Element {
                 className="shrink-0"
               >
                 {hideBuiltinTemplates
-                  ? "Restore built-in templates"
-                  : "Remove built-in templates"}
+                  ? tr('settings.restoreBuiltInTemplates')
+                  : tr('settings.removeBuiltInTemplates')}
               </Button>
             </div>
             {allTemplates.map((template) => (
@@ -5621,12 +6260,12 @@ export function SettingsModal(): JSX.Element {
                 <div className="flex max-w-full flex-wrap items-center gap-2">
                   {template.builtin && (
                     <span className="rounded-md bg-paper-200 px-2 py-1 text-xs uppercase tracking-wide text-ink-400">
-                      Built-in
+                      {tr('settings.builtIn')}
                     </span>
                   )}
                   {!template.builtin && template.builtinId && (
                     <span className="rounded-md bg-paper-200 px-2 py-1 text-xs uppercase tracking-wide text-ink-400">
-                      Customized
+                      {tr('settings.customized')}
                     </span>
                   )}
                   {template.builtin ? (
@@ -5636,7 +6275,7 @@ export function SettingsModal(): JSX.Element {
                         onClick={() => editBuiltinTemplate(template)}
                         className="rounded-lg border border-paper-300/70 bg-paper-100/80 px-3 py-1.5 text-xs font-medium text-ink-800 hover:bg-paper-200"
                       >
-                        Edit
+                        {tr('settings.edit')}
                       </button>
                     )
                   ) : (
@@ -5646,14 +6285,14 @@ export function SettingsModal(): JSX.Element {
                         onClick={() => void openTemplateEditor(template)}
                         className="rounded-lg border border-paper-300/70 bg-paper-100/80 px-3 py-1.5 text-xs font-medium text-ink-800 hover:bg-paper-200"
                       >
-                        Edit
+                        {tr('settings.edit')}
                       </button>
                       <button
                         type="button"
                         onClick={() => void removeTemplate(template)}
                         className="rounded-lg border border-red-500/30 bg-paper-100/80 px-3 py-1.5 text-xs font-medium text-[rgb(var(--z-red))] hover:bg-red-500/10"
                       >
-                        {template.builtinId ? "Reset" : "Delete"}
+                        {template.builtinId ? tr('settings.reset2') : "Delete"}
                       </button>
                     </>
                   )}
@@ -5668,7 +6307,7 @@ export function SettingsModal(): JSX.Element {
       id: "mcp",
       title: "MCP",
       description:
-        "Expose your vault to Claude Code, Claude Desktop, and Codex via the Model Context Protocol.",
+        tr('settings.exposeYourVaultToClaudeCodeClaude'),
       keywords: [
         "mcp",
         "claude",
@@ -5687,13 +6326,13 @@ export function SettingsModal(): JSX.Element {
           id: "mcp-server",
           title: "MCP server",
           description:
-            "ZenNotes bundles a local MCP server that connected clients use.",
+            tr('settings.zennotesBundlesALocalMCPServerThat'),
           keywords: ["mcp", "server", "runtime", "command"],
         },
         {
           id: "mcp-integrations",
           title: "MCP integrations",
-          description: "Pick the clients you want connected to this vault.",
+          description: tr('settings.pickTheClientsYouWantConnectedTo'),
           keywords: [
             "mcp",
             "claude",
@@ -5707,7 +6346,7 @@ export function SettingsModal(): JSX.Element {
           id: "mcp-server-token",
           title: "MCP server token",
           description:
-            "Let assistants use the auth token of the ZenNotes Server this vault is on.",
+            tr('settings.letAssistantsUseTheAuthTokenOf'),
           keywords: [
             "token",
             "auth",
@@ -5721,9 +6360,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "review-agent-edits",
-          title: "Review agent edits",
+          title: tr('settings.reviewAgentEdits'),
           description:
-            "Keep what a note said before an assistant edits it through MCP, so you can accept or reject each change.",
+            tr('settings.keepWhatANoteSaidBeforeAn'),
           keywords: [
             "review",
             "agent",
@@ -5740,7 +6379,7 @@ export function SettingsModal(): JSX.Element {
           id: "mcp-instructions",
           title: "MCP instructions",
           description:
-            "Edit the system prompt ZenNotes ships to any connected MCP client.",
+            tr('settings.editTheSystemPromptZenNotesShipsTo'),
           keywords: ["mcp", "prompt", "instructions", "system prompt"],
         },
       ],
@@ -5750,7 +6389,7 @@ export function SettingsModal(): JSX.Element {
       id: "cli",
       title: "CLI",
       description:
-        "Install the `zn` command-line tool for terminal workflows, MCP, and launcher integrations like Raycast.",
+        tr('settings.installTheZnCommandLineToolFor'),
       keywords: [
         "cli",
         "command line",
@@ -5770,7 +6409,7 @@ export function SettingsModal(): JSX.Element {
           id: "zen-command-line-tool",
           title: "zn command-line tool",
           description:
-            "Install the `zn` shell command for terminal-based note workflows.",
+            tr('settings.installTheZnShellCommandForTerminal'),
           keywords: [
             "cli",
             "command line",
@@ -5785,27 +6424,27 @@ export function SettingsModal(): JSX.Element {
           id: "cli-updates",
           title: "zn updates",
           description:
-            "The installed `zn` version, the version this ZenNotes ships, and Check for updates.",
+            tr('settings.theInstalledZnVersionTheVersionThis'),
           keywords: ["cli", "zn", "update", "upgrade", "version", "release", "check"],
         },
         {
           id: "cli-auto-update",
-          title: "Update zn automatically",
+          title: tr('settings.updateZnAutomatically'),
           description:
-            "ZenNotes installs new `zn` releases itself after checking their signature.",
+            tr('settings.zennotesInstallsNewZnReleasesItselfAfter'),
           keywords: ["cli", "zn", "update", "upgrade", "version", "release", "automatic"],
         },
         {
           id: "cli-quick-reference",
           title: "CLI quick reference",
-          description: "A handful of the most useful `zn` commands.",
+          description: tr('settings.aHandfulOfTheMostUsefulZn'),
           keywords: ["cli", "help", "commands", "reference"],
         },
         {
           id: "raycast-extension",
-          title: "Raycast Extension",
+          title: tr('settings.raycastExtension'),
           description:
-            "Install the ZenNotes Raycast extension locally from this app.",
+            tr('settings.installTheZenNotesRaycastExtensionLocallyFrom'),
           keywords: ["raycast", "launcher", "extension", "install"],
         },
       ],
@@ -5813,16 +6452,16 @@ export function SettingsModal(): JSX.Element {
     },
     {
       id: "about",
-      title: "About",
+      title: tr('settings.about'),
       description:
-        "App identity, version, updater status, and company information.",
+        tr('settings.appIdentityVersionUpdaterStatusAndCompany'),
       keywords: ["version", "company", "lumary", "about", "logo", "updates"],
       searchItems: [
         {
           id: "zen-notes-version",
-          title: "ZenNotes version",
+          title: tr('settings.zennotesVersion'),
           description:
-            "App identity, current version, and the details to paste into a bug report.",
+            tr('settings.appIdentityCurrentVersionAndTheDetails'),
           keywords: [
             "about",
             "version",
@@ -5836,21 +6475,21 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "updates",
-          title: "Updates",
-          description: "Check GitHub releases for a newer ZenNotes build.",
+          title: tr('settings.updates'),
+          description: tr('settings.checkGitHubReleasesForANewerZenNotes'),
           keywords: ["release", "download", "install", "updater"],
         },
         {
           id: "lumary-labs",
           title: "Lumary Labs",
-          description: "Company and product details.",
+          description: tr('settings.companyAndProductDetails'),
           keywords: ["company", "lumary", "logo"],
         },
         {
           id: "usage-count",
-          title: "Count this copy anonymously",
+          title: tr('settings.countThisCopyAnonymously'),
           description:
-            "Once per install and per update, tell zennotes.org the version, system and install type, with no identifier.",
+            tr('settings.oncePerInstallAndPerUpdateTell'),
           keywords: [
             "privacy",
             "anonymous",
@@ -5864,9 +6503,9 @@ export function SettingsModal(): JSX.Element {
         },
         {
           id: "config-file",
-          title: "Configuration file",
+          title: tr('settings.configurationFile'),
           description:
-            "Locate, copy, or open the plain-text config file you sync across machines.",
+            tr('settings.locateCopyOrOpenThePlainText'),
           keywords: [
             "config",
             "toml",
@@ -5894,7 +6533,7 @@ export function SettingsModal(): JSX.Element {
                 <VersionDetails appInfo={appInfo} />
                 <AppUpdatesCard homepage={appInfo.homepage} />
                 <p className="mx-auto mt-2 max-w-[44rem] text-center">
-                  {appInfo.description}. Visit{" "}
+                  {appInfo.description}{tr('settings.visit')}{" "}
                   <a
                     href="https://lumarylabs.com"
                     target="_blank"
@@ -5903,14 +6542,14 @@ export function SettingsModal(): JSX.Element {
                   >
                     lumarylabs.com
                   </a>{" "}
-                  for company and product details.
+                  {tr('settings.forCompanyAndProductDetails')}
                 </p>
                 <div
                   className="mt-4 flex flex-col items-center gap-1.5 border-t border-paper-300/55 pt-4 text-center"
                   {...settingsSearchTargetProps("lumary-labs")}
                 >
                   <span className="text-xs font-medium uppercase tracking-[0.16em] text-ink-500">
-                    Built by
+                    {tr('settings.builtBy')}
                   </span>
                   <a
                     href="https://lumarylabs.com"
@@ -5937,6 +6576,10 @@ export function SettingsModal(): JSX.Element {
               </div>
             </div>
           </Section>
+          <Section title={t('settings.systemSection')}><div className="flex items-center justify-between p-4">
+            <button onClick={()=>{setSettingsOpen(false); void openHelpView()}}>{t('common.help')}</button>
+            {appInfo.runtime === 'web' && <SignOut/>}
+          </div></Section>
           {appInfo.runtime === "desktop" && <UsageCountSetting />}
           {appInfo.runtime === "desktop" && <ConfigFileSection />}
         </div>
@@ -5944,8 +6587,8 @@ export function SettingsModal(): JSX.Element {
     },
   ];
 
-  const availableCategories = categories.filter((category) =>
-    appInfo.runtime !== "web" || (category.id !== "mcp" && category.id !== "cli")
+  const availableCategories = categories.filter(category=>!globalEdit||!["vault","channels","storage","quota"].includes(category.id)).filter((category) =>
+    ["channels","quota","storage"].includes(category.id) ? !!connected && appInfo.runtime === "web" : appInfo.runtime !== "web" || (category.id !== "mcp" && category.id !== "cli")
   );
   const query = navQuery.trim().toLowerCase();
   const searchResults = getSettingsSearchResults(
@@ -6034,19 +6677,20 @@ export function SettingsModal(): JSX.Element {
   const headerDescription =
     activeSubTabForHeader?.description ??
     visibleCategory?.description ??
-    "Search the navigation on the left to jump to a settings section.";
+    tr('settings.searchTheNavigationOnTheLeftTo');
 
   return (
     <>
       <div
-        className="fixed inset-0 z-modal flex items-start justify-center bg-black/45 px-4 pt-[7vh] backdrop-blur-md"
+        className="fixed inset-0 z-modal flex h-[100dvh] items-center justify-center bg-black/45 p-4 backdrop-blur-md"
         onClick={() => closeSettings()}
       >
+        <PreferenceScope.Provider value={scope}>
         <div
           ref={ref}
           role="dialog"
           aria-modal="true"
-          aria-label="Settings"
+          aria-label={tr('settings.settings')}
           // Tells Settings apart from the dialogs that can open over it: the
           // close shortcut closes Settings only when nothing sits on top.
           data-settings-dialog=""
@@ -6055,7 +6699,7 @@ export function SettingsModal(): JSX.Element {
           // The phone shells page this dialog list-first and read it to open
           // on that page instead of making the person find it again.
           data-settings-target={initialSettingsTarget ?? undefined}
-          className="grid h-[min(92vh,980px)] w-[min(1120px,96vw)] grid-cols-[252px_minmax(0,1fr)] overflow-hidden rounded-3xl border border-paper-300/70 bg-paper-100 shadow-float outline-none"
+          className="grid h-[min(92vh,980px)] max-h-[calc(100dvh-2rem)] w-[min(1120px,96vw)] max-w-full grid-cols-[252px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden rounded-3xl border border-paper-300/70 bg-paper-100 shadow-float outline-none"
           onClick={(e) => e.stopPropagation()}
           onKeyDown={(e) => {
             trapDialogTab(e, ref.current);
@@ -6076,9 +6720,12 @@ export function SettingsModal(): JSX.Element {
           }}
         >
           <aside className="flex min-h-0 flex-col border-r border-paper-300/60 bg-[linear-gradient(180deg,rgba(255,255,255,0.04),rgba(255,255,255,0.01))]">
+            {workspaceScope==='project' && <select aria-label={t('settings.scope')} className="mx-4 mt-3 rounded-lg border border-paper-300 bg-paper-50 px-2 py-1.5 text-sm" value={scope} onChange={event=>setScope(event.target.value as Scope)}>
+              <option value="project">{t('settings.project')}</option><option value="global">{t('settings.global')}</option>
+            </select>}
             <div className="border-b border-paper-300/55 px-4 py-4">
               <div className="text-xs font-medium uppercase tracking-[0.22em] text-ink-500">
-                Settings
+                {tr('settings.settings')}
               </div>
               <div className="mt-3">
                 <label className="relative block">
@@ -6087,7 +6734,7 @@ export function SettingsModal(): JSX.Element {
                     value={navQuery}
                     onChange={(e) => setNavQuery(e.target.value)}
                     onKeyDown={onSearchFieldKeyDown}
-                    placeholder="Search settings…"
+                    placeholder={tr('settings.searchSettings')}
                     className="w-full rounded-xl border border-paper-300/70 bg-paper-50/75 px-3 py-2.5 pl-9 text-sm text-ink-900 outline-none placeholder:text-ink-400 focus:border-accent/45"
                   />
                   <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-ink-400">
@@ -6194,7 +6841,7 @@ export function SettingsModal(): JSX.Element {
                   })}
                   {searchResults.length === 0 && (
                     <div className="rounded-xl border border-dashed border-paper-300/70 px-3 py-4 text-sm text-ink-500">
-                      No settings match your search.
+                      {tr('settings.noSettingsMatchYourSearch')}
                     </div>
                   )}
                 </nav>
@@ -6202,7 +6849,7 @@ export function SettingsModal(): JSX.Element {
             </div>
 
             <div className="border-t border-paper-300/55 px-4 py-3 text-xs leading-5 text-ink-500">
-              Settings save automatically on this device.
+              {tr('settings.settingsSaveAutomaticallyOnThisDevice')}
             </div>
           </aside>
 
@@ -6210,10 +6857,10 @@ export function SettingsModal(): JSX.Element {
             <div className="flex items-start justify-between gap-4 border-b border-paper-300/60 px-7 py-5">
               <div>
                 <div className="text-xs font-medium uppercase tracking-[0.22em] text-ink-500">
-                  {visibleCategory ? visibleCategory.title : "Settings"}
+                  {visibleCategory ? visibleCategory.title : tr('settings.settings')}
                 </div>
                 <h2 className="mt-1 font-serif text-3xl font-semibold leading-tight text-ink-900">
-                  {visibleCategory?.title ?? "Settings"}
+                  {visibleCategory?.title ?? tr('settings.settings')}
                 </h2>
                 <p className="mt-2 max-w-2xl text-sm leading-6 text-ink-500">
                   {headerDescription}
@@ -6225,11 +6872,11 @@ export function SettingsModal(): JSX.Element {
                 onClick={() => closeSettings()}
                 className="shrink-0"
               >
-                Done
+                {tr('settings.done')}
               </Button>
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto px-7 py-6">
+            <div data-settings-body className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-7 pt-6 pb-8">
               {visibleCategory ? (
                 visibleCategory.subTabs ? (
                   <CategorySubTabs
@@ -6250,31 +6897,31 @@ export function SettingsModal(): JSX.Element {
                 )
               ) : (
                 <div className="flex h-full min-h-[280px] items-center justify-center rounded-3xl border border-dashed border-paper-300/70 bg-paper-50/35 px-6 text-center text-sm leading-6 text-ink-500">
-                  Try a broader search term, or clear the search field to browse
-                  every settings section.
+                  {tr('settings.tryABroaderSearchTermOrClear')}
                 </div>
               )}
             </div>
           </div>
         </div>
+        </PreferenceScope.Provider>
       </div>
       {editingRemoteProfile && (
         <RemoteWorkspaceProfileModal
           options={{
             title:
               editingRemoteProfile.mode === "edit"
-                ? "Edit Remote Workspace"
-                : "New Remote Workspace",
+                ? tr('settings.editRemoteWorkspace')
+                : tr('settings.newRemoteWorkspace'),
             description:
               editingRemoteProfile.mode === "edit"
-                ? "Update this saved server and vault connection."
-                : "Save a ZenNotes server so you can reconnect without re-entering the details.",
+                ? tr('settings.updateThisSavedServerAndVaultConnection')
+                : tr('settings.saveAZenNotesServerSoYouCan'),
             initialValue: editingRemoteProfile.value,
             hasStoredCredential: editingRemoteProfile.hasStoredCredential,
             submitLabel:
               editingRemoteProfile.mode === "edit"
-                ? "Save Changes"
-                : "Save Remote",
+                ? tr('settings.saveChanges')
+                : tr('settings.saveRemote'),
           }}
           onSubmit={submitRemoteProfile}
           onCancel={() => setEditingRemoteProfile(null)}
@@ -6302,6 +6949,8 @@ function KeymapSettings({
   onSetBinding: (id: KeymapId, binding: string | null) => void;
   onResetAll: () => void;
 }): JSX.Element {
+  useLiveLocale()
+
   const [query, setQuery] = useState("");
   const [recording, setRecording] = useState<KeymapDefinition | null>(null);
 
@@ -6349,20 +6998,17 @@ function KeymapSettings({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="text-sm font-medium text-ink-900">
-                Shortcut editor
+                {tr('settings.shortcutEditor')}
               </div>
               <div className="mt-1 text-xs leading-5 text-ink-500">
-                Record a new key or sequence for the app’s keyboard-first
-                actions, or unbind one so no key triggers it. Standard
-                accessibility fallbacks like arrows, Enter, and Escape still
-                work.
+                {tr('settings.recordANewKeyOrSequenceFor')}
               </div>
             </div>
             <div className="flex max-w-full flex-wrap items-center gap-2">
               <input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Filter keymaps…"
+                placeholder={tr('settings.filterKeymaps')}
                 className="w-72 max-w-full rounded-xl border border-paper-300/70 bg-paper-100/80 px-4 py-2.5 text-sm text-ink-900 outline-none placeholder:text-ink-400 focus:border-accent/45"
               />
               <button
@@ -6376,7 +7022,7 @@ function KeymapSettings({
                     : "cursor-not-allowed border-paper-300/60 bg-paper-100/45 text-ink-400",
                 ].join(" ")}
               >
-                Reset all
+                {tr('settings.resetAll')}
               </button>
             </div>
           </div>
@@ -6415,20 +7061,20 @@ function KeymapSettings({
                           </span>
                           {inactive && (
                             <span className="rounded-full border border-paper-300/70 bg-paper-100/85 px-2 py-0.5 text-2xs font-medium uppercase tracking-[0.14em] text-ink-500">
-                              {definition.vimOnly ? "Vim only" : "Non-Vim only"}
+                              {definition.vimOnly ? tr('settings.vimOnly') : tr('settings.nonVimOnly')}
                             </span>
                           )}
                           {custom && (
                             <span className="rounded-full border border-accent/25 bg-accent/10 px-2 py-0.5 text-2xs font-medium uppercase tracking-[0.14em] text-accent">
-                              Custom
+                              {tr('settings.custom')}
                             </span>
                           )}
                           {conflict && (
                             <span
                               className="rounded-full border border-danger/35 bg-danger/10 px-2 py-0.5 text-2xs font-medium uppercase tracking-[0.14em] text-danger"
-                              title={`Also bound to “${conflict.title}”. Two global shortcuts on one key means one is ignored. Reassign one to resolve.`}
+                              title={tr('settings.alsoBoundTo0TwoGlobalShortcuts', {0: conflict.title})}
                             >
-                              Conflicts with {conflict.title}
+                              {tr('settings.conflictsWith')} {conflict.title}
                             </span>
                           )}
                         </div>
@@ -6454,7 +7100,7 @@ function KeymapSettings({
                           onClick={() => setRecording(definition)}
                           className="rounded-xl border border-paper-300/70 bg-paper-100/80 px-3 py-1.5 text-xs font-medium text-ink-800 transition-colors hover:bg-paper-200"
                         >
-                          Change…
+                          {tr('settings.change')}
                         </button>
                         <button
                           type="button"
@@ -6462,7 +7108,7 @@ function KeymapSettings({
                           onClick={() =>
                             onSetBinding(definition.id, UNBOUND_BINDING)
                           }
-                          title="Remove the key entirely. Nothing triggers this action until it is rebound or reset."
+                          title={tr('settings.removeTheKeyEntirelyNothingTriggersThis')}
                           className={[
                             "rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors",
                             unbound
@@ -6470,7 +7116,7 @@ function KeymapSettings({
                               : "border-paper-300/70 bg-paper-100/80 text-ink-700 hover:bg-paper-200",
                           ].join(" ")}
                         >
-                          Unbind
+                          {tr('settings.unbind')}
                         </button>
                         <button
                           type="button"
@@ -6483,7 +7129,7 @@ function KeymapSettings({
                               : "cursor-not-allowed border-paper-300/60 bg-paper-100/45 text-ink-400",
                           ].join(" ")}
                         >
-                          Reset
+                          {tr('settings.reset2')}
                         </button>
                       </div>
                     </div>
@@ -6494,7 +7140,7 @@ function KeymapSettings({
           ))}
           {groups.length === 0 && (
             <div className="px-5 py-10 text-center text-sm text-ink-500">
-              No keymaps match your filter.
+              {tr('settings.noKeymapsMatchYourFilter')}
             </div>
           )}
         </div>
@@ -6526,6 +7172,8 @@ function KeymapSettings({
 }
 
 function IgnoredKeysRow({ settingId }: { settingId?: string }): JSX.Element {
+  useLiveLocale()
+
   const ignoredKeys = useStore((s) => s.ignoredKeys);
   const addIgnoredKey = useStore((s) => s.addIgnoredKey);
   const removeIgnoredKey = useStore((s) => s.removeIgnoredKey);
@@ -6564,14 +7212,10 @@ function IgnoredKeysRow({ settingId }: { settingId?: string }): JSX.Element {
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="text-sm font-medium text-ink-900">Ignored keys</div>
+          <div className="text-sm font-medium text-ink-900">{tr('settings.ignoredKeys')}</div>
           <div className="mt-1 text-xs leading-5 text-ink-500">
-            Keys the app never sees. Remappers with tap-hold layers (Kanata,
-            QMK, ZMK) send a harmless extra key with every keystroke, on Linux
-            usually the Katakana/Hiragana key, which reads as KanaMode; each one
-            would otherwise reset a pending <code>jk</code>, <code>dd</code>,
-            leader chord or hint. Also <code>:ignorekey</code> in the editor, or{" "}
-            <code>ignored_keys</code> under <code>[editor]</code> in config.toml.
+            {tr('settings.keysTheAppNeverSeesRemappersWith')} <code>jk</code>, <code>dd</code>{tr('settings.leaderChordOrHintAlso')} <code>:ignorekey</code> {tr('settings.inTheEditorOr')}{" "}
+            <code>ignored_keys</code> {tr('settings.under')} <code>[editor]</code> {tr('settings.inConfigToml')}
           </div>
         </div>
         <Button
@@ -6580,7 +7224,7 @@ function IgnoredKeysRow({ settingId }: { settingId?: string }): JSX.Element {
           data-ignored-keys-record
           onClick={() => setRecording((r) => !r)}
         >
-          {recording ? "Press the key… (Esc cancels)" : "Record a key"}
+          {recording ? tr('settings.pressTheKeyEscCancels') : tr('settings.recordAKey')}
         </Button>
       </div>
       {ignoredKeys.length > 0 && (
@@ -6595,8 +7239,8 @@ function IgnoredKeysRow({ settingId }: { settingId?: string }): JSX.Element {
               <button
                 type="button"
                 onClick={() => removeIgnoredKey(key)}
-                title={`Stop ignoring ${key}`}
-                aria-label={`Stop ignoring ${key}`}
+                title={tr('settings.stopIgnoring0', {0: key})}
+                aria-label={tr('settings.stopIgnoring0', {0: key})}
                 className="rounded-full px-1 text-ink-400 transition-colors hover:bg-paper-300/70 hover:text-ink-800"
               >
                 ×
@@ -6624,6 +7268,8 @@ function KeymapRecorderModal({
   onSave: (binding: string) => void;
   onUnbind: () => void;
 }): JSX.Element {
+  useLiveLocale()
+
   const [binding, setBinding] = useState(currentBinding);
   const mac = isMacPlatform();
   // Block saving a global shortcut that another action already owns (#298).
@@ -6684,7 +7330,7 @@ function KeymapRecorderModal({
 
   const display = binding
     ? formatKeymapBinding(binding, definition.kind)
-    : "Press a key…";
+    : tr('settings.pressAKey');
 
   return createPortal(
     <div className="fixed inset-0 z-toast flex items-center justify-center bg-black/35 px-4 backdrop-blur-sm">
@@ -6700,36 +7346,34 @@ function KeymapRecorderModal({
         <div className="px-5 py-4">
           <div className="rounded-xl border border-paper-300/70 bg-paper-50/80 px-4 py-4">
             <div className="text-xs font-medium uppercase tracking-[0.16em] text-ink-500">
-              Recording
+              {tr('settings.recording')}
             </div>
             <div className="mt-2 text-2xl font-semibold text-ink-900">
               {display}
             </div>
             <div className="mt-2 text-xs leading-5 text-ink-500">
               {definition.kind === "shortcut"
-                ? `Press the shortcut you want; Backspace clears it. ${mac ? "Command" : "Ctrl"}-style chords are saved in the app’s cross-platform format. Unbind leaves the action with no key at all.`
-                : `Press the sequence you want. Backspace removes the last token, and multi-step sequences stop at ${definition.maxTokens ?? 2} key${(definition.maxTokens ?? 2) === 1 ? "" : "s"}. Unbind leaves the action with no key at all.`}
+                ? tr('settings.pressTheShortcutYouWantBackspaceClears', {0: mac ? "Command" : "Ctrl"})
+                : tr('settings.pressTheSequenceYouWantBackspaceRemoves', {0: definition.maxTokens ?? 2, 1: (definition.maxTokens ?? 2) === 1 ? "" : "s"})}
             </div>
           </div>
           {conflict && (
             <div className="mt-3 flex items-start gap-2 rounded-xl border border-danger/35 bg-danger/10 px-3 py-2.5 text-xs leading-5 text-danger">
               <span aria-hidden>⚠</span>
               <span>
-                Already used by{" "}
-                <strong className="font-semibold">{conflict.title}</strong>. Two
-                global shortcuts can’t share a key. Reset or reassign that one
-                first.
+                {tr('settings.alreadyUsedBy')}{" "}
+                <strong className="font-semibold">{conflict.title}</strong>{tr('settings.twoGlobalShortcutsCanTShareA')}
               </span>
             </div>
           )}
           <div className="mt-3 text-xs text-ink-500">
-            Current:{" "}
+            {tr('settings.current')}{" "}
             {isUnboundBinding(currentBinding)
               ? UNBOUND_LABEL
               : formatKeymapBinding(currentBinding, definition.kind)}
           </div>
           <div className="mt-1 text-xs text-ink-500">
-            Default:{" "}
+            {tr('settings.default')}{" "}
             {formatKeymapBinding(
               getDefaultKeymapBinding(definition.id),
               definition.kind,
@@ -6741,7 +7385,7 @@ function KeymapRecorderModal({
             type="button"
             onClick={onUnbind}
             disabled={isUnboundBinding(currentBinding)}
-            title="Save this action with no key at all."
+            title={tr('settings.saveThisActionWithNoKeyAt')}
             className={[
               "rounded-md border px-3 py-1.5 text-xs font-medium transition-colors",
               isUnboundBinding(currentBinding)
@@ -6749,7 +7393,7 @@ function KeymapRecorderModal({
                 : "border-paper-300 bg-paper-100 text-ink-700 hover:bg-paper-200",
             ].join(" ")}
           >
-            Unbind
+            {tr('settings.unbind')}
           </button>
           <div className="flex items-center gap-2">
             <button
@@ -6757,7 +7401,7 @@ function KeymapRecorderModal({
               onClick={onClose}
               className="rounded-md border border-paper-300 bg-paper-100 px-3 py-1.5 text-xs font-medium text-ink-700 transition-colors hover:bg-paper-200"
             >
-              Cancel
+              {tr('settings.cancel')}
             </button>
             <Button
               variant="primary"
@@ -6765,7 +7409,7 @@ function KeymapRecorderModal({
               disabled={!binding || !!conflict}
               onClick={() => onSave(binding)}
             >
-              Save
+              {tr('settings.save')}
             </Button>
           </div>
         </div>
@@ -6866,6 +7510,8 @@ function InlineNote({ children }: { children: React.ReactNode }): JSX.Element {
 /** The lines a bug report needs (OS, engine, install format, remote server),
  *  the same ones `:version` prints in Vim mode, with a one-click copy (#814). */
 function VersionDetails({ appInfo }: { appInfo: ZenAppInfo }): JSX.Element {
+  useLiveLocale()
+
   const workspaceMode = useStore((s) => s.workspaceMode);
   const remoteWorkspaceInfo = useStore((s) => s.remoteWorkspaceInfo);
   const [copied, setCopied] = useState(false);
@@ -6889,22 +7535,22 @@ function VersionDetails({ appInfo }: { appInfo: ZenAppInfo }): JSX.Element {
     <div className="mx-auto mt-4 max-w-[44rem] text-left">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-xs font-medium uppercase tracking-[0.16em] text-ink-500">
-          Version details
+          {tr('settings.versionDetails')}
         </div>
         <Button
           variant="ghost"
-          aria-label="Copy version details"
+          aria-label={tr('settings.copyVersionDetails')}
           onClick={() => setCopied(writeClipboardText(text))}
         >
-          {copied ? "Copied" : "Copy details"}
+          {copied ? tr('settings.copied') : tr('settings.copyDetails')}
         </Button>
       </div>
       <pre className="mt-2 whitespace-pre-wrap break-words rounded-lg border border-paper-300/70 bg-paper-100/70 px-3 py-2 font-mono text-xs leading-5 text-ink-600">
         {text}
       </pre>
       <p className="mt-2 text-xs leading-5 text-ink-500">
-        Paste these into a bug report. In Vim mode, <code>:version</code>{" "}
-        prints the same lines and <code>:version copy</code> copies them.
+        {tr('settings.pasteTheseIntoABugReportIn')} <code>:version</code>{" "}
+        {tr('settings.printsTheSameLinesAnd')} <code>:version copy</code> {tr('settings.copiesThem')}
       </p>
     </div>
   );
@@ -6913,6 +7559,8 @@ function VersionDetails({ appInfo }: { appInfo: ZenAppInfo }): JSX.Element {
 /** Desktop-only: surfaces the on-disk config file so users can find, copy, or
  *  open the plain-text TOML they sync across machines (issue #203). */
 function ConfigFileSection(): JSX.Element {
+  useLiveLocale()
+
   const [configPath, setConfigPath] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
@@ -6929,26 +7577,26 @@ function ConfigFileSection(): JSX.Element {
     platform === "darwin"
       ? "Finder"
       : platform === "win32"
-        ? "File Explorer"
+        ? tr('settings.fileExplorer')
         : "file manager";
 
   return (
     <Section
-      title="Configuration file"
-      description="Your preferences (theme, editor, vim, keymaps, and more) are mirrored to a plain-text TOML file. Sync it across machines with git, stow, or chezmoi; edit it by hand and changes apply live."
+      title={tr('settings.configurationFile')}
+      description={tr('settings.yourPreferencesThemeEditorVimKeymapsAnd')}
       settingId="config-file"
     >
       <div className="flex flex-col gap-3 px-5 py-4">
         <div className="flex flex-wrap items-center gap-2">
           <Button onClick={() => void window.zen.revealConfigFile()}>
-            Reveal in {revealLabel}
+            {tr('settings.revealIn')} {revealLabel}
           </Button>
           {configPath && (
             <Button
               variant="ghost"
               onClick={() => window.zen.clipboardWriteText(configPath)}
             >
-              Copy path
+              {tr('settings.copyPath')}
             </Button>
           )}
         </div>
@@ -6991,11 +7639,13 @@ function DateNotePatternSupportRow({
   kind: "daily" | "weekly" | "monthly";
   settingId?: string;
 }): JSX.Element {
+  useLiveLocale()
+
   const example =
     kind === "daily" ? (
       <>
         <code className="font-mono text-ink-700">yyyy/MM-MMM</code> +{" "}
-        <code className="font-mono text-ink-700">yyyy-MM-dd-EEE</code> creates{" "}
+        <code className="font-mono text-ink-700">yyyy-MM-dd-EEE</code> {tr('settings.creates')}{" "}
         <code className="font-mono text-ink-700">
           2026/06-Jun/2026-06-09-Tue.md
         </code>
@@ -7004,7 +7654,7 @@ function DateNotePatternSupportRow({
     ) : kind === "weekly" ? (
       <>
         <code className="font-mono text-ink-700">yyyy/MM-MMM</code> +{" "}
-        <code className="font-mono text-ink-700">yyyy-'W'ww-EEE</code> creates{" "}
+        <code className="font-mono text-ink-700">yyyy-'W'ww-EEE</code> {tr('settings.creates')}{" "}
         <code className="font-mono text-ink-700">
           2026/06-Jun/2026-W24-Mon.md
         </code>
@@ -7013,7 +7663,7 @@ function DateNotePatternSupportRow({
     ) : (
       <>
         <code className="font-mono text-ink-700">yyyy/MMMM</code> +{" "}
-        <code className="font-mono text-ink-700">yyyy-MM</code> creates{" "}
+        <code className="font-mono text-ink-700">yyyy-MM</code> {tr('settings.creates')}{" "}
         <code className="font-mono text-ink-700">2026/July/2026-07.md</code>.
       </>
     );
@@ -7021,12 +7671,10 @@ function DateNotePatternSupportRow({
   return (
     <div className="px-5 py-4" {...settingsSearchTargetProps(settingId)}>
       <div className="text-sm font-medium text-ink-900">
-        Supported pattern tokens
+        {tr('settings.supportedPatternTokens')}
       </div>
       <div className="mt-1 text-xs leading-5 text-ink-500">
-        Directory and naming patterns support these tokens. Weekly notes render
-        date tokens from the ISO week’s Monday. Wrap literal words in single
-        quotes, for example{" "}
+        {tr('settings.directoryAndNamingPatternsSupportTheseTokens')}{" "}
         <code className="font-mono text-ink-700">
           'Daily Notes'/yyyy/MM-MMM
         </code>
@@ -7057,14 +7705,13 @@ function DateNotePatternSupportRow({
       </dl>
       <div className="mt-4 space-y-1 text-xs leading-5 text-ink-500">
         <div>
-          <span className="font-medium text-ink-700">Example:</span> {example}
+          <span className="font-medium text-ink-700">{tr('settings.example')}</span> {example}
         </div>
         <div>
-          Localized names use the note locale:{" "}
+          {tr('settings.localizedNamesUseTheNoteLocale')}{" "}
           <code className="font-mono text-ink-700">system</code>,{" "}
           <code className="font-mono text-ink-700">en-US</code>,{" "}
-          <code className="font-mono text-ink-700">pt-BR</code>, or another BCP
-          47 locale.
+          <code className="font-mono text-ink-700">pt-BR</code>{tr('settings.orAnotherBCP47Locale')}
         </div>
       </div>
     </div>
@@ -7082,6 +7729,8 @@ function DateNotePatternResetRow({
   onReset: () => void;
   settingId?: string;
 }): JSX.Element {
+  useLiveLocale()
+
   const directory =
     kind === "daily"
       ? DEFAULT_DAILY_NOTES_DIRECTORY
@@ -7107,14 +7756,13 @@ function DateNotePatternResetRow({
     >
       <div className="min-w-0 flex-1 basis-56">
         <div className="text-sm font-medium text-ink-900">
-          Reset to defaults
+          {tr('settings.resetToDefaults')}
         </div>
         <div className="mt-1 text-xs leading-5 text-ink-500">
-          Restore the directory, naming, and locale to{" "}
+          {tr('settings.restoreTheDirectoryNamingAndLocaleTo')}{" "}
           <code className="font-mono text-ink-700">{directory}</code>,{" "}
-          <code className="font-mono text-ink-700">{naming}</code>, and{" "}
-          <code className="font-mono text-ink-700">{locale}</code>. Notes
-          created with the current pattern stay recognized.
+          <code className="font-mono text-ink-700">{naming}</code>{tr('settings.and')}{" "}
+          <code className="font-mono text-ink-700">{locale}</code>{tr('settings.notesCreatedWithTheCurrentPatternStay')}
         </div>
       </div>
       <Button
@@ -7124,7 +7772,7 @@ function DateNotePatternResetRow({
         onClick={onReset}
         className="shrink-0"
       >
-        Reset to defaults
+        {tr('settings.resetToDefaults')}
       </Button>
     </div>
   );
@@ -7140,7 +7788,7 @@ function toElectronAccelerator(binding: string): string {
 }
 
 function formatAcceleratorForDisplay(accelerator: string): string {
-  if (!accelerator) return "Disabled";
+  if (!accelerator) return tr('settings.disabled');
   const mac = isMacPlatform();
   return accelerator
     .split("+")
@@ -7161,6 +7809,8 @@ function formatAcceleratorForDisplay(accelerator: string): string {
 function QuickCaptureHotkeyRow({
   settingId,
 }: { settingId?: string } = {}): JSX.Element {
+  useLiveLocale()
+
   const [current, setCurrent] = useState<string>("");
   const [recording, setRecording] = useState(false);
   const [draft, setDraft] = useState<string>("");
@@ -7206,7 +7856,7 @@ function QuickCaptureHotkeyRow({
         setDraft("");
         setRecording(false);
       } else {
-        setError(result.error ?? `Could not register "${next}"`);
+        setError(result.error ?? tr('settings.couldNotRegister0', {0: next}));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -7224,12 +7874,10 @@ function QuickCaptureHotkeyRow({
       <div className="flex items-center justify-between gap-5">
         <div className="min-w-0">
           <div className="text-sm font-medium text-ink-900">
-            Quick capture hotkey
+            {tr('settings.quickCaptureHotkey')}
           </div>
           <div className="mt-1 text-xs leading-5 text-ink-500">
-            System-wide shortcut to open the floating capture window. Works even
-            when ZenNotes is hidden or another app is focused. Click Record,
-            then press the chord; Esc cancels.
+            {tr('settings.systemWideShortcutToOpenTheFloating2')}
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -7250,7 +7898,7 @@ function QuickCaptureHotkeyRow({
             {recording
               ? draft
                 ? formatAcceleratorForDisplay(draft)
-                : "Press a chord…"
+                : tr('settings.pressAChord')
               : formatAcceleratorForDisplay(display)}
           </button>
           {recording ? (
@@ -7261,7 +7909,7 @@ function QuickCaptureHotkeyRow({
                 onClick={() => void apply(draft)}
                 className="rounded-xl border border-paper-300/70 bg-paper-100/80 px-3 py-1.5 text-sm text-ink-900 hover:border-paper-300 disabled:opacity-50"
               >
-                Save
+                {tr('settings.save')}
               </button>
               <button
                 type="button"
@@ -7271,7 +7919,7 @@ function QuickCaptureHotkeyRow({
                 }}
                 className="rounded-xl border border-paper-300/70 bg-paper-100/80 px-3 py-1.5 text-sm text-ink-900 hover:border-paper-300"
               >
-                Cancel
+                {tr('settings.cancel')}
               </button>
             </>
           ) : (
@@ -7282,7 +7930,7 @@ function QuickCaptureHotkeyRow({
                 onClick={() => void apply("")}
                 className="rounded-xl border border-paper-300/70 bg-paper-100/80 px-3 py-1.5 text-sm text-ink-900 hover:border-paper-300 disabled:opacity-50"
               >
-                Disable
+                {tr('settings.disable')}
               </button>
               <button
                 type="button"
@@ -7290,7 +7938,7 @@ function QuickCaptureHotkeyRow({
                 onClick={() => void apply(DEFAULT_QUICK_CAPTURE_HOTKEY)}
                 className="rounded-xl border border-paper-300/70 bg-paper-100/80 px-3 py-1.5 text-sm text-ink-900 hover:border-paper-300 disabled:opacity-50"
               >
-                Reset
+                {tr('settings.reset2')}
               </button>
             </>
           )}
@@ -7405,6 +8053,8 @@ function TemplateSelectRow({
   settingId?: string;
   onChange: (templateId: string | undefined) => void;
 }): JSX.Element {
+  useLiveLocale()
+
   // A configured template that no longer exists (deleted) shows as missing so
   // the user can pick a replacement; daily/weekly creation falls back to blank.
   // A built-in's id still names it once edited (findTemplate).
@@ -7414,7 +8064,7 @@ function TemplateSelectRow({
     ? "[Missing template]"
     : selected
       ? `${selected.category} · ${selected.name}`
-      : "None (blank note)";
+      : tr('settings.noneBlankNote');
 
   // Custom dropdown (not a native <select>): native popups don't reliably
   // commit a click on Electron/Linux, so picking a template silently failed
@@ -7583,7 +8233,7 @@ function TemplateSelectRow({
                 const isSelected = tpl ? tpl === selected : !value && !missing;
                 const text = tpl
                   ? `${tpl.category} · ${tpl.name}`
-                  : "None (blank note)";
+                  : tr('settings.noneBlankNote');
                 return (
                   <button
                     key={tpl?.id ?? "__none__"}
@@ -7629,6 +8279,8 @@ function FontRow({
   settingId?: string;
   onChange: (next: string | null) => void;
 }): JSX.Element {
+  useLiveLocale()
+
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
@@ -7772,7 +8424,7 @@ function FontRow({
               : undefined,
           }}
         >
-          {value ?? "Default"}
+          {value ?? tr('settings.default2')}
         </span>
         <svg
           width="12"
@@ -7810,7 +8462,7 @@ function FontRow({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={handleKey}
-                placeholder="Search fonts…"
+                placeholder={tr('settings.searchFonts')}
                 className="w-full rounded-lg bg-paper-200 px-2.5 py-2 text-sm text-ink-900 outline-none placeholder:text-ink-400"
               />
             </div>
@@ -7829,13 +8481,13 @@ function FontRow({
                       : "text-ink-700",
                 ].join(" ")}
               >
-                Default
+                {tr('settings.default2')}
               </button>
               {filtered.length === 0 ? (
                 <div className="px-3 py-4 text-center text-xs text-ink-400">
                   {options.length === 0
-                    ? "No fonts available"
-                    : "No fonts match your search"}
+                    ? tr('settings.noFontsAvailable')
+                    : tr('settings.noFontsMatchYourSearch')}
                 </div>
               ) : (
                 filtered.map((f, i) => {
@@ -7994,12 +8646,12 @@ function NumberRow({
 function keepRunningInTrayDescription(platform: string): string {
   const mac = platform === "darwin";
   return [
-    `Closing the last window hides it instead of ${mac ? "closing it" : "quitting"}, and a ZenNotes icon in the ${mac ? "menu bar" : "system tray"} brings it back.`,
-    "Cloud sync and the Quick capture hotkey keep working meanwhile, and the icon shows the sync state.",
+    tr('settings.closingTheLastWindowHidesItInstead', {0: mac ? "closing it" : "quitting", 1: mac ? "menu bar" : "system tray"}),
+    tr('settings.cloudSyncAndTheQuickCaptureHotkey'),
     mac
-      ? "Quit from the icon's menu or with Cmd+Q."
-      : "Quit from the icon's menu, or with Quit ZenNotes in the command palette.",
-    "If your desktop has no tray, open ZenNotes again to bring the window back.",
+      ? tr('settings.quitFromTheIconSMenuOr')
+      : tr('settings.quitFromTheIconSMenuOr'),
+    tr('settings.ifYourDesktopHasNoTrayOpen'),
   ].join(" ");
 }
 
@@ -8065,6 +8717,8 @@ function slugifyStatus(name: string): string {
  *  and remove columns without touching config.toml by hand; changes are written
  *  straight back to the config file (and the per-vault view override). (#354) */
 function KanbanFolderRootRow({ settingId }: { settingId?: string }): JSX.Element {
+  useLiveLocale()
+
   const root = useStore((s) => s.kanbanFolderRoot);
   const setKanbanFolderRoot = useStore((s) => s.setKanbanFolderRoot);
   const [draft, setDraft] = useState(root);
@@ -8076,20 +8730,16 @@ function KanbanFolderRootRow({ settingId }: { settingId?: string }): JSX.Element
   };
   return (
     <div className="px-5 py-4" {...settingsSearchTargetProps(settingId)}>
-      <div className="text-sm font-medium text-ink-900">Group by the folders inside</div>
+      <div className="text-sm font-medium text-ink-900">{tr('settings.groupByTheFoldersInside')}</div>
       <div className="mt-1 text-xs leading-5 text-ink-500">
-        A folder path relative to your notes, such as <code>Projects</code>: its
-        subfolders become the columns, deeper notes roll up to their subfolder,
-        and notes outside it share an “Other folders” column. Leave it empty for
-        one column per note folder. On the board, <code>:folderroot Projects</code>{" "}
-        does the same; <code>kanban_folder_root</code> in config.toml is the
-        file-level key.
+        {tr('settings.aFolderPathRelativeToYourNotes')} <code>{tr('settings.projects')}</code>{tr('settings.itsSubfoldersBecomeTheColumnsDeeperNotes')} <code>:folderroot Projects</code>{" "}
+        {tr('settings.doesTheSame')} <code>kanban_folder_root</code> {tr('settings.inConfigTomlIsTheFileLevel')}
       </div>
       <div className="mt-3 flex items-center gap-2">
         <input
           type="text"
           value={draft}
-          placeholder="Projects"
+          placeholder={tr('settings.projects')}
           spellCheck={false}
           autoComplete="off"
           onChange={(e) => setDraft(e.target.value)}
@@ -8104,7 +8754,7 @@ function KanbanFolderRootRow({ settingId }: { settingId?: string }): JSX.Element
         />
         {root && (
           <Button variant="secondary" size="sm" onClick={() => setKanbanFolderRoot("")}>
-            Clear
+            {tr('settings.clear')}
           </Button>
         )}
       </div>
@@ -8113,6 +8763,8 @@ function KanbanFolderRootRow({ settingId }: { settingId?: string }): JSX.Element
 }
 
 function KanbanStatusesRow({ settingId }: { settingId?: string }): JSX.Element {
+  useLiveLocale()
+
   const statuses = useStore((s) => s.kanbanStatuses);
   const setKanbanStatuses = useStore((s) => s.setKanbanStatuses);
   const [rows, setRows] = useState<string[]>(statuses);
@@ -8148,18 +8800,15 @@ function KanbanStatusesRow({ settingId }: { settingId?: string }): JSX.Element {
   return (
     <div className="px-5 py-4" {...settingsSearchTargetProps(settingId)}>
       <div className="text-sm font-medium text-ink-900">
-        Custom Kanban statuses
+        {tr('settings.customKanbanStatuses')}
       </div>
       <div className="mt-1 text-xs leading-5 text-ink-500">
-        The columns for the Tasks Kanban “Custom status” board, in order. Saved
-        to your config file. Move a task by dragging its card, or focus it and
-        press Shift+H / Shift+L; you never have to type the tokens by hand.
+        {tr('settings.theColumnsForTheTasksKanbanCustom')}
       </div>
       <div className="mt-3 space-y-2">
         {rows.length === 0 && (
           <div className="rounded-md border border-dashed border-paper-300 px-3 py-2 text-xs text-ink-500">
-            No statuses yet. Add your first column below (for example Backlog,
-            In progress, Review, Done).
+            {tr('settings.noStatusesYetAddYourFirstColumn')}
           </div>
         )}
         {rows.map((id, i) => (
@@ -8178,14 +8827,14 @@ function KanbanStatusesRow({ settingId }: { settingId?: string }): JSX.Element {
                   commit(rows);
                 }
               }}
-              aria-label={`Status ${i + 1}`}
+              aria-label={tr('settings.status0', {0: i + 1})}
               className="min-w-0 flex-1 rounded-md border border-paper-300 bg-paper-100 px-2.5 py-1.5 text-sm text-ink-900 outline-none focus:border-accent/60"
             />
             <button
               type="button"
               onClick={() => moveAt(i, -1)}
               disabled={i === 0}
-              aria-label="Move up"
+              aria-label={tr('settings.moveUp')}
               className="rounded-md px-2 py-1 text-xs text-ink-500 hover:bg-paper-200 disabled:opacity-40"
             >
               ↑
@@ -8194,7 +8843,7 @@ function KanbanStatusesRow({ settingId }: { settingId?: string }): JSX.Element {
               type="button"
               onClick={() => moveAt(i, 1)}
               disabled={i === rows.length - 1}
-              aria-label="Move down"
+              aria-label={tr('settings.moveDown')}
               className="rounded-md px-2 py-1 text-xs text-ink-500 hover:bg-paper-200 disabled:opacity-40"
             >
               ↓
@@ -8202,10 +8851,10 @@ function KanbanStatusesRow({ settingId }: { settingId?: string }): JSX.Element {
             <button
               type="button"
               onClick={() => removeAt(i)}
-              aria-label="Remove status"
+              aria-label={tr('settings.removeStatus')}
               className="rounded-md px-2 py-1 text-xs text-ink-500 hover:bg-rose-500/15 hover:text-rose-400"
             >
-              Remove
+              {tr('settings.remove')}
             </button>
           </div>
         ))}
@@ -8220,8 +8869,8 @@ function KanbanStatusesRow({ settingId }: { settingId?: string }): JSX.Element {
               addDraft();
             }
           }}
-          placeholder="New status, e.g. In progress"
-          aria-label="New status name"
+          placeholder={tr('settings.newStatusEGInProgress')}
+          aria-label={tr('settings.newStatusName')}
           data-kanban-status-input=""
           className="min-w-0 flex-1 rounded-md border border-paper-300 bg-paper-100 px-2.5 py-1.5 text-sm text-ink-900 outline-none focus:border-accent/60"
         />
@@ -8230,7 +8879,7 @@ function KanbanStatusesRow({ settingId }: { settingId?: string }): JSX.Element {
           onClick={addDraft}
           className="shrink-0 rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-white hover:opacity-90"
         >
-          Add status
+          {tr('settings.addStatus')}
         </button>
       </div>
     </div>
@@ -8252,6 +8901,8 @@ function TasksFolderListRow({
   list: "includedFolders" | "excludedFolders";
   settingId?: string;
 }): JSX.Element {
+  useLiveLocale()
+
   const folders = useStore(
     (s) => s.vaultSettings.tasks?.[list] ?? NO_TASKS_FOLDERS,
   );
@@ -8273,34 +8924,26 @@ function TasksFolderListRow({
   return (
     <div className="px-5 py-4" {...settingsSearchTargetProps(settingId)}>
       <div className="text-sm font-medium text-ink-900">
-        {included ? "Task folders" : "Folders excluded from Tasks"}
+        {included ? tr('settings.taskFolders') : tr('settings.foldersExcludedFromTasks')}
       </div>
       <div className="mt-1 text-xs leading-5 text-ink-500">
         {included ? (
           <>
-            When this lists folders, only the notes inside them feed the Tasks
-            list, boards, and calendars, and every other checkbox stays a plain
-            checkbox. Leave it empty to collect tasks from the whole vault.
-            Right-click a folder in the sidebar and choose “Use as Task
-            Folder”, or add its vault path here.
+            {tr('settings.whenThisListsFoldersOnlyTheNotes')}
           </>
         ) : (
           <>
-            Notes in these folders never feed the Tasks list, boards, or
-            calendars (their checkboxes stay plain checkboxes), even inside a
-            Task folder. Right-click a folder in the sidebar and choose
-            “Exclude from Tasks”, or add its vault path here.
+            {tr('settings.notesInTheseFoldersNeverFeedThe')}
           </>
         )}{" "}
-        Saved in the vault itself, so the CLI, MCP, and the self-hosted server
-        respect it too.
+        {tr('settings.savedInTheVaultItselfSoThe')}
       </div>
       <div className="mt-3 space-y-2">
         {folders.length === 0 && (
           <div className="rounded-md border border-dashed border-paper-300 px-3 py-2 text-xs text-ink-500">
             {included
-              ? "No Task folders: tasks come from the whole vault."
-              : "No folders excluded. Reading lists and media backlogs are the usual candidates."}
+              ? tr('settings.noTaskFoldersTasksComeFromThe')
+              : tr('settings.noFoldersExcludedReadingListsAndMedia')}
           </div>
         )}
         {folders.map((relDir) => (
@@ -8313,12 +8956,12 @@ function TasksFolderListRow({
               onClick={() => void toggle(relDir)}
               aria-label={
                 included
-                  ? `Stop using ${relDir} as a Task folder`
-                  : `Include ${relDir} in Tasks again`
+                  ? tr('settings.stopUsing0AsATaskFolder', {0: relDir})
+                  : tr('settings.include0InTasksAgain', {0: relDir})
               }
               className="rounded-md px-2 py-1 text-xs text-ink-500 hover:bg-rose-500/15 hover:text-rose-400"
             >
-              Remove
+              {tr('settings.remove')}
             </button>
           </div>
         ))}
@@ -8335,13 +8978,13 @@ function TasksFolderListRow({
           }}
           placeholder={
             included
-              ? "Folder path, e.g. Tasks"
-              : "Folder path, e.g. inbox/Books"
+              ? tr('settings.folderPathEGTasks')
+              : tr('settings.folderPathEGInboxBooks')
           }
           aria-label={
             included
-              ? "Folder path to use as a Task folder"
-              : "Folder path to exclude from Tasks"
+              ? tr('settings.folderPathToUseAsATask')
+              : tr('settings.folderPathToExcludeFromTasks')
           }
           className="min-w-0 flex-1 rounded-md border border-paper-300 bg-paper-100 px-2.5 py-1.5 text-sm text-ink-900 outline-none focus:border-accent/60"
         />
@@ -8350,7 +8993,7 @@ function TasksFolderListRow({
           onClick={addDraft}
           className="shrink-0 rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-white hover:opacity-90"
         >
-          {included ? "Add Task folder" : "Exclude folder"}
+          {included ? tr('settings.addTaskFolder') : tr('settings.excludeFolder')}
         </button>
       </div>
     </div>
@@ -8369,6 +9012,8 @@ function TypstPreambleFolderRow({
 }: {
   settingId?: string;
 }): JSX.Element {
+  useLiveLocale()
+
   const stored = useStore((s) => s.vaultSettings.typstPreambles?.folder);
   const setTypstPreambleFolder = useStore((s) => s.setTypstPreambleFolder);
   const effective = resolveTypstPreambleFolder(stored);
@@ -8392,14 +9037,10 @@ function TypstPreambleFolderRow({
   return (
     <div className="px-5 py-4" {...settingsSearchTargetProps(settingId)}>
       <div className="text-sm font-medium text-ink-900">
-        Typst preamble folder
+        {tr('settings.typstPreambleFolder')}
       </div>
       <div className="mt-1 text-xs leading-5 text-ink-500">
-        Notes in this folder are preambles, and their #tags are left out of the
-        tag list: a preamble is Typst source, where `#let` and `#var` are
-        variables rather than tags. Rename it if you keep ordinary tagged notes
-        in a folder called typst. Saved in the vault itself, so the CLI, MCP,
-        and the self-hosted server agree.
+        {tr('settings.notesInThisFolderArePreamblesAnd')}
       </div>
       <div className="mt-3 flex items-center gap-2">
         <input
@@ -8417,7 +9058,7 @@ function TypstPreambleFolderRow({
           }}
           onBlur={commit}
           placeholder={TYPST_PREAMBLE_FOLDER}
-          aria-label="Typst preamble folder name"
+          aria-label={tr('settings.typstPreambleFolderName')}
           className="min-w-0 flex-1 rounded-md border border-paper-300 bg-paper-100 px-2.5 py-1.5 font-mono text-sm text-ink-900 outline-none focus:border-accent/60"
         />
         {effective !== TYPST_PREAMBLE_FOLDER && (
@@ -8426,7 +9067,7 @@ function TypstPreambleFolderRow({
             onClick={() => void setTypstPreambleFolder(TYPST_PREAMBLE_FOLDER)}
             className="shrink-0 rounded-md px-2 py-1 text-xs text-ink-500 hover:bg-paper-200"
           >
-            Reset
+            {tr('settings.reset2')}
           </button>
         )}
       </div>
@@ -8489,6 +9130,8 @@ function SegmentedRow<T extends string>({
 }
 
 function CliSettings(): JSX.Element {
+  useLiveLocale()
+
   const [status, setStatus] = useState<CliInstallStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -8541,11 +9184,11 @@ function CliSettings(): JSX.Element {
     return (
       <div className="space-y-6">
         <Section
-          title="Command-Line Tool"
-          description="Install the `zn` shell command for terminal-based note workflows."
+          title={tr('settings.commandLineTool')}
+          description={tr('settings.installTheZnShellCommandForTerminal')}
           settingId="zen-command-line-tool"
         >
-          <InlineNote>Checking install status…</InlineNote>
+          <InlineNote>{tr('settings.checkingInstallStatus')}</InlineNote>
         </Section>
       </div>
     );
@@ -8555,12 +9198,12 @@ function CliSettings(): JSX.Element {
     return (
       <div className="space-y-6">
         <Section
-          title="Command-Line Tool"
-          description="Install the `zn` shell command for terminal-based note workflows."
+          title={tr('settings.commandLineTool')}
+          description={tr('settings.installTheZnShellCommandForTerminal')}
           settingId="zen-command-line-tool"
         >
           <InlineNote>
-            {status.reason ?? "Not supported on this platform yet."}
+            {status.reason ?? tr('settings.notSupportedOnThisPlatformYet')}
           </InlineNote>
         </Section>
       </div>
@@ -8570,23 +9213,23 @@ function CliSettings(): JSX.Element {
   const installed = status.installedAt != null;
   const ours = status.installedByThisApp;
   const chip = status.repair
-    ? { label: "Needs repair", tone: "warn" as const }
+    ? { label: tr('settings.needsRepair'), tone: "warn" as const }
     : installed
       ? ours
-        ? { label: "Installed", tone: "ok" as const }
-        : { label: "External install", tone: "warn" as const }
-      : { label: "Not installed", tone: "off" as const };
+        ? { label: tr('settings.installed'), tone: "ok" as const }
+        : { label: tr('settings.externalInstall'), tone: "warn" as const }
+      : { label: tr('settings.notInstalled'), tone: "off" as const };
 
   const isUnavailable = !status.available;
 
   return (
     <div className="space-y-6">
       <Section
-        title="Command-Line Tool"
+        title={tr('settings.commandLineTool')}
         description={
           status.runtime === "go"
-            ? "Use zn for scripts, note capture, and MCP. Run zn tui to open ZenNotes in your terminal. Your existing commands keep working."
-            : "Use zn to capture, search, and edit notes from your terminal, scripts, and MCP clients. Run zn --help to get started."
+            ? tr('settings.useZnForScriptsNoteCaptureAnd')
+            : tr('settings.useZnToCaptureSearchAndEdit')
         }
         settingId="zen-command-line-tool"
       >
@@ -8606,34 +9249,34 @@ function CliSettings(): JSX.Element {
               </div>
               <div className="mt-1 text-xs leading-5 text-ink-500">
                 {status.repair
-                  ? "This shortcut points to an app location that no longer exists. Review the replacement below, then repair it in place."
+                  ? tr('settings.thisShortcutPointsToAnAppLocation')
                   : installed && ours
                     ? status.runtime === "go"
-                      ? `Active. Run \`zn tui\` to open the terminal app, or \`zn --help\` for commands.`
-                      : `Active. Run \`zn --help\` from any terminal.`
+                      ? tr('settings.activeRunZnTuiToOpenThe')
+                      : tr('settings.activeRunZnHelpFromAnyTerminal')
                     : installed && !ours
-                      ? `This installation is managed outside ZenNotes. Keep using its installer or package manager for updates.`
+                      ? tr('settings.thisInstallationIsManagedOutsideZenNotesKeep')
                       : status.requiresSudo
-                        ? `Installs zn at ${status.defaultTarget}. Administrator access is needed because no user-writable directory was found on your PATH.`
-                        : `Installs zn at ${status.defaultTarget}.`}
+                        ? tr('settings.installsZnAt0AdministratorAccessIs', {0: status.defaultTarget})
+                        : tr('settings.installsZnAt0', {0: status.defaultTarget})}
               </div>
               {status.repair && (
                 <div className="mt-2 space-y-1 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs leading-5 text-ink-700">
-                  <div className="font-medium">Repair this shortcut</div>
+                  <div className="font-medium">{tr('settings.repairThisShortcut')}</div>
                   <div>
-                    Previous target:{" "}
+                    {tr('settings.previousTarget')}{" "}
                     <code className="break-all font-mono">
                       {status.repair.oldTarget}
                     </code>
                   </div>
                   <div>
-                    New target:{" "}
+                    {tr('settings.newTarget')}{" "}
                     <code className="break-all font-mono">
                       {status.repair.newTarget}
                     </code>
                   </div>
                   <div className="text-ink-500">
-                    The previous target will be saved in{" "}
+                    {tr('settings.thePreviousTargetWillBeSavedIn')}{" "}
                     <code className="break-all font-mono">
                       {status.repair.backupPath}
                     </code>
@@ -8643,7 +9286,7 @@ function CliSettings(): JSX.Element {
               )}
               {status.runtimeVersion && ours && (
                 <div className="mt-1 text-xs text-ink-500">
-                  Installed version: {status.runtimeVersion}
+                  {tr('settings.installedVersion')} {status.runtimeVersion}
                 </div>
               )}
               {status.runtimeError && (
@@ -8660,11 +9303,10 @@ function CliSettings(): JSX.Element {
               {!installed && status.pathHint && (
                 <div className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs leading-5 text-ink-700">
                   <div className="font-medium text-amber-600">
-                    {status.defaultTarget.replace(/\/[^/]+$/, "")} is not on
-                    your PATH.
+                    {status.defaultTarget.replace(/\/[^/]+$/, "")} {tr('settings.isNotOnYourPATH')}
                   </div>
                   <div className="mt-1 text-ink-500">
-                    After install, run this once so your shell can find{" "}
+                    {tr('settings.afterInstallRunThisOnceSoYour')}{" "}
                     <code className="font-mono">zn</code>:
                   </div>
                   <div className="mt-1.5 flex items-center gap-2">
@@ -8676,7 +9318,7 @@ function CliSettings(): JSX.Element {
                       onClick={() => copyToClipboard(status.pathHint ?? "")}
                       className="shrink-0 rounded-md border border-paper-300/70 bg-paper-100/80 px-2 py-1 text-xs font-medium text-ink-700 hover:bg-paper-200"
                     >
-                      Copy
+                      {tr('settings.copy')}
                     </button>
                   </div>
                 </div>
@@ -8689,7 +9331,7 @@ function CliSettings(): JSX.Element {
                   onClick={() => void onInstall(status.repair?.token)}
                   disabled={busy || isUnavailable}
                 >
-                  {busy ? "Repairing…" : "Repair shortcut"}
+                  {busy ? tr('settings.repairing') : tr('settings.repairShortcut')}
                 </Button>
               )}
               {installed && ours && status.runtimeError && (
@@ -8698,7 +9340,7 @@ function CliSettings(): JSX.Element {
                   onClick={() => void onInstall()}
                   disabled={busy}
                 >
-                  Repair
+                  {tr('settings.repair')}
                 </Button>
               )}
               {installed && !status.repair ? (
@@ -8713,7 +9355,7 @@ function CliSettings(): JSX.Element {
                       : "border-paper-300/70 bg-paper-100/80 text-ink-700 hover:bg-paper-200",
                   ].join(" ")}
                 >
-                  {busy ? "Working…" : "Uninstall"}
+                  {busy ? tr('settings.working') : tr('settings.uninstall')}
                 </button>
               ) : !installed ? (
                 <Button
@@ -8722,19 +9364,19 @@ function CliSettings(): JSX.Element {
                   onClick={() => void onInstall()}
                   disabled={busy || isUnavailable}
                 >
-                  {busy ? "Installing…" : "Install"}
+                  {busy ? tr('settings.installing2') : tr('settings.install')}
                 </Button>
               ) : null}
             </div>
           </div>
           {error && (
             <div role="alert" className="text-xs text-ink-900">
-              Something went wrong: {error}
+              {tr('settings.somethingWentWrong')} {error}
             </div>
           )}
           <div className="flex items-center gap-2 border-t border-paper-300/45 pt-2 text-xs text-ink-500">
             <span className="text-2xs font-medium uppercase tracking-[0.14em] text-ink-400">
-              Path
+              {tr('settings.path')}
             </span>
             <code className="min-w-0 flex-1 break-all rounded-md bg-paper-100/80 px-2 py-1 font-mono text-xs text-ink-800">
               {status.installedAt ?? status.defaultTarget}
@@ -8746,7 +9388,7 @@ function CliSettings(): JSX.Element {
               }
               className="shrink-0 rounded-md border border-paper-300/70 bg-paper-100/80 px-2 py-1 text-xs font-medium text-ink-700 hover:bg-paper-200"
             >
-              Copy
+              {tr('settings.copy')}
             </button>
           </div>
         </div>
@@ -8760,8 +9402,8 @@ function CliSettings(): JSX.Element {
       />
 
       <Section
-        title="Quick reference"
-        description="A handful of the most useful commands. Quote paths with spaces, or pass them with `--path`. Run `zn --help` for the full list."
+        title={tr('settings.quickReference')}
+        description={tr('settings.aHandfulOfTheMostUsefulCommands')}
         settingId="cli-quick-reference"
       >
         <div className="space-y-2 px-5 py-4 font-mono text-xs leading-6 text-ink-800">
@@ -8786,6 +9428,8 @@ function CliSettings(): JSX.Element {
  * which one this build carries as its floor, and the result of the last check.
  */
 function CliUpdatesSection(): JSX.Element | null {
+  useLiveLocale()
+
   const [update, setUpdate] = useState<CliUpdateState | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -8830,13 +9474,13 @@ function CliUpdatesSection(): JSX.Element | null {
 
   return (
     <Section
-      title="Updates"
-      description="ZenNotes installs new zn releases itself, so the command-line tool no longer waits for a ZenNotes update. Every release is checked against its signature before it runs."
+      title={tr('settings.updates')}
+      description={tr('settings.zennotesInstallsNewZnReleasesItselfSo')}
       settingId="cli-updates"
     >
       <ToggleRow
-        label="Update zn automatically"
-        description="Checks once a day and installs newer releases. When off, ZenNotes still checks and offers the update here."
+        label={tr('settings.updateZnAutomatically')}
+        description={tr('settings.checksOnceADayAndInstallsNewer')}
         value={update.autoUpdate}
         settingId="cli-auto-update"
         onChange={(next) => void setAutoUpdate(next)}
@@ -8850,7 +9494,7 @@ function CliUpdatesSection(): JSX.Element | null {
             zn {update.installedVersion ?? "not set up yet"}
           </div>
           {ahead && (
-            <div>This copy of ZenNotes ships zn {update.bundledVersion}.</div>
+            <div>{tr('settings.thisCopyOfZenNotesShipsZn')} {update.bundledVersion}.</div>
           )}
           {update.message && (
             <div
@@ -8862,7 +9506,7 @@ function CliUpdatesSection(): JSX.Element | null {
           )}
           {update.lastCheckedAt != null && (
             <div>
-              Last checked{" "}
+              {tr('settings.lastChecked')}{" "}
               {new Date(update.lastCheckedAt).toLocaleString(undefined, {
                 dateStyle: "medium",
                 timeStyle: "short",
@@ -8878,7 +9522,7 @@ function CliUpdatesSection(): JSX.Element | null {
               onClick={() => void check(true)}
               disabled={checking}
             >
-              Install zn {update.availableVersion}
+              {tr('settings.installZn')} {update.availableVersion}
             </Button>
           )}
           <Button
@@ -8887,7 +9531,7 @@ function CliUpdatesSection(): JSX.Element | null {
             disabled={checking}
             data-cli-update-check
           >
-            {checking ? "Checking…" : "Check for updates"}
+            {checking ? tr('settings.checking') : tr('settings.checkForUpdates')}
           </Button>
         </div>
       </div>
@@ -8902,6 +9546,8 @@ function RaycastExtensionSettings({
   cliInstalled: boolean;
   copyToClipboard: (text: string) => void;
 }): JSX.Element {
+  useLiveLocale()
+
   const [status, setStatus] = useState<RaycastExtensionStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -8936,11 +9582,11 @@ function RaycastExtensionSettings({
   if (status == null) {
     return (
       <Section
-        title="Raycast Extension"
-        description="Install the ZenNotes Raycast extension locally from this app instead of waiting for the Raycast Store review."
+        title={tr('settings.raycastExtension')}
+        description={tr('settings.installTheZenNotesRaycastExtensionLocallyFrom')}
         settingId="raycast-extension"
       >
-        <InlineNote>Checking Raycast status…</InlineNote>
+        <InlineNote>{tr('settings.checkingRaycastStatus')}</InlineNote>
       </Section>
     );
   }
@@ -8948,12 +9594,12 @@ function RaycastExtensionSettings({
   const chip = raycastStatusChip(status, cliInstalled);
   const installDisabled = busy || !cliInstalled || !status.available;
   const installLabel = busy
-    ? "Installing…"
+    ? tr('settings.installing2')
     : status.installed
       ? status.upToDate
-        ? "Reinstall"
-        : "Update"
-      : "Install";
+        ? tr('settings.reinstall')
+        : tr('settings.update')
+      : tr('settings.install');
   const detail = raycastStatusDetail(status, cliInstalled);
   const toolchainDetail = [
     `Raycast ${status.raycastInstalled ? "found" : "missing"}`,
@@ -8963,8 +9609,8 @@ function RaycastExtensionSettings({
 
   return (
     <Section
-      title="Raycast Extension"
-      description="Install the ZenNotes Raycast extension locally from this app instead of waiting for the Raycast Store review."
+      title={tr('settings.raycastExtension')}
+      description={tr('settings.installTheZenNotesRaycastExtensionLocallyFrom')}
       settingId="raycast-extension"
     >
       <div className="flex flex-col gap-3 px-5 py-4">
@@ -8972,7 +9618,7 @@ function RaycastExtensionSettings({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="text-sm font-medium text-ink-900">
-                ZenNotes for Raycast
+                {tr('settings.zennotesForRaycast')}
               </span>
               <span
                 className={[
@@ -8989,8 +9635,7 @@ function RaycastExtensionSettings({
             </div>
             {!cliInstalled && (
               <div className="mt-1.5 text-xs leading-5 text-amber-500">
-                Install the <code className="font-mono">zen</code> CLI above
-                first. The Raycast command calls it to read your local vault.
+                {tr('settings.installThe')} <code className="font-mono">zen</code> {tr('settings.cliAboveFirstTheRaycastCommandCalls')}
               </div>
             )}
             {cliInstalled && status.reason && (
@@ -9012,7 +9657,7 @@ function RaycastExtensionSettings({
 
         <div className="flex items-center gap-2 border-t border-paper-300/45 pt-2 text-xs text-ink-500">
           <span className="text-2xs font-medium uppercase tracking-[0.14em] text-ink-400">
-            Local copy
+            {tr('settings.localCopy')}
           </span>
           <code className="min-w-0 flex-1 break-all rounded-md bg-paper-100/80 px-2 py-1 font-mono text-xs text-ink-800">
             {status.extensionPath}
@@ -9022,14 +9667,14 @@ function RaycastExtensionSettings({
             onClick={() => copyToClipboard(status.extensionPath)}
             className="shrink-0 rounded-md border border-paper-300/70 bg-paper-100/80 px-2 py-1 text-xs font-medium text-ink-700 hover:bg-paper-200"
           >
-            Copy
+            {tr('settings.copy')}
           </button>
         </div>
       </div>
 
       {error && (
         <InlineNote>
-          <span className="text-ink-900">Something went wrong:</span> {error}
+          <span className="text-ink-900">{tr('settings.somethingWentWrong')}</span> {error}
         </InlineNote>
       )}
     </Section>
@@ -9040,13 +9685,13 @@ function raycastStatusChip(
   status: RaycastExtensionStatus,
   cliInstalled: boolean,
 ): { label: string; tone: "ok" | "warn" | "off" } {
-  if (!status.supportedPlatform) return { label: "Not supported", tone: "off" };
+  if (!status.supportedPlatform) return { label: tr('settings.notSupported'), tone: "off" };
   if (status.installed && status.upToDate)
-    return { label: "Installed", tone: "ok" };
+    return { label: tr('settings.installed'), tone: "ok" };
   if (status.installed && !status.upToDate)
-    return { label: "Update available", tone: "warn" };
-  if (status.available && cliInstalled) return { label: "Ready", tone: "off" };
-  return { label: "Not ready", tone: "off" };
+    return { label: tr('settings.updateAvailable'), tone: "warn" };
+  if (status.available && cliInstalled) return { label: tr('settings.ready'), tone: "off" };
+  return { label: tr('settings.notReady'), tone: "off" };
 }
 
 function raycastStatusDetail(
@@ -9054,24 +9699,26 @@ function raycastStatusDetail(
   cliInstalled: boolean,
 ): string {
   if (!status.supportedPlatform) {
-    return status.reason ?? "Raycast extensions are available on macOS only.";
+    return status.reason ?? tr('settings.raycastExtensionsAreAvailableOnMacOSOnly');
   }
   if (status.installed && status.upToDate) {
-    return "Installed locally. Search for “Search Notes” in Raycast to use it.";
+    return tr('settings.installedLocallySearchForSearchNotesIn');
   }
   if (status.installed) {
-    return `A local copy exists from ZenNotes ${status.installedVersion ?? "an older version"}. Update it to match ${status.bundledVersion}.`;
+    return tr('settings.aLocalCopyExistsFromZenNotes0', {0: status.installedVersion ?? "an older version", 1: status.bundledVersion});
   }
   if (!cliInstalled) {
-    return "The extension can be installed after the local ZenNotes CLI is available.";
+    return tr('settings.theExtensionCanBeInstalledAfterThe');
   }
   if (!status.available) {
-    return status.reason ?? "Local installation is not available yet.";
+    return status.reason ?? tr('settings.localInstallationIsNotAvailableYet');
   }
-  return "Copies the bundled extension into app data, installs dependencies, builds it, and imports it into Raycast.";
+  return tr('settings.copiesTheBundledExtensionIntoAppData');
 }
 
 function McpSettings(): JSX.Element {
+  useLiveLocale()
+
   const [statuses, setStatuses] = useState<McpClientStatus[] | null>(null);
   const [runtime, setRuntime] = useState<McpServerRuntime | null>(null);
   const [busyId, setBusyId] = useState<McpClientId | null>(null);
@@ -9126,11 +9773,11 @@ function McpSettings(): JSX.Element {
 
   const commandPreview = runtime
     ? `${runtime.command} ${runtime.args.map((a) => (a.includes(" ") ? `"${a}"` : a)).join(" ")}`
-    : "Checking…";
+    : tr('settings.checking');
   const entryMissing = runtime !== null && runtime.entryPath == null;
 
   const serverStatusLabel =
-    runtime == null ? "Checking\u2026" : entryMissing ? "Not built" : "Ready";
+    runtime == null ? tr('settings.checking') : entryMissing ? tr('settings.notBuilt') : tr('settings.ready');
   const serverStatusTone =
     runtime == null ? "off" : entryMissing ? "warn" : "ok";
   const serverStatusClass = statusChipClass(serverStatusTone);
@@ -9141,7 +9788,7 @@ function McpSettings(): JSX.Element {
     return (
       <div className="space-y-6">
         <Section
-          title="Server"
+          title={tr('settings.server')}
           description="MCP integrations are set up from the ZenNotes desktop app."
           settingId="mcp-server"
         >
@@ -9153,7 +9800,7 @@ function McpSettings(): JSX.Element {
                   statusChipClass("off"),
                 ].join(" ")}
               >
-                Desktop only
+                {tr('settings.desktopOnly')}
               </span>
             </div>
             <p className="mt-3 text-xs leading-5 text-ink-600">
@@ -9168,8 +9815,8 @@ function McpSettings(): JSX.Element {
   return (
     <div className="space-y-6">
       <Section
-        title="Server"
-        description="ZenNotes bundles a local MCP server that every client below connects to. It uses the packaged Electron binary in plain-Node mode, so no separate Node install is required."
+        title={tr('settings.server')}
+        description={tr('settings.zennotesBundlesALocalMCPServerThat2')}
         settingId="mcp-server"
       >
         <div className="px-5 py-4">
@@ -9185,10 +9832,10 @@ function McpSettings(): JSX.Element {
               </span>
               <span className="text-xs text-ink-500">
                 {runtime == null
-                  ? "Querying runtime\u2026"
+                  ? tr('settings.queryingRuntime')
                   : entryMissing
-                    ? "Run npm run build so installers have an entry script to register."
-                    : "Entry script compiled. Install a client below to connect it."}
+                    ? tr('settings.runNpmRunBuildSoInstallersHave')
+                    : tr('settings.entryScriptCompiledInstallAClientBelow')}
               </span>
             </div>
             <button
@@ -9196,7 +9843,7 @@ function McpSettings(): JSX.Element {
               onClick={() => setShowCommand((open) => !open)}
               className="rounded-lg border border-paper-300/70 bg-paper-100/80 px-3 py-1.5 text-xs font-medium text-ink-800 transition-colors hover:bg-paper-200"
             >
-              {showCommand ? "Hide command" : "Show command"}
+              {showCommand ? tr('settings.hideCommand') : tr('settings.showCommand')}
             </button>
           </div>
           {showCommand && (
@@ -9209,7 +9856,7 @@ function McpSettings(): JSX.Element {
                 onClick={() => copy(commandPreview)}
                 className="shrink-0 rounded-lg border border-paper-300/70 bg-paper-100/80 px-3 py-2 text-xs font-medium text-ink-800 transition-colors hover:bg-paper-200"
               >
-                Copy
+                {tr('settings.copy')}
               </button>
             </div>
           )}
@@ -9217,14 +9864,14 @@ function McpSettings(): JSX.Element {
       </Section>
 
       <Section
-        title="Integrations"
+        title={tr('settings.integrations')}
         description={
-          "Pick the clients you want connected to this vault. Install writes a managed ZenNotes entry into that client\u2019s config; Uninstall removes just that entry."
+          tr('settings.pickTheClientsYouWantConnectedTo2')
         }
         settingId="mcp-integrations"
       >
         {statuses == null ? (
-          <InlineNote>{"Checking integration status\u2026"}</InlineNote>
+          <InlineNote>{tr('settings.checkingIntegrationStatus')}</InlineNote>
         ) : (
           <div className="divide-y divide-paper-300/45">
             {MCP_CLIENTS.map((descriptor) => {
@@ -9248,7 +9895,7 @@ function McpSettings(): JSX.Element {
         )}
         {error && (
           <InlineNote>
-            <span className="text-ink-900">Something went wrong:</span> {error}
+            <span className="text-ink-900">{tr('settings.somethingWentWrong')}</span> {error}
           </InlineNote>
         )}
       </Section>
@@ -9263,13 +9910,15 @@ function McpSettings(): JSX.Element {
 }
 
 function UsageCountSetting(): JSX.Element {
+  useLiveLocale()
+
   const usageCount = useStore((s) => s.usageCount);
   const setUsageCount = useStore((s) => s.setUsageCount);
   return (
-    <Section title="Privacy" settingId="usage-count">
+    <Section title={tr('settings.privacy')} settingId="usage-count">
       <ToggleRow
-        label="Count this copy anonymously"
-        description="Once when ZenNotes is installed and once per update, send zennotes.org the version, operating system, architecture and install type, so we know how many copies are in use. No identifier and nothing about your notes, vaults or account; only daily totals are kept."
+        label={tr('settings.countThisCopyAnonymously')}
+        description={tr('settings.onceWhenZenNotesIsInstalledAndOnce')}
         value={usageCount}
         onChange={setUsageCount}
       />
@@ -9286,6 +9935,8 @@ const NO_SERVER_TOKEN: McpServerTokenState = { kind: "none", reason: "local" };
  * file, so the token never reaches this page.
  */
 function McpServerTokenSetting(): JSX.Element {
+  useLiveLocale()
+
   const [state, setState] = useState<McpServerTokenState | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -9326,13 +9977,13 @@ function McpServerTokenSetting(): JSX.Element {
 
   let body: JSX.Element;
   if (state == null) {
-    body = <InlineNote>{"Checking\u2026"}</InlineNote>;
+    body = <InlineNote>{tr('settings.checking')}</InlineNote>;
   } else if (state.kind === "none") {
     body = (
       <InlineNote>
         {state.reason === "local"
-          ? "For a vault on a ZenNotes Server that requires an auth token. Assistants can\u2019t read the copy ZenNotes keeps in your system\u2019s secure storage, so this is where you let them use it."
-          : "This vault\u2019s ZenNotes Server needs no auth token, so assistants reach it as they are."}
+          ? tr('settings.forAVaultOnAZenNotesServer')
+          : tr('settings.thisVaultSZenNotesServerNeedsNo')}
       </InlineNote>
     );
   } else {
@@ -9342,16 +9993,13 @@ function McpServerTokenSetting(): JSX.Element {
     if (state.kind === "missing") {
       summary = (
         <>
-          Assistants can{"\u2019"}t reach {code(state.serverUrl)} yet. The
-          server needs an auth token, and ZenNotes keeps its copy in your
-          system{"\u2019"}s secure storage, where they can{"\u2019"}t read it.
+          {tr('settings.assistantsCan')}{"\u2019"}{tr('settings.tReach')} {code(state.serverUrl)} {tr('settings.yetTheServerNeedsAnAuthToken')}{"\u2019"}{tr('settings.sSecureStorageWhereTheyCan')}{"\u2019"}{tr('settings.tReadIt')}
         </>
       );
       detail = (
         <>
-          Let assistants use it saves the token to{" "}
-          {code(state.credentialsPath)}, the file {code("zn connect")} writes,
-          where any program running as you can read it.
+          {tr('settings.letAssistantsUseItSavesTheToken')}{" "}
+          {code(state.credentialsPath)}{tr('settings.theFile')} {code("zn connect")} {tr('settings.writesWhereAnyProgramRunningAsYou')}
         </>
       );
       action = (
@@ -9363,18 +10011,17 @@ function McpServerTokenSetting(): JSX.Element {
             void run(async () => (await window.zen.mcpShareServerToken?.()) ?? NO_SERVER_TOKEN)
           }
         >
-          Let assistants use it
+          {tr('settings.letAssistantsUseIt')}
         </Button>
       );
     } else if (state.kind === "shared") {
       summary = (
         <>
-          Assistants can reach {code(state.serverUrl)}: its auth token is
-          saved in {code(state.credentialsPath)}, where zn reads it too.
+          {tr('settings.assistantsCanReach')} {code(state.serverUrl)}{tr('settings.itsAuthTokenIsSavedIn')} {code(state.credentialsPath)}{tr('settings.whereZnReadsItToo')}
         </>
       );
       detail =
-        "Stop sharing removes it from that file. Forgetting the server in Settings \u2192 Vault removes it too, and a new token you save for the server in ZenNotes replaces it.";
+        tr('settings.stopSharingRemovesItFromThatFile');
       action = (
         <Button
           variant="secondary"
@@ -9384,19 +10031,18 @@ function McpServerTokenSetting(): JSX.Element {
             void run(async () => (await window.zen.mcpRemoveServerToken?.()) ?? NO_SERVER_TOKEN)
           }
         >
-          Stop sharing
+          {tr('settings.stopSharing')}
         </Button>
       );
     } else if (state.kind === "different") {
       summary = (
         <>
-          {code(state.credentialsPath)} holds a different auth token for{" "}
-          {code(state.serverUrl)}, saved by {code("zn connect")} or before the
-          server{"\u2019"}s token changed.
+          {code(state.credentialsPath)} {tr('settings.holdsADifferentAuthTokenFor')}{" "}
+          {code(state.serverUrl)}{tr('settings.savedBy')} {code("zn connect")} {tr('settings.orBeforeTheServer')}{"\u2019"}{tr('settings.sTokenChanged')}
         </>
       );
       detail =
-        "If assistants are turned away, replace it with the token ZenNotes connects with. zn reads the same file.";
+        tr('settings.ifAssistantsAreTurnedAwayReplaceIt');
       action = (
         <Button
           variant="primary"
@@ -9406,13 +10052,13 @@ function McpServerTokenSetting(): JSX.Element {
             void run(async () => (await window.zen.mcpShareServerToken?.()) ?? NO_SERVER_TOKEN)
           }
         >
-          Replace it
+          {tr('settings.replaceIt')}
         </Button>
       );
     } else {
       summary = <>{state.message}</>;
       detail =
-        "ZenNotes won\u2019t write to it, so the tokens it holds stay safe.";
+        tr('settings.zennotesWonTWriteToItSo');
       action = (
         <Button
           variant="secondary"
@@ -9420,7 +10066,7 @@ function McpServerTokenSetting(): JSX.Element {
           disabled={busy}
           onClick={() => void refresh()}
         >
-          Check again
+          {tr('settings.checkAgain')}
         </Button>
       );
     }
@@ -9436,11 +10082,11 @@ function McpServerTokenSetting(): JSX.Element {
   }
 
   return (
-    <Section title="Server token" settingId="mcp-server-token">
+    <Section title={tr('settings.serverToken')} settingId="mcp-server-token">
       {body}
       {error && (
         <InlineNote>
-          <span className="text-ink-900">Something went wrong:</span> {error}
+          <span className="text-ink-900">{tr('settings.somethingWentWrong')}</span> {error}
         </InlineNote>
       )}
     </Section>
@@ -9448,13 +10094,15 @@ function McpServerTokenSetting(): JSX.Element {
 }
 
 function AgentEditReviewSetting(): JSX.Element {
+  useLiveLocale()
+
   const reviewAgentEdits = useStore((s) => s.reviewAgentEdits);
   const setReviewAgentEdits = useStore((s) => s.setReviewAgentEdits);
   return (
-    <Section title="Agent edits" settingId="review-agent-edits">
+    <Section title={tr('settings.agentEdits')} settingId="review-agent-edits">
       <ToggleRow
-        label="Review agent edits"
-        description="When an assistant edits a note through MCP, keep what the note said before, so the note offers Review changes: each change shown inline with Accept and Reject. The copy is deleted once you have decided every change. Edits to notes in a vault on a self-hosted server are not kept yet."
+        label={tr('settings.reviewAgentEdits')}
+        description={tr('settings.whenAnAssistantEditsANoteThrough')}
         value={reviewAgentEdits}
         onChange={setReviewAgentEdits}
       />
@@ -9463,6 +10111,8 @@ function AgentEditReviewSetting(): JSX.Element {
 }
 
 function McpInstructionsEditor(): JSX.Element {
+  useLiveLocale()
+
   const [payload, setPayload] = useState<McpInstructionsPayload | null>(null);
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
@@ -9516,21 +10166,21 @@ function McpInstructionsEditor(): JSX.Element {
 
   return (
     <Section
-      title="Instructions"
-      description="The system prompt ZenNotes ships to any connected MCP client. Edit it to change how the AI writes, structures, and styles your notes. Changes take effect on the next MCP session."
+      title={tr('settings.instructions')}
+      description={tr('settings.theSystemPromptZenNotesShipsToAny')}
       settingId="mcp-instructions"
     >
       <div className="space-y-3 px-5 py-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs uppercase tracking-[0.18em] text-ink-500">
-            <span>Prompt</span>
+            <span>{tr('settings.prompt')}</span>
             {payload?.isCustom ? (
               <span className="rounded-full border border-accent/25 bg-accent/10 px-2 py-0.5 text-2xs font-medium tracking-[0.14em] text-accent">
-                Custom
+                {tr('settings.custom')}
               </span>
             ) : (
               <span className="rounded-full border border-paper-300/70 bg-paper-100/85 px-2 py-0.5 text-2xs font-medium tracking-[0.14em] text-ink-500">
-                Default
+                {tr('settings.default2')}
               </span>
             )}
           </div>
@@ -9546,7 +10196,7 @@ function McpInstructionsEditor(): JSX.Element {
                   : "cursor-not-allowed border-paper-300/60 bg-paper-100/45 text-ink-400",
               ].join(" ")}
             >
-              Reset to default
+              {tr('settings.resetToDefault')}
             </button>
             <button
               type="button"
@@ -9559,7 +10209,7 @@ function McpInstructionsEditor(): JSX.Element {
                   : "cursor-not-allowed border-paper-300/60 bg-paper-100/45 text-ink-400",
               ].join(" ")}
             >
-              Revert
+              {tr('settings.revert')}
             </button>
             <Button
               variant="primary"
@@ -9567,7 +10217,7 @@ function McpInstructionsEditor(): JSX.Element {
               onClick={() => void save()}
               disabled={!dirty || saving}
             >
-              {saving ? "Saving…" : "Save"}
+              {saving ? tr('settings.saving') : tr('settings.save')}
             </Button>
           </div>
         </div>
@@ -9576,23 +10226,23 @@ function McpInstructionsEditor(): JSX.Element {
           onChange={(e) => setDraft(e.target.value)}
           spellCheck={false}
           className="h-[360px] w-full resize-y rounded-xl border border-paper-300/70 bg-paper-50/80 px-3.5 py-3 font-mono text-xs leading-5 text-ink-900 outline-none placeholder:text-ink-400 focus:border-accent/45"
-          placeholder="Loading…"
+          placeholder={tr('settings.loading')}
         />
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-500">
           <span>
-            Saved at:{" "}
+            {tr('settings.savedAt')}{" "}
             <code className="font-mono text-xs text-ink-600">
-              {payload?.filePath ?? "Loading…"}
+              {payload?.filePath ?? tr('settings.loading')}
             </code>
           </span>
           <span>
-            {draft.length.toLocaleString()} chars ·{" "}
-            {draft.split(/\r?\n/).length} lines
+            {draft.length.toLocaleString()} {tr('settings.chars')}{" "}
+            {draft.split(/\r?\n/).length} {tr('settings.lines')}
           </span>
         </div>
         {error && (
           <InlineNote>
-            <span className="text-ink-900">Something went wrong:</span> {error}
+            <span className="text-ink-900">{tr('settings.somethingWentWrong')}</span> {error}
           </InlineNote>
         )}
       </div>
@@ -9626,11 +10276,13 @@ function McpClientRow({
   onUninstall: () => void;
   onCopyConfigPath: () => void;
 }): JSX.Element {
+  useLiveLocale()
+
   const chip = status.installed
     ? status.upToDate
-      ? { label: "Installed", tone: "ok" as const }
-      : { label: "Needs update", tone: "warn" as const }
-    : { label: "Not installed", tone: "off" as const };
+      ? { label: tr('settings.installed'), tone: "ok" as const }
+      : { label: tr('settings.needsUpdate'), tone: "warn" as const }
+    : { label: tr('settings.notInstalled'), tone: "off" as const };
 
   return (
     <div className="flex flex-col gap-3 px-5 py-4">
@@ -9671,7 +10323,7 @@ function McpClientRow({
                       : "border-accent/30 bg-accent/15 text-accent hover:bg-accent/25",
                   ].join(" ")}
                 >
-                  Update
+                  {tr('settings.update')}
                 </button>
               )}
               <button
@@ -9685,7 +10337,7 @@ function McpClientRow({
                     : "border-paper-300/70 bg-paper-100/80 text-ink-700 hover:bg-paper-200",
                 ].join(" ")}
               >
-                Uninstall
+                {tr('settings.uninstall')}
               </button>
             </>
           ) : (
@@ -9695,14 +10347,14 @@ function McpClientRow({
               onClick={onInstall}
               disabled={busy || entryMissing}
             >
-              {busy ? "Installing…" : "Install"}
+              {busy ? tr('settings.installing2') : tr('settings.install')}
             </Button>
           )}
         </div>
       </div>
       <div className="flex items-center gap-2 border-t border-paper-300/45 pt-2 text-xs text-ink-500">
         <span className="text-2xs font-medium uppercase tracking-[0.14em] text-ink-400">
-          Config
+          {tr('settings.config')}
         </span>
         <code
           className="min-w-0 flex-1 truncate font-mono text-xs text-ink-600"
@@ -9715,7 +10367,7 @@ function McpClientRow({
           onClick={onCopyConfigPath}
           className="shrink-0 rounded-md border border-paper-300/70 bg-paper-100/80 px-2 py-0.5 text-2xs font-medium text-ink-700 transition-colors hover:bg-paper-200"
         >
-          Copy
+          {tr('settings.copy')}
         </button>
       </div>
     </div>

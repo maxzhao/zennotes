@@ -1,8 +1,23 @@
+import type { PipelineListResponse, PipelineDetailDTO, PipelinePatchRequest } from './pipelines.js'
 import type { LinkReference, WriteOptions, TranslationResult, PeerProject } from './maxa.js'
+import type {
+  AvailabilityConfig,
+  AvailabilitySaveResult,
+  GlobalAvailabilityQuery,
+  GlobalAvailabilityResponse,
+  ScheduleMeetingItem,
+  ScheduleMeetingPatch,
+  ScheduleQuery,
+  ScheduleSnapshot,
+  ScheduleTaskItem,
+  ScheduleTaskPatch
+} from './schedule.js'
 import type { ZenPlatform } from './platform.js'
 import type {
   AppUpdateState,
   AssetMeta,
+  AssetsQueryParams,
+  AssetsQueryResult,
   CliInstallStatus,
   CliInstallRequest,
   CliUpdateCheckRequest,
@@ -108,6 +123,8 @@ import type {
 } from './custom-code-languages.js'
 
 export interface ZenCapabilities {
+  supportsBundles?: boolean
+  supportsBundleReview?: boolean
   supportsUpdater: boolean
   supportsNativeMenus: boolean
   supportsFloatingWindows: boolean
@@ -162,7 +179,13 @@ export interface ZenAppInfo {
   install?: string
 }
 
+import type { BundleIndex, BundleInfo, BundlePreview, PreviewTarget, ReviewMutation, ReviewReceipt, MarkMutation, MarkReceipt } from './bundles.js'
 export interface ZenBridge {
+  listBundles?(): Promise<BundleIndex>
+  getBundleInfo?(manifest: string): Promise<BundleInfo>
+  createBundlePreviewUrl?(target: PreviewTarget): Promise<BundlePreview>
+  mutateBundleReview?(request: ReviewMutation): Promise<ReviewReceipt>
+  mutateBundleMarks?(request: MarkMutation): Promise<MarkReceipt>
   getCapabilities(): ZenCapabilities
   getAppInfo(): ZenAppInfo
 
@@ -250,6 +273,9 @@ export interface ZenBridge {
     snapshotItemId: number
   ): Promise<CloudBackupNoteRestoreResult>
   getServerCapabilities(): Promise<ServerCapabilities | null>
+  /** Authenticated multi-project host capabilities, never a project registry entry. */
+  createScheduleEvent?(event: import('./schedule').ScheduleEventInput): Promise<import('./schedule').ScheduleMeetingItem>
+  getHostWorkspace?(): Promise<{ has_global_vault?: boolean; has_pipelines?: boolean }>
   getServerSession(): Promise<ServerSessionStatus>
   loginServerSession(token: string): Promise<ServerSessionStatus>
   logoutServerSession(): Promise<ServerSessionStatus>
@@ -300,6 +326,7 @@ export interface ZenBridge {
   listNotesPage?(request: ListNotesPageRequest): Promise<ListNotesPageResponse>
   listFolders(): Promise<FolderEntry[]>
   listAssets(): Promise<AssetMeta[]>
+  queryAssets(params: AssetsQueryParams): Promise<AssetsQueryResult>
   hasAssetsDir(): Promise<boolean>
   generateDemoTour(): Promise<VaultDemoTourResult>
   removeDemoTour(): Promise<VaultDemoTourResult>
@@ -391,12 +418,24 @@ export interface ZenBridge {
   translationCacheStatus?(path: string): Promise<TranslationResult>
   translateNote?(path: string): Promise<TranslationResult>
   listPeerProjects?(): Promise<PeerProject[]>
+  /** Maxa schedule center. Absent on runtimes without a znserver backend. */
+  listPipelines?(): Promise<PipelineListResponse>
+  getPipeline?(slug: string): Promise<PipelineDetailDTO>
+  patchPipeline?(slug: string, request: PipelinePatchRequest): Promise<PipelineDetailDTO>
+  getSchedule?(query?: ScheduleQuery): Promise<ScheduleSnapshot>
+  /** Rejects with `ScheduleVersionConflictError` on a stale `baseVersion`. */
+  patchScheduleTask?(tag: string, id: number, patch: ScheduleTaskPatch): Promise<ScheduleTaskItem>
+  patchScheduleMeeting?(meetingId: string, patch: ScheduleMeetingPatch): Promise<ScheduleMeetingItem>
+  deleteScheduleEvent?(eventId: string, baseVersion: string): Promise<void>
+  getScheduleAvailability?(query?: GlobalAvailabilityQuery): Promise<GlobalAvailabilityResponse>
+  putScheduleAvailability?(baseVersion: string, availability: AvailabilityConfig): Promise<AvailabilitySaveResult>
   createCanvas?(folder: NoteFolder, title?: string, subpath?: string): Promise<NoteMeta>
   writeNote(relPath: string, body: string, options?: WriteOptions): Promise<NoteMeta>
   appendToNote(relPath: string, body: string, position: 'start' | 'end'): Promise<NoteMeta>
   createNote(folder: NoteFolder, title?: string, subpath?: string): Promise<NoteMeta>
   /** Create a new `.excalidraw` drawing seeded with an empty scene. */
   createExcalidraw(folder: NoteFolder, subpath?: string, title?: string): Promise<NoteMeta>
+  createMermaid(folder: NoteFolder, subpath?: string, title?: string): Promise<NoteMeta>
   /** Convert an Obsidian Excalidraw markdown drawing into a native `.excalidraw`. (#266) */
   convertObsidianExcalidraw?(relPath: string): Promise<NoteMeta>
   renameNote(relPath: string, nextTitle: string): Promise<NoteMeta>

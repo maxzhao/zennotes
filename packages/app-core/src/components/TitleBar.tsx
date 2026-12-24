@@ -2,6 +2,7 @@ import { useStore } from '../store'
 import { isTasksTabPath } from '@shared/tasks'
 import { isWorkflowsTabPath } from '@shared/workflows-view'
 import { isAtlasTabPath } from '@shared/atlas-view'
+import { isScheduleTabPath } from '@shared/schedule'
 import { isTagsTabPath } from '@shared/tags'
 import { isHelpTabPath } from '@shared/help'
 import { isArchiveTabPath } from '@shared/archive'
@@ -39,6 +40,8 @@ export function TitleBar({ standalone = false }: { standalone?: boolean }): JSX.
       ? 'Workflows'
     : isAtlasTabPath(selectedPath)
       ? 'Atlas'
+    : isScheduleTabPath(selectedPath)
+      ? '日程'
       : isTagsTabPath(selectedPath)
         ? 'Tags'
         : isHelpTabPath(selectedPath)

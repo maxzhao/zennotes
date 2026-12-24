@@ -1,7 +1,15 @@
+import { editPreferences, serverPreferencesEnabled, usePreferences, type Values } from './lib/server-preferences'
+import { workspaceUi } from './lib/workspace-ui-state'
 import { mutateTodoSeq, withTodoMutationState } from '@shared/todoseq'
 import { useVersionConflicts, VersionConflictError, conflictKey } from './lib/version-conflicts'
 import type { LocalVaultRelocation } from './lib/workspace-relocation'
 import { captureNavigationContext } from './lib/navigation-context'
+import { webWorkspace } from './lib/web-workspace'
+import { isChatTabPath } from '@shared/web-chat'
+import { isWorkspaceTool } from '@shared/workspace-tools'
+import { isExtensionTabPath } from './lib/extension-path'
+import { redirectBundleTab } from './lib/bundle-links'
+import { validateVaultRelativePath } from '@shared/vault-relocation'
 import { previewScrollElement } from './lib/preview-outline-jump'
 import { runWorkspaceTransition, workspaceGeneration, workspaceWritesBlocked, isWorkspaceTransitionPending } from './lib/workspace-transition'
 import { isNoteEditingLocked, lockNoteEditing } from './lib/note-lifecycle-lock'
@@ -61,7 +69,7 @@ import {
   isObsidianExcalidrawMarkdown,
   isObsidianExcalidrawPath
 } from '@shared/excalidraw'
-import { TASKS_TAB_PATH, isTasksTabPath, parseTasksFromBody, toIsoDateLocal } from '@shared/tasks'
+import { TASKS_TAB_PATH, isTasksTabPath, parseTasksFromBody, toIsoDateLocal, withInlineDueTime } from '@shared/tasks'
 import {
   TYPST_PREAMBLE_FOLDER,
   isTypstPreamblePath,
@@ -96,11 +104,14 @@ import { TAGS_TAB_PATH, isTagsTabPath } from '@shared/tags'
 import { WORKFLOWS_TAB_PATH, isWorkflowsTabPath } from '@shared/workflows-view'
 import { ATLAS_TAB_PATH, isAtlasTabPath } from '@shared/atlas-view'
 import { HELP_TAB_PATH, isHelpTabPath } from '@shared/help'
+import { isMermaidPath } from '@shared/ipc'
+import { clearTabScrollMemory, forgetTabScroll, tabScrollKey } from './lib/tab-scroll-memory'
 import { ARCHIVE_TAB_PATH, isArchiveTabPath } from '@shared/archive'
 import { TRASH_TAB_PATH, isTrashTabPath } from '@shared/trash'
 import { ASSETS_VIEW_TAB_PATH } from '@shared/assets-view'
 import { UNRESOLVED_LINKS_TAB_PATH } from '@shared/unresolved-links'
 import { QUICK_NOTES_TAB_PATH, isQuickNotesTabPath } from '@shared/quick-notes'
+import {indexBundles, loadingBundles, canonicalBundleTab} from './bundles'
 import { isAssetTabPath, assetPathFromTab, assetTabPath } from './lib/asset-tabs'
 import {
   invalidateAllExcalidrawPreviews,
@@ -173,6 +184,7 @@ import {
   duplicateFolderIcons,
   dailyNoteLocationForDate,
   folderForVaultRelativePath,
+  sidebarRevealTarget,
   findDailyNoteForDate,
   findWeeklyNoteForDate,
   findMonthlyNoteForDate,
@@ -549,8 +561,8 @@ interface Prefs {
   /** Keys the app ignores entirely (#732): a remapper's tap-hold no-op, by DOM key or code. */
   ignoredKeys: string[]
   externalApplicationSchemes: string[]
-  /** When true, Vim yank/delete/change also copy to the system clipboard and
-   *  `p` / `P` paste from it (like `set clipboard=unnamed`). */
+  /** Yanks always copy. When true, deletes and changes copy too, and
+   *  `p` / `P` paste from the system clipboard (like `set clipboard=unnamed`). */
   vimYankToClipboard: boolean
   /** Make the editor non-editable outside Vim insert mode so a CJK input
    *  method cannot compose over normal-mode keys (#84, #464). */
@@ -687,8 +699,7 @@ interface Prefs {
   showWindowTitleBar: boolean
   /** Show disclosure arrows for collapsible sidebar folders and sections. */
   showSidebarChevrons: boolean
-  /** Keys of collapsed folders in the sidebar tree. */
-  collapsedFolders: string[]
+  sidebarNoteLabelMode: 'title' | 'filename'
   /** Pinned reference pane — an always-visible companion note panel
    *  for research / drafting. Stored at the prefs layer so pins
    *  survive app restarts. */
@@ -1032,6 +1043,9 @@ export function viewPrefsFromVault(settings: VaultSettings | null | undefined): 
   const v = settings?.view
   if (!v || typeof v !== 'object') return {}
   const patch: Partial<Store> = {}
+  if (v.sidebarNoteLabelMode === 'filename' || v.sidebarNoteLabelMode === 'title') {
+    patch.sidebarNoteLabelMode = v.sidebarNoteLabelMode
+  }
   if (typeof v.noteSortOrder === 'string' && VALID_SORTS.includes(v.noteSortOrder as NoteSortOrder)) {
     patch.noteSortOrder = v.noteSortOrder as NoteSortOrder
   }
@@ -1178,7 +1192,7 @@ export const DEFAULT_PREFS: Prefs = {
   darkSidebar: true,
   showWindowTitleBar: true,
   showSidebarChevrons: true,
-  collapsedFolders: [],
+  sidebarNoteLabelMode: 'title',
   pinnedRefPath: null,
   pinnedRefVisible: true,
   pinnedRefWidth: 420,
@@ -1222,7 +1236,7 @@ export const DEFAULT_PREFS: Prefs = {
 }
 /** Coerce any loaded prefs blob into a valid Prefs object, dropping
  *  anything unknown (e.g. tokyo-night left over from earlier versions). */
-function normalizePrefs(p: Partial<Prefs>): Prefs {
+export function normalizePrefs(p: Partial<Prefs>): Prefs {
   const themeFamily: ThemeFamily =
     p.themeFamily && VALID_FAMILIES.includes(p.themeFamily)
       ? p.themeFamily
@@ -1466,10 +1480,7 @@ function normalizePrefs(p: Partial<Prefs>): Prefs {
       typeof p.showSidebarChevrons === 'boolean'
         ? p.showSidebarChevrons
         : DEFAULT_PREFS.showSidebarChevrons,
-    collapsedFolders:
-      Array.isArray(p.collapsedFolders)
-        ? p.collapsedFolders.filter((k): k is string => typeof k === 'string')
-        : DEFAULT_PREFS.collapsedFolders,
+    sidebarNoteLabelMode: p.sidebarNoteLabelMode === 'filename' ? 'filename' : 'title',
     pinnedRefPath:
       typeof p.pinnedRefPath === 'string' || p.pinnedRefPath === null
         ? (p.pinnedRefPath as string | null)
@@ -1707,6 +1718,10 @@ async function cloudConnected(): Promise<boolean> {
 }
 
 function savePrefs(p: Prefs): void {
+  if (serverPreferencesEnabled() && cachedInitialPrefs) {
+    const changed = sharedKeys.filter(key => JSON.stringify(p[key]) !== JSON.stringify(cachedInitialPrefs![key]))
+    if (changed.length) editPreferences(Object.fromEntries(changed.map(key => [key,p[key]])))
+  }
   try {
     localStorage.setItem(PREFS_KEY, JSON.stringify(p))
   } catch {
@@ -1765,50 +1780,52 @@ function mergeFoldersPreservingOrder(prev: FolderEntry[], next: FolderEntry[]): 
   return merged
 }
 
-function computeStartupCollapsedFolders(
-  folders: FolderEntry[],
-  settings: VaultSettings | null | undefined,
-  activePath: string | null
-): string[] {
-  const normalizedSettings = normalizeVaultSettings(settings)
-  const primaryNotesAtRoot = isPrimaryNotesAtRoot(normalizedSettings)
-  const orderedKeys: string[] = []
-  const seen = new Set<string>()
-  const pushKey = (key: string): void => {
-    if (seen.has(key)) return
-    seen.add(key)
-    orderedKeys.push(key)
+/** The note index and the asset index arrive independently. Neither may
+ * discard a user's expansions in the other index, including Expand All. */
+export function restoreFolderTree(
+  snapshot: Pick<WorkspaceSnapshot, 'knownFolderKeys' | 'collapsedFolders' | 'folderTreeInitialized' | 'dateNavExpanded'>,
+  settings: VaultSettings,
+  revealPath: string | null,
+  folders: Pick<FolderEntry, 'folder' | 'subpath'>[] = [],
+  assets: Pick<AssetMeta, 'path'>[] = []
+) {
+  const keys = (raw?: string[]): string[] => snapshot.folderTreeInitialized === true && Array.isArray(raw)
+    ? raw.filter((value) => typeof value === 'string') : []
+  const known = new Set(keys(snapshot.knownFolderKeys))
+  const collapsed = new Set(keys(snapshot.collapsedFolders))
+  const path = assetPathFromTab(revealPath) ?? csvPathFromDatabaseTab(revealPath) ?? revealPath
+  const revealed = new Set(path && !path.startsWith('zen://') ? sidebarRevealTarget(path, settings)?.ancestors : [])
+  const discover = (key: string) => {
+    if (known.has(key)) return
+    known.add(key)
+    if (!revealed.has(key)) collapsed.add(key)
   }
-
-  pushKey('quick:')
-  if (!primaryNotesAtRoot) pushKey('inbox:')
-  for (const folder of folders) {
-    if (!folder.subpath) continue
-    pushKey(`${folder.folder}:${folder.subpath}`)
-  }
-
-  if (!activePath || activePath.startsWith('zen://')) return orderedKeys
-
-  const folder = folderForVaultRelativePath(activePath, normalizedSettings)
-  if (!folder) return orderedKeys
-
-  const expandedKeys = new Set<string>()
-  if (folder === 'quick') {
-    expandedKeys.add('quick:')
-  } else if (folder === 'inbox' && !primaryNotesAtRoot) {
-    expandedKeys.add('inbox:')
-  }
-
-  const parentSubpath = noteFolderSubpath({ folder, path: activePath }, normalizedSettings)
-  if (parentSubpath) {
-    let acc = ''
-    for (const segment of parentSubpath.split('/').filter(Boolean)) {
-      acc = acc ? `${acc}/${segment}` : segment
-      expandedKeys.add(`${folder}:${acc}`)
+  for (const root of ['inbox:', 'quick:', 'archive:', 'trash:']) discover(root)
+  for (const { folder, subpath } of folders) {
+    let key = `${folder}:`
+    for (const part of subpath.split('/').filter(Boolean)) {
+      key += (key.endsWith(':') ? '' : '/') + part
+      discover(key)
     }
   }
+  const dirs = new Set<string>()
+  for (const asset of assets) {
+    const dir = asset.path.slice(0, asset.path.lastIndexOf('/') + 1)
+    if (!dir || dirs.has(dir)) continue
+    dirs.add(dir)
+    sidebarRevealTarget(asset.path, settings)?.ancestors.forEach(discover)
+  }
+  return {
+    knownFolderKeys: [...known], collapsedFolders: [...collapsed], folderTreeInitialized: true,
+    dateNavExpanded: keys(snapshot.dateNavExpanded)
+  }
+}
 
-  return orderedKeys.filter((key) => !expandedKeys.has(key))
+function discoverFolders(s: Store, folders: FolderEntry[], assets: AssetMeta[] = []) {
+  if (!s.workspaceRestored || !s.folderTreeInitialized) return {}
+  const tree = restoreFolderTree(s, s.vaultSettings, s.autoReveal ? s.selectedPath : null, folders, assets)
+  // Keep stable references during regular watcher refreshes.
+  return tree.knownFolderKeys.length === s.knownFolderKeys.length ? {} : tree
 }
 
 export interface NoteJumpLocation {
@@ -2501,7 +2518,7 @@ function collectPrefs(s: {
   darkSidebar: boolean
   showWindowTitleBar: boolean
   showSidebarChevrons: boolean
-  collapsedFolders: string[]
+  sidebarNoteLabelMode: 'title' | 'filename'
   pinnedRefPath: string | null
   pinnedRefVisible: boolean
   pinnedRefWidth: number
@@ -2618,7 +2635,7 @@ function collectPrefs(s: {
     darkSidebar: s.darkSidebar,
     showWindowTitleBar: s.showWindowTitleBar,
     showSidebarChevrons: s.showSidebarChevrons,
-    collapsedFolders: s.collapsedFolders,
+    sidebarNoteLabelMode: s.sidebarNoteLabelMode,
     pinnedRefPath: s.pinnedRefPath,
     pinnedRefVisible: s.pinnedRefVisible,
     pinnedRefWidth: s.pinnedRefWidth,
@@ -2673,6 +2690,10 @@ export type View =
   | { kind: 'assets' }
 
 interface WorkspaceSnapshot {
+  collapsedFolders?: string[]
+  knownFolderKeys?: string[]
+  folderTreeInitialized?: boolean
+  dateNavExpanded?: string[]
   paneLayout: PaneLayout
   activePaneId: string
   view: View
@@ -2706,22 +2727,27 @@ function loadWorkspaceSnapshots(): Record<string, unknown> {
   }
 }
 
-function writeWorkspaceSnapshotToCache(root: string, snapshot: unknown): void {
+function writeWorkspaceSnapshotToCache(root: string, snapshot: unknown, strict = false): void {
   try {
     const allSnapshots = loadWorkspaceSnapshots()
     allSnapshots[root] = snapshot
     localStorage.setItem(WORKSPACE_KEY, JSON.stringify(allSnapshots))
-  } catch {
+  } catch (error) {
+    if (strict) throw error
     /* ignore */
   }
 }
 
 let workspaceFileWriteTimer: ReturnType<typeof setTimeout> | null = null
 
-function saveWorkspaceSnapshot(root: string, snapshot: WorkspaceSnapshot): void {
+function saveWorkspaceSnapshot(root: string, snapshot: WorkspaceSnapshot, strict = false): void {
   const stamped: WorkspaceSnapshot = { ...snapshot, savedAt: Date.now() }
   // localStorage stays the fast, synchronous local cache.
-  writeWorkspaceSnapshotToCache(root, stamped)
+  writeWorkspaceSnapshotToCache(root, stamped, strict)
+  if (serverPreferencesEnabled()) {
+    workspaceUi.update({workspace: stamped})
+    return
+  }
   // Mirror to <vault>/.zennotes/workspace.json (debounced) so the workspace
   // syncs with the vault across machines. The IPC targets the CURRENT window's
   // vault, so drop the write if the vault changed during the debounce. (#292)
@@ -2749,7 +2775,7 @@ async function loadBestWorkspaceSnapshot(root: string): Promise<unknown> {
   const local = loadWorkspaceSnapshot(root) as { savedAt?: unknown } | null
   let fileSnap: { savedAt?: unknown } | null = null
   try {
-    const raw = await window.zen?.readWorkspaceState?.()
+    const raw = serverPreferencesEnabled() ? JSON.stringify((await workspaceUi.load()).workspace) : await window.zen?.readWorkspaceState?.()
     if (raw) {
       const parsed = JSON.parse(raw) as unknown
       if (parsed && typeof parsed === 'object') fileSnap = parsed as { savedAt?: unknown }
@@ -3038,6 +3064,9 @@ interface Store {
    *  one not listed yet. Only that listing may call an embedded file missing:
    *  the share viewer and PDF export seed `assetFiles` themselves and leave
    *  this false. */
+  bundleIndex: typeof loadingBundles
+  bundleVault: VaultInfo | null
+  refreshBundles: () => Promise<void>
   assetFilesListed: boolean
   assetUndoStack: AssetUndoEntry[]
   hasAssetsDir: boolean
@@ -3080,6 +3109,8 @@ interface Store {
   initialized: boolean
   workspaceRestored: boolean
   workspaceTransitioning: boolean
+  projectDirectoryOpen: boolean
+  sidebarPanel: 'knowledge' | 'sessions'
   sidebarOpen: boolean
   noteListOpen: boolean
   zenMode: boolean
@@ -3196,6 +3227,9 @@ interface Store {
   /** Manual (drag-to-reorder) note order for `noteSortOrder: 'manual'`, keyed
    *  by parent directory → ordered note paths. Persisted per vault (#224). */
   manualNoteOrder: ManualNoteOrder
+  sidebarNoteLabelMode: 'title' | 'filename'
+  knownFolderKeys: string[]
+  folderTreeInitialized: boolean
   /** Sidebar tree collapsed-folder keys. Kept in the store so the
    *  state survives Sidebar unmount/mount (e.g. toggling the sidebar). */
   collapsedFolders: string[]
@@ -3456,6 +3490,8 @@ interface Store {
   setTypstPreambleFolder: (folder: string) => Promise<void>
   setNotes: (notes: NoteMeta[]) => void
   setView: (view: View) => void
+  revealVaultDirectory: (dirPath: string) => void
+  pendingFolderReveal: View | null
   /** Open the Tasks panel as a tab in the active pane. If the tab is
    *  already open elsewhere it's focused; otherwise a fresh tab is added. */
   openTasksView: () => Promise<void>
@@ -3659,6 +3695,7 @@ interface Store {
     options?: { focusTitle?: boolean; title?: string; tags?: readonly string[] }
   ) => Promise<void>
   createDrawingAndOpen: (folder: NoteFolder, subpath?: string) => Promise<void>
+  createMermaidAndOpen: (folder?: NoteFolder, subpath?: string) => Promise<void>
   /** Quick-add a whole-note task file (`#task`-tagged, TaskNotes-style). Prompts
    *  for a title and creates it at `opts` (an explicit folder/subpath) or, when
    *  omitted, the configured tasks location. Resolves to the created path, or
@@ -3823,6 +3860,7 @@ interface Store {
   setSidebarWidth: (px: number) => void
   setNoteListWidth: (px: number) => void
   setNoteSortOrder: (order: NoteSortOrder) => void
+  setSidebarNoteLabelMode: (mode: 'title' | 'filename') => void
   /** Set the Assets view sort column + direction. (#473) */
   setAssetSortOrder: (order: AssetSortOrder) => void
   /** Move a note before/after a sibling in its folder's manual order (#224). */
@@ -4080,7 +4118,7 @@ interface Store {
   deleteRemoteWorkspaceProfile: (id: string) => Promise<void>
   refreshRemoteWorkspaceProfiles: () => Promise<RemoteWorkspaceProfile[]>
   refreshLocalVaults: () => Promise<LocalVaultEntry[]>
-  persistWorkspace: () => void
+  persistWorkspace: (strict?: boolean) => void
   flushDirtyNotes: () => Promise<void>
   refreshWorkspaceContext: () => Promise<RemoteWorkspaceInfo | null>
 }
@@ -4171,6 +4209,7 @@ let pendingRowConfirmation = false
 const folderMutations = new Map<string, Promise<void>>()
 const uncertainFolderMutations = new Map<string, VaultInfo | null>()
 let noteIndexRequest = 0
+let bundleIndexRequest = 0
 let assetIndexRequest = 0
 let taskIndexRevision = 0
 const inFlightNoteWrites = new Set<Promise<unknown>>()
@@ -5300,6 +5339,8 @@ export const useStore = create<Store>((set, get) => {
     const state = get()
     const activeLeaf = findLeaf(state.paneLayout, state.activePaneId)
     if (!activeLeaf) return false
+    if (relPath) relPath = redirectBundleTab(relPath) ??
+      (state.bundleVault === state.vault ? canonicalBundleTab(relPath, state.bundleIndex) : relPath)
 
     // Preview opens reuse the pane's preview slot; permanent opens promote
     // the path if it was previously sitting in that slot.
@@ -5556,14 +5597,23 @@ export const useStore = create<Store>((set, get) => {
     })
   }
 
-  const scheduleAssetsRefreshForVault = (vault: VaultInfo): void => {
-    window.setTimeout(() => {
-      if (get().vault?.root !== vault.root) return
-      void get().refreshAssets()
-    }, 2000)
+  // Notes and assets refresh concurrently. Share only the pending probe,
+  // never its result or a request from another workspace at the same path.
+  let assetsDirProbe: { isCurrent: () => boolean; promise: Promise<boolean> } | undefined
+  const probeAssetsDir = (): Promise<boolean> => {
+    if (assetsDirProbe?.isCurrent()) return assetsDirProbe.promise
+    const generation = workspaceGeneration()
+    const isCurrent = captureFolderActionContext(get, () => workspaceGeneration() === generation)
+    const promise = window.zen.hasAssetsDir().finally(() => {
+      if (assetsDirProbe?.promise === promise) assetsDirProbe = undefined
+    })
+    assetsDirProbe = { isCurrent, promise }
+    return promise
   }
 
   const restoreWorkspaceForVault = async (vault: VaultInfo): Promise<void> => {
+    assetsDirProbe = undefined
+    clearTabScrollMemory()
     const startedAt = performance.now()
     // Overlay this vault's per-vault view overrides onto the live prefs — only
     // in per-vault scope; in 'global' scope the global prefs win. (#292)
@@ -5576,14 +5626,9 @@ export const useStore = create<Store>((set, get) => {
     const rawSnapshot = await loadBestWorkspaceSnapshot(vault.root)
     if (!rawSnapshot || typeof rawSnapshot !== 'object') {
       set({
-        collapsedFolders: computeStartupCollapsedFolders(
-          get().folders,
-          get().vaultSettings,
-          null
-        ),
+        ...restoreFolderTree({}, get().vaultSettings, null, get().folders, get().assetFiles),
         workspaceRestored: true
       })
-      scheduleAssetsRefreshForVault(vault)
       recordRendererPerf('workspace.restore.empty', performance.now() - startedAt)
       return
     }
@@ -5629,11 +5674,8 @@ export const useStore = create<Store>((set, get) => {
     const nextView: View = active.selectedPath
       ? restoredView
       : { kind: 'folder', folder: 'inbox', subpath: '' }
-    const collapsedFolders = computeStartupCollapsedFolders(
-      get().folders,
-      get().vaultSettings,
-      active.selectedPath
-    )
+    const tree = restoreFolderTree(snapshot, get().vaultSettings,
+      get().autoReveal ? active.selectedPath : null, get().folders, get().assetFiles)
 
     set({
       paneLayout: ensured.layout,
@@ -5656,11 +5698,10 @@ export const useStore = create<Store>((set, get) => {
         snapshot.panePanels,
         new Set(allLeaves(ensured.layout).map((leaf) => leaf.id))
       ),
-      collapsedFolders,
+      ...tree,
       workspaceRestored: true,
       ...active
     })
-    scheduleAssetsRefreshForVault(vault)
     recordRendererPerf('workspace.restore', performance.now() - startedAt, {
       panes: allLeaves(ensured.layout).length,
       eagerNotes: pathsToLoad.length
@@ -5714,21 +5755,7 @@ export const useStore = create<Store>((set, get) => {
       const pruned = prunePanePanels(s.panePanels, (path) => existing.has(path))
       return pruned === s.panePanels ? {} : { panePanels: pruned }
     })
-    const s = get()
-    // Folder rows did not exist while the workspace painted, so collapse the
-    // ones the index just discovered. Quick Notes and Inbox were decided at
-    // restore time (and may have been toggled since), so they stay untouched.
-    const startupCollapsed = computeStartupCollapsedFolders(
-      s.folders,
-      s.vaultSettings,
-      s.selectedPath
-    )
-    const discovered = startupCollapsed.filter(
-      (key) => key !== 'quick:' && key !== 'inbox:' && !s.collapsedFolders.includes(key)
-    )
-    if (discovered.length > 0) {
-      set({ collapsedFolders: [...s.collapsedFolders, ...discovered] })
-    }
+    get().persistWorkspace()
     const prefetchPaths = workspaceRestorePrefetchContentPaths(
       get().paneLayout,
       new Set(get().notes.map((note) => note.path)),
@@ -6005,6 +6032,7 @@ export const useStore = create<Store>((set, get) => {
   typstPreambleNotes: [],
   folders: [],
   assetFiles: [],
+  bundleVault: null, bundleIndex: loadingBundles,
   assetFilesListed: false,
   assetUndoStack: [],
   hasAssetsDir: false,
@@ -6033,6 +6061,8 @@ export const useStore = create<Store>((set, get) => {
   initialized: false,
   workspaceRestored: false,
   workspaceTransitioning: false,
+  projectDirectoryOpen: false,
+  sidebarPanel: 'knowledge',
   sidebarOpen: true,
   noteListOpen: true,
   zenMode: false,
@@ -6113,7 +6143,10 @@ export const useStore = create<Store>((set, get) => {
   darkSidebar: loadPrefs().darkSidebar,
   showWindowTitleBar: loadPrefs().showWindowTitleBar,
   showSidebarChevrons: loadPrefs().showSidebarChevrons,
-  collapsedFolders: DEFAULT_PREFS.collapsedFolders,
+  sidebarNoteLabelMode: loadPrefs().sidebarNoteLabelMode,
+  collapsedFolders: [],
+  knownFolderKeys: [],
+  folderTreeInitialized: false,
   pinnedRefPath: loadPrefs().pinnedRefPath,
   pinnedRefFragment: null,
   pinnedRefVisible: loadPrefs().pinnedRefVisible,
@@ -6330,6 +6363,33 @@ export const useStore = create<Store>((set, get) => {
     set({ rootContentBannerDismissed: true })
   },
   setNotes: (notes) => set({ notes }),
+  pendingFolderReveal: null,
+  revealVaultDirectory: (dirPath) => {
+    const path = dirPath.replace(/^\.maxa\//, '').replace(/\/$/, '')
+    validateVaultRelativePath(path)
+    if (/^[a-z][\w+.-]*:/i.test(path)) throw new Error('Expected a vault-relative directory')
+    const state = get()
+    if (!state.vault || state.workspaceTransitioning) throw new Error('No active Vault')
+    // Trailing slash also handles a remapped system root with no subpath.
+    const target = sidebarRevealTarget(`${path}/`, state.vaultSettings)
+    if (!target) throw new Error('Directory is not in the Vault tree')
+    const view: View = { kind: 'folder', folder: target.folder, subpath: target.parts.join('/') }
+    const ancestors = new Set(target.ancestors)
+    if (state.zenMode) state.setFocusMode(false)
+    // Show Home behind the folder selection without closing tabs, losing a
+    // pinned extension, or clearing the pane as selectNote(null) would.
+    const layout = updateLeaf(state.paneLayout, state.activePaneId, leaf =>
+      isExtensionTabPath(leaf.activeTab) ? { ...leaf, activeTab: null } : leaf)
+    set({
+      paneLayout: layout ?? state.paneLayout,
+      view, pendingFolderReveal: view, selectedPath: null, activeNote: null, activeDirty: false,
+      pendingJumpLocation: null, loadingNote: false, sidebarOpen: true,
+      collapsedFolders: state.collapsedFolders.filter(key => !ancestors.has(key)),
+      knownFolderKeys: [...new Set([...state.knownFolderKeys, ...ancestors])],
+    })
+    get().setFocusedPanel('sidebar')
+    get().persistWorkspace()
+  },
   setView: (view) => {
     set({
       view,
@@ -7089,7 +7149,7 @@ export const useStore = create<Store>((set, get) => {
     const revision = taskIndexRevision
     set({ tasksLoading: true })
     try {
-      const tasks = await window.zen.scanTasks()
+      const tasks = (await window.zen.scanTasks()).map(withInlineDueTime)
       if (!isCurrent() || revision !== taskIndexRevision) return
       set({ vaultTasks: tasks, tasksLoading: false })
     } catch (err) {
@@ -7104,7 +7164,7 @@ export const useStore = create<Store>((set, get) => {
     const isCurrent = captureFolderActionContext(get)
     const version = folderReadVersion(relPath)
     try {
-      const fresh = await window.zen.scanTasksForPath(relPath)
+      const fresh = (await window.zen.scanTasksForPath(relPath)).map(withInlineDueTime)
       if (!isCurrent() || folderMutationBlocks(relPath) || version !== folderReadVersion(relPath)) return
       set((s) => ({
         vaultTasks: s.vaultTasks.filter((t) => t.sourcePath !== relPath).concat(fresh)
@@ -7874,7 +7934,7 @@ export const useStore = create<Store>((set, get) => {
       const [notes, folders, hasAssetsDirOnDisk] = await Promise.all([
         listNotesFromBridge(),
         window.zen.listFolders(),
-        window.zen.hasAssetsDir()
+        probeAssetsDir()
       ])
       if (!isCurrent() || request !== noteIndexRequest) return
       recordRendererPerf('store.refreshNotes.fetch', performance.now() - startedAt, {
@@ -7948,6 +8008,7 @@ export const useStore = create<Store>((set, get) => {
               ? mergeNotesPreservingOrder(s.notes, notes)
               : notes,
           folders: mergeFoldersPreservingOrder(s.folders, folders),
+          ...discoverFolders(s, folders),
           hasAssetsDir: hasAssetsDirOnDisk || s.assetFiles.length > 0,
           paneLayout: ensured.layout,
           activePaneId: ensured.activePaneId,
@@ -7995,6 +8056,28 @@ export const useStore = create<Store>((set, get) => {
     }, false, true)
     return result
   },
+  refreshBundles: async () => {
+    const vault = get().vault
+    const bridge = window.zen
+    if (!vault || !bridge.getCapabilities().supportsBundles || !bridge.listBundles) return
+    const request = ++bundleIndexRequest
+    const current = captureNavigationContext()
+    if (get().bundleVault !== vault) set({bundleVault:vault, bundleIndex:loadingBundles})
+    try {
+      const index = indexBundles(await bridge.listBundles())
+      if (request !== bundleIndexRequest || !current()) return
+      set(s => {
+        const map = (p:string) => canonicalBundleTab(p,index)
+        if (index.status !== 'ready' || !allLeaves(s.paneLayout).some(l => l.tabs.some(p => map(p) !== p))) return {bundleIndex:index}
+        const layout = rewritePathsInTree(s.paneLayout,map)
+        const ensured = ensureActivePane(layout, s.activePaneId)
+        return {bundleIndex:index, paneLayout:ensured.layout, activePaneId:ensured.activePaneId,
+          ...activeFieldsFrom(ensured.layout,ensured.activePaneId,s.noteContents,s.noteDirty)}
+      })
+    } catch {
+      if (request === bundleIndexRequest && current()) set({bundleIndex:{...loadingBundles,status:'error'}})
+    }
+  },
   refreshAssets: async () => {
     const request = ++assetIndexRequest
     const isCurrent = captureFolderActionContext(get)
@@ -8002,13 +8085,14 @@ export const useStore = create<Store>((set, get) => {
       const startedAt = performance.now()
       const [rawAssets, hasAssetsDirOnDisk] = await Promise.all([
         window.zen.listAssets(),
-        window.zen.hasAssetsDir()
+        probeAssetsDir()
       ])
       if (!isCurrent() || request !== assetIndexRequest) return
       // Hide database internals (sidecar + .bak backups) — they're not
       // standalone files the user manages.
       const assetFiles = rawAssets.filter((a) => !isDatabaseInternalPath(a.path))
       set({
+        ...discoverFolders(get(), [], assetFiles),
         assetFiles,
         assetFilesListed: true,
         hasAssetsDir: hasAssetsDirOnDisk || assetFiles.length > 0
@@ -8036,7 +8120,7 @@ export const useStore = create<Store>((set, get) => {
       added.push({ path: asset.path, name: asset.name, kind: asset.kind, siblingOrder: 0, size: 0, updatedAt })
     }
     if (added.length === 0) return
-    set({ assetFiles: [...added, ...s.assetFiles], hasAssetsDir: true })
+    set({ ...discoverFolders(s, [], added), assetFiles: [...added, ...s.assetFiles], hasAssetsDir: true })
     // A listing already in flight may have been read before these files were
     // written, and landing after this would drop them again. A fresh one
     // supersedes it and brings their real size and time.
@@ -8264,7 +8348,7 @@ export const useStore = create<Store>((set, get) => {
     // Excalidraw drawings are notes (they live in the notes tree), so treat
     // their change events as note events, not asset events.
     const pathIsNote =
-      ev.path.toLowerCase().endsWith('.md') || ev.path.toLowerCase().endsWith('.canvas') || isExcalidrawPath(ev.path)
+      ev.path.toLowerCase().endsWith('.md') || ev.path.toLowerCase().endsWith('.canvas') || isExcalidrawPath(ev.path) || isMermaidPath(ev.path)
     if (ev.scope !== 'vault-settings' && !pathIsNote) {
       await get().refreshAssets()
       return
@@ -8397,7 +8481,7 @@ export const useStore = create<Store>((set, get) => {
     let backOnDisk = false
     set((s) => {
       const existing = s.noteContents[path]
-      if (existing) body = rewriteRenamingBody(path, body, existing.folder)
+      if (existing && existing.type !== 'mermaid' && !isMermaidPath(path)) body = rewriteRenamingBody(path, body, existing.folder)
       if (!existing || existing.body === body) return s
       if (!s.noteDirty[path]) savedBodies.set(path, existing.body)
       // While a write is in flight the bytes on disk are changing under us,
@@ -8740,6 +8824,17 @@ export const useStore = create<Store>((set, get) => {
       await get().refreshNotes()
     } catch (err) {
       console.error('createNote failed', err)
+    }
+  }),
+
+  createMermaidAndOpen: trackNoteWrite(undefined, async (folder: NoteFolder = 'inbox', subpath = '') => {
+    try {
+      const meta = await window.zen.createMermaid(folder, subpath)
+      await get().refreshNotes()
+      set({ view: { kind: 'folder', folder, subpath } })
+      await get().selectNote(meta.path)
+    } catch (err) {
+      window.alert(`无法新建 Mermaid 图表：${String(err)}`)
     }
   }),
 
@@ -9671,6 +9766,11 @@ export const useStore = create<Store>((set, get) => {
     set({ noteListWidth: clamped })
     savePrefs(collectPrefs(get()))
   },
+  setSidebarNoteLabelMode: (sidebarNoteLabelMode) => {
+    set({ sidebarNoteLabelMode })
+    savePrefs(collectPrefs(get()))
+    persistVaultViewOverride({ sidebarNoteLabelMode })
+  },
   setNoteSortOrder: (order) => {
     set({ noteSortOrder: order })
     savePrefs(collectPrefs(get()))
@@ -9772,11 +9872,11 @@ export const useStore = create<Store>((set, get) => {
         ? { collapsedFolders: s.collapsedFolders.filter((k) => k !== key) }
         : { collapsedFolders: [...s.collapsedFolders, key] }
     )
-    savePrefs(collectPrefs(get()))
+    get().persistWorkspace()
   },
   setCollapsedFolders: (keys) => {
     set({ collapsedFolders: keys })
-    savePrefs(collectPrefs(get()))
+    get().persistWorkspace()
   },
 
   pinReference: async (path) => {
@@ -10775,6 +10875,7 @@ export const useStore = create<Store>((set, get) => {
     const s = get()
     const leaf = findLeaf(s.paneLayout, paneId)
     if (!leaf) return
+    path = redirectBundleTab(path) ?? (s.bundleVault === s.vault ? canonicalBundleTab(path, s.bundleIndex) : path)
     // The feature switch, at the layer every caller funnels through rather than
     // only in `openWorkflowsView`. Reopen Closed Tab lands here directly, and a
     // canvas that can write to the vault may never come back past a switch that
@@ -10879,6 +10980,7 @@ export const useStore = create<Store>((set, get) => {
         ...activeFieldsFrom(ensured.layout, ensured.activePaneId, contents, dirty)
       }
     })
+    forgetTabScroll(tabScrollKey(paneId, path))
   },
 
   reorderTabInPane: (paneId, dragPath, targetPath, position) => {
@@ -11020,6 +11122,7 @@ export const useStore = create<Store>((set, get) => {
   },
 
   setPaneModeForPath: (paneId, path, mode) => {
+    if (!path || isWorkspaceVirtualTabPath(path)) return
     try { localStorage.setItem(PREFERRED_PANE_MODE_KEY, mode) } catch { /* local preference only */ }
     set((s) => ({
       preferredPaneMode: mode,
@@ -11811,16 +11914,24 @@ export const useStore = create<Store>((set, get) => {
     }
   }),
 
-  persistWorkspace: () => {
+  persistWorkspace: (strict = false) => {
     const state = get()
-    if (!state.vault || !state.workspaceRestored) return
+    const global = !state.vault && webWorkspace.mode === 'multi-project' && webWorkspace.scope === 'global'
+    if ((!state.vault && !global) || !state.workspaceRestored) return
+    const root = global ? `@global:${webWorkspace.key}` : state.vault!.root
     const sidebarOpen = state.zenMode
       ? state.zenRestoreState?.sidebarOpen ?? state.sidebarOpen
       : state.sidebarOpen
     const noteListOpen = state.zenMode
       ? state.zenRestoreState?.noteListOpen ?? state.noteListOpen
       : state.noteListOpen
-    saveWorkspaceSnapshot(state.vault.root, {
+    saveWorkspaceSnapshot(root, {
+      ...(!global && state.folderTreeInitialized ? {
+        collapsedFolders: state.collapsedFolders,
+        knownFolderKeys: state.knownFolderKeys,
+        folderTreeInitialized: true,
+        dateNavExpanded: state.dateNavExpanded
+      } : {}),
       paneLayout: state.paneLayout,
       activePaneId: state.activePaneId,
       view: state.view,
@@ -11831,7 +11942,7 @@ export const useStore = create<Store>((set, get) => {
         state.panePanels,
         new Set(allLeaves(state.paneLayout).map((leaf) => leaf.id))
       )
-    })
+    }, strict)
   },
 
   flushDirtyNotes: async () => {
@@ -11858,6 +11969,30 @@ export const useStore = create<Store>((set, get) => {
   }
   }
 })
+
+/** Synchronous native-leave guard; never starts a save during unload. */
+export function workspaceHasUnsavedChanges(): boolean {
+  return Object.values(useStore.getState().noteDirty).some(Boolean) || pathSaveTimers.size > 0 ||
+    pathSaveQueues.size > 0 || inFlightNoteWrites.size > 0 || inFlightTaskMutations.size > 0 ||
+    commentOperations.size > 0 || databaseSaveTimers.size > 0 || databaseWriteQueues.size > 0 ||
+    databaseCreations.size > 0 || databaseRowActions.size > 0 || folderMutations.size > 0
+}
+
+/** Restore only global extension panes; no Vault or document reads are involved. */
+export async function restoreGlobalWorkspace(): Promise<void> {
+  if (webWorkspace.mode !== 'multi-project' || webWorkspace.scope !== 'global' || useStore.getState().workspaceRestored) return
+  const key = `@global:${webWorkspace.key}`
+  const snapshot = (serverPreferencesEnabled() ? await loadBestWorkspaceSnapshot(key) : loadWorkspaceSnapshot(key)) as Partial<WorkspaceSnapshot> | null
+  if (useStore.getState().workspaceRestored) return
+  const sanitized = sanitizeWorkspaceLayout(snapshot?.paneLayout)
+  const layout = mapLeaves(sanitized, leaf => {
+    const tabs = leaf.tabs.filter(path => isExtensionTabPath(path) || isChatTabPath(path) || isWorkspaceTool(path))
+    return { ...leaf, tabs, pinnedTabs: (leaf.pinnedTabs ?? []).filter(path => tabs.includes(path)), activeTab: tabs.includes(leaf.activeTab ?? '') ? leaf.activeTab : tabs[0] ?? null }
+  }) ?? makeLeaf()
+  const leaves = allLeaves(layout)
+  const activePaneId = leaves.some(leaf => leaf.id === snapshot?.activePaneId) ? snapshot!.activePaneId! : leaves[0].id
+  useStore.setState({ paneLayout: layout, activePaneId, workspaceRestored: true, initialized: true })
+}
 
 /** Drop the virtual Workflows tab from every pane that has it, mirroring
  *  `closeTasksView`. Called whenever the feature is switched off, from either
@@ -12121,3 +12256,19 @@ useCloudSyncStatusStore.subscribe((state, previous) => {
     void useStore.getState().refreshTasks()
   }
 })
+
+// Device paths, window geometry, onboarding flags and open documents are not
+// shared editor preferences. Keep desktop's portable config path unchanged.
+const localKeys = new Set(['pinnedRefPath','pinnedRefKind','pinnedRefVisible','pinnedRefMode','pinnedRefWidth','panelWidths','sidebarWidth','noteListWidth','noteRefs','collapsedTagNodes','tagsCollapsed','ripgrepBinaryPath','fzfBinaryPath','hasCompletedOnboarding','lastSeenWhatsNewVersion'])
+export const sharedKeys = (Object.keys(DEFAULT_PREFS) as (keyof Prefs)[]).filter(k => !localKeys.has(k))
+export function applyServerPrefs(values: Values) {
+  const normalized = normalizePrefs(values)
+  const current = useStore.getState()
+  const changes = Object.fromEntries(sharedKeys.filter(key => JSON.stringify(current[key]) !== JSON.stringify(normalized[key])).map(k => [k, normalized[k]]))
+  if (Object.keys(changes).length) useStore.setState(changes)
+  cachedInitialPrefs = collectPrefs(useStore.getState())
+}
+export function subscribeToPreferences() {
+  applyServerPrefs(usePreferences.getState().effective)
+  usePreferences.subscribe(next => applyServerPrefs(next.effective))
+}

@@ -357,6 +357,11 @@ const SCALAR_FIELDS: Partial<Record<PortablePrefKey, ScalarFieldMap>> = {
     tomlKey: 'asset_sort_order',
     comment: 'Assets view sort: name | used | type | size | modified, each -asc or -desc'
   },
+  sidebarNoteLabelMode: {
+    section: 'view',
+    tomlKey: 'sidebar_note_label_mode',
+    comment: 'file lists: title | filename (including extension)'
+  },
   noteSortOrder: {
     section: 'view',
     tomlKey: 'note_sort_order',

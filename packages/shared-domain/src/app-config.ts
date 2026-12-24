@@ -154,6 +154,7 @@ export const PORTABLE_DEFAULTS: Record<PortablePrefKey, unknown> = {
   atlasEnabled: true,
   systemFolderLabels: {},
   noteSortOrder: 'none',
+  sidebarNoteLabelMode: 'title',
   assetSortOrder: 'name-asc',
   groupByKind: true,
   nestedTags: true,

@@ -1,0 +1,429 @@
+import { t as tr } from '@shared/i18n'
+import { useI18n as useLiveLocale } from '../../lib/i18n'
+import { Compartment } from '@codemirror/state'
+import { onLocaleChange, t } from '@shared/i18n'
+import { useContext, useState } from 'react'
+import { vim, getCM } from '@replit/codemirror-vim'
+import { vimClipboardPasteExtension } from '../../lib/cm-vim-clipboard'
+import { useStore as useAppStore } from '../../store'
+import { ChatVim, composerKeys, insertMode } from './chat-vim'
+
+import { rolePath } from '../supervisor/Glyph'
+import { roleToken } from './summary'
+import { useComposerFocus } from './navigation'
+import { useEffect, useRef } from 'react'
+import { useStore } from 'zustand'
+import { EditorView, keymap, placeholder } from '@codemirror/view'
+import { history, historyKeymap, insertNewline } from '@codemirror/commands'
+import {
+  acceptCompletion,
+  autocompletion,
+  completionStatus,
+  type CompletionSource,
+} from '@codemirror/autocomplete'
+import type { ChatCompletion, Delivery } from '@zennotes/bridge-contract/web-chat'
+import { Glyph } from '../supervisor/Glyph'
+import { PlusIcon } from '../icons'
+import { canCancel, canSend, liveExecution, type SessionChannel } from './channel'
+
+const draftInsert = new WeakSet<SessionChannel>()
+const encoder = new TextEncoder()
+export function utf16Offset(text: string, bytes: number) {
+  return new TextDecoder('utf-8', { fatal: true }).decode(encoder.encode(text).slice(0, bytes)).length
+}
+function completion(c: SessionChannel, upload: () => void): CompletionSource {
+  return async (ctx) => {
+    if (ctx.view?.composing || c.state.getState().network !== 'online') return null
+    const line = ctx.state.doc.lineAt(ctx.pos),
+      prefix = line.text.slice(0, ctx.pos - line.from)
+    if (!/[#@/]/.test(prefix)) return null
+    ctx.addEventListener('abort', () => {}, { onDocChange: true })
+    try {
+      const result = await c.rpc<ChatCompletion>({
+        op: 'completion.query',
+        line: line.text,
+        col: encoder.encode(prefix).length,
+      })
+      if (ctx.aborted || ctx.view?.composing || !result?.items?.length) return null
+      const from = line.from + utf16Offset(line.text, result.replaceFrom),
+        to = line.from + utf16Offset(line.text, result.replaceTo)
+      return {
+        from,
+        to,
+        filter: false,
+        options: result.items.map((item) => ({
+          label: item.label,
+          type: result.trigger === '@' ? 'role' : undefined,
+          detail: item.detail,
+          apply(view: EditorView, _option, start: number, end: number) {
+            const draft = view.state.doc
+            const apply = (insert: string) => {
+              if (view.state.doc !== draft || view.composing) return
+              view.dispatch({
+                changes: { from: start, to: end, insert },
+                selection: { anchor: start + insert.length },
+                userEvent: 'input.complete',
+              })
+            }
+            if (result.trigger !== '/') return apply(item.insertText)
+            if (item.label === '/upload') {
+              apply('')
+              upload()
+              return
+            }
+            void c
+              .slash(item.label)
+              .then((res) => apply(res.mode === 'insert' ? (res.text ?? item.insertText) : ''))
+              .catch(c.report)
+          },
+        })),
+      }
+    } catch (e) {
+      if (!ctx.aborted) c.report(e)
+      return null
+    }
+  }
+}
+export function StopControls({ channel }: { channel: SessionChannel }) {
+  useLiveLocale()
+
+  const running = useStore(
+    channel.state,
+    (s) => liveExecution(s) && canCancel(s),
+  )
+  const online = useStore(channel.state, (s) => s.network === 'online')
+  if (!running) return null
+  return (
+    <>
+      <button
+        type="button"
+        disabled={!online}
+        onClick={() => void channel.cancel('soft').catch(channel.report)}
+      >
+        {tr('sessions.stopAfterStep')}
+      </button>
+      <button
+        type="button"
+        aria-label={tr('sessions.stopGenerating')}
+        title={tr('sessions.interruptCtrlC')}
+        className="rounded-md border border-red-500/50 px-2 py-1 font-medium text-red-500 disabled:opacity-50"
+        disabled={!online}
+        onClick={() => void channel.cancel().catch(channel.report)}
+      >
+        {tr('sessions.stop')}
+      </button>
+    </>
+  )
+}
+export interface ComposerHandle {
+  focus: (insert?: boolean) => void
+  insert: (value: string) => void
+  saveSelection: () => void
+}
+export function Composer({
+  channel: c,
+  handle,
+}: {
+  channel: SessionChannel
+  handle: React.MutableRefObject<ComposerHandle | undefined>
+}) {
+  useLiveLocale()
+
+  const chat = useContext(ChatVim)
+  const vimMode = useAppStore((s) => s.vimMode)
+  const [delivery, chooseDelivery] = useState<Delivery>('queue')
+  const deliveryRef = useRef<Delivery>('queue')
+  const editor = useRef<EditorView>(),
+    mount = useRef<HTMLDivElement>(null),
+    input = useRef<HTMLInputElement>(null),
+    savedSelection = useRef<{ anchor: number; head: number } | null>(null),
+    pendingRestore = useRef(false)
+  const view = useStore(c.state)
+  const { files, sending, preparing, session } = view
+  const running = liveExecution(view)
+  const permissions = session?.action_permissions
+  const target = permissions?.external_reply_target
+  const disabled = sending || !canSend(view)
+  useEffect(() => {
+    if (!running || !vimMode) {
+      deliveryRef.current = 'queue'
+      chooseDelivery('queue')
+      chat.delivery('queue')
+    }
+  }, [running, vimMode, chat])
+  function focusBlankArea(event: React.MouseEvent<HTMLDivElement>) {
+    const v = editor.current
+    const target = event.target
+    if (!v || v.composing || event.button !== 0 || event.defaultPrevented || !(target instanceof Element))
+      return
+    // CodeMirror owns clicks and drag selections on lines, widgets and completions.
+    if (target.closest('button, input, .cm-line, .cm-tooltip')) return
+    if (target === v.scrollDOM && v.scrollDOM.clientWidth) {
+      const { left } = v.scrollDOM.getBoundingClientRect()
+      if (event.clientX >= left + v.scrollDOM.clientLeft + v.scrollDOM.clientWidth) return
+    }
+    // A drag from a line to the background can emit a click on their common ancestor.
+    const selection = v.state.selection.main
+    if (event.type === 'click' && event.detail > 0 && !selection.empty) return
+    event.preventDefault()
+    if (!selection.empty || selection.head !== v.state.doc.length) {
+      v.dispatch({ selection: { anchor: v.state.doc.length }, scrollIntoView: true })
+    }
+    v.focus()
+  }
+  function attach(list: FileList | null) {
+    if (list?.length) c.state.setState((s) => ({ files: [...s.files, ...Array.from(list)] }))
+  }
+  async function send(delivery: Delivery) {
+    const view = editor.current
+    if (!view || view.composing) return
+    const doc = view.state.doc
+    if (
+      (await c.submit(doc.toString(), c.state.getState().files, delivery)) &&
+      editor.current === view &&
+      view.state.doc === doc &&
+      !view.composing
+    ) {
+      view.dispatch({ changes: { from: 0, to: doc.length, insert: '' } })
+      if (!view.dom.closest('[hidden]')) view.focus()
+    }
+  }
+  useEffect(() => {
+    const hint = new Compartment()
+    const hintText = () => placeholder(t("sessions.compose"))
+    const view = (editor.current = new EditorView({
+      parent: mount.current!,
+      doc: c.draft,
+      extensions: [
+        ...(vimMode ? [vim({ status: false }), vimClipboardPasteExtension] : []),
+        history(),
+        keymap.of(historyKeymap),
+        EditorView.lineWrapping,
+        hint.of(hintText()),
+        EditorView.contentAttributes.of({ 'aria-label': tr('sessions.message'), 'aria-multiline': 'true' }),
+        EditorView.updateListener.of((update) => {
+          if (update.docChanged) c.draft = update.state.doc.toString()
+        }),
+        autocompletion({
+          override: [completion(c, () => input.current?.click())],
+          addToOptions: [
+            {
+              position: 15,
+              render: (item) => {
+                if (item.type !== 'role') return null
+                const ns = 'http://www.w3.org/2000/svg'
+                const svg = document.createElementNS(ns, 'svg')
+                for (const [key, value] of Object.entries({
+                  width: '14',
+                  height: '14',
+                  viewBox: '0 0 24 24',
+                  stroke: 'currentColor',
+                  fill: 'none',
+                  'stroke-width': '1.75',
+                  'stroke-linecap': 'round',
+                  'stroke-linejoin': 'round',
+                  'aria-hidden': 'true',
+                }))
+                  svg.setAttribute(key, value)
+                const path = document.createElementNS(ns, 'path')
+                path.setAttribute('d', rolePath(roleToken(item.label.split(/\s/)[0])))
+                svg.append(path)
+                return svg
+              },
+            },
+          ],
+          activateOnTypingDelay: 100,
+          interactionDelay: 0,
+          tooltipClass: () => 'zn-chat-completions',
+          aboveCursor: true,
+        }),
+      ],
+    }))
+    const detach = vimMode
+      ? composerKeys(view, {
+          running: () => liveExecution(c.state.getState()),
+          chat: {
+            ...chat,
+            delivery(d) {
+              deliveryRef.current = d
+              chooseDelivery(d)
+              chat.delivery(d)
+            },
+          },
+          send() {
+            const state = c.state.getState()
+            if (!state.sending && canSend(state)) void send(liveExecution(state) ? deliveryRef.current : 'send')
+          },
+          cancel() {
+            if (canCancel(c.state.getState()))
+              void c.cancel('hard').catch(c.report)
+          },
+        })
+      : undefined
+    const unsubscribe = onLocaleChange(()=>view.dispatch({effects:hint.reconfigure(hintText())}))
+    if (vimMode && c.draft && draftInsert.has(c)) insertMode(view)
+    if (useComposerFocus.getState().key === c.key) {
+      useComposerFocus.setState({ key: undefined })
+      view.focus()
+    }
+    handle.current = {
+      saveSelection: () => {
+        const sel = view.state.selection.main
+        savedSelection.current = { anchor: sel.anchor, head: sel.head }
+        pendingRestore.current = true
+      },
+      focus: (insert) => {
+        if (pendingRestore.current && savedSelection.current) {
+          pendingRestore.current = false
+          const max = view.state.doc.length
+          const anchor = Math.max(0, Math.min(max, savedSelection.current.anchor))
+          const head = Math.max(0, Math.min(max, savedSelection.current.head))
+          if (view.state.selection.main.anchor !== anchor || view.state.selection.main.head !== head) {
+            view.dispatch({ selection: { anchor, head }, scrollIntoView: true })
+          }
+        }
+        view.focus()
+        if (insert && vimMode) insertMode(view)
+      },
+      insert(text) {
+        if (!view.composing) {
+          view.dispatch(view.state.replaceSelection(text))
+          view.focus()
+        }
+      },
+    }
+    return () => {
+      detach?.()
+      if (vimMode && c.draft && getCM(view)?.state.vim?.insertMode) draftInsert.add(c)
+      else draftInsert.delete(c)
+      unsubscribe()
+      view.destroy()
+      editor.current = undefined
+      handle.current = undefined
+    }
+  }, [c, handle, vimMode, chat])
+  return (
+    <div
+      className="zn-composer"
+      onMouseDownCapture={focusBlankArea}
+      onClick={(event) => {
+        focusBlankArea(event)
+        if (
+          vimMode &&
+          editor.current &&
+          mount.current?.contains(event.target as Node) &&
+          editor.current.state.selection.main.empty
+        )
+          insertMode(editor.current)
+      }}
+      onKeyDown={(e) => e.stopPropagation()}
+      onPasteCapture={(e) => {
+        if (e.clipboardData.files.length) {
+          e.preventDefault()
+          e.stopPropagation()
+          attach(e.clipboardData.files)
+        }
+      }}
+      onDragOverCapture={(e) => {
+        if (e.dataTransfer.types.includes(tr('sessions.files'))) {
+          e.preventDefault()
+          e.stopPropagation()
+        }
+      }}
+      onDropCapture={(e) => {
+        if (e.dataTransfer.files.length) {
+          e.preventDefault()
+          e.stopPropagation()
+          attach(e.dataTransfer.files)
+        }
+      }}
+    >
+      <input
+        hidden
+        ref={input}
+        type="file"
+        multiple
+        aria-label={tr('sessions.uploadAttachment')}
+        onChange={(e) => {
+          attach(e.currentTarget.files)
+          e.currentTarget.value = ''
+        }}
+      />
+      {files.length > 0 && (
+        <div className="flex flex-wrap gap-1">
+          {files.map((f, i) => (
+            <button
+              className="truncate rounded bg-paper-200 px-2 py-1 text-xs"
+              key={i}
+              disabled={sending}
+              onClick={() => c.state.setState({ files: files.filter((_, j) => j !== i) })}
+              aria-label={(""+tr('sessions.remove')+" ") + f.name}
+            >
+              {f.name} ×
+            </button>
+          ))}
+        </div>
+      )}
+      <div
+        ref={mount}
+        onKeyDownCapture={(event) => {
+          // Mobile CodeMirror can defer Enter and replay it without Shift. Handle
+          // the original event before it reaches the editor's input handlers.
+          const v = editor.current
+          if (vimMode || !v || event.key !== 'Enter' || event.defaultPrevented) return
+          event.stopPropagation()
+          if (v.composing || event.nativeEvent.isComposing || event.keyCode === 229) return
+          event.preventDefault()
+          if (event.ctrlKey || event.metaKey || event.altKey) return
+          if (event.shiftKey) {
+            insertNewline(v)
+            return
+          }
+          if (completionStatus(v.state) === 'active') {
+            acceptCompletion(v)
+            return
+          }
+          const state = c.state.getState()
+          if (!state.sending && canSend(state)) void send(liveExecution(state) ? 'queue' : 'send')
+        }}
+      />
+      <div className="flex flex-wrap items-center gap-2 text-xs text-ink-500">
+        <button
+          className="flex items-center gap-1 rounded px-1 py-2 hover:bg-paper-200"
+          onClick={() => input.current?.click()}
+        >
+          <PlusIcon />
+          {tr('sessions.attachments')}
+        </button>
+        <span className="mr-auto hidden sm:inline">{vimMode ? tr('sessions.sendShortcut') : tr('sessions.shiftEnterForNewline')}</span>
+        <StopControls channel={c} />
+        {running && canCancel(view) && view.network === 'online' && (
+          <button disabled={disabled} onClick={() => void send('interrupt')}>
+            {tr('sessions.sendNext')}
+          </button>
+        )}
+        {permissions?.can_send && target && (
+          <span className="rounded bg-accent/10 px-2 py-1 font-medium text-accent">
+            {tr('sessions.sendAndSyncTo')} {typeof target === 'string' ? target : target.label}
+          </span>
+        )}
+        <button
+          className="ml-auto flex items-center gap-1 rounded-lg bg-accent px-3 py-2 text-paper-50 disabled:opacity-50"
+          disabled={disabled}
+          onClick={() => void send(running ? delivery : 'send')}
+        >
+          <Glyph name="send" size={15} />
+          {preparing
+            ? tr('sessions.preparingRuntime')
+            : sending
+              ? tr('sessions.submitting')
+              : running
+                ? delivery === 'interrupt'
+                  ? tr('sessions.sendNext')
+                  : tr('sessions.queue')
+                : tr('sessions.send')}
+        </button>
+      </div>
+    </div>
+  )
+}

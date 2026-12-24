@@ -35,11 +35,24 @@ describe('vim yank to clipboard', () => {
     expect(writeText).toHaveBeenCalledWith('hello')
   })
 
-  it('does not write when disabled', () => {
+  it('copies yanks but not deletes or changes with clipboard paste disabled', () => {
     setYankToClipboardEnabled(false)
-    controller.pushText('', 'yank', 'nope')
-    expect(original).toHaveBeenCalled()
-    expect(writeText).not.toHaveBeenCalled()
+    controller.pushText('', 'yank', 'copied')
+    controller.pushText('', 'delete', 'removed')
+    controller.pushText('', 'change', 'replaced')
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('copied')
+    expect(unnamed.toString()).toBe('replaced')
+  })
+
+  it('keeps the register when clipboard access throws or is denied', async () => {
+    setYankToClipboardEnabled(false)
+    writeText.mockImplementationOnce(() => { throw new Error('insecure context') })
+    controller.pushText('', 'yank', 'first')
+    expect(unnamed.toString()).toBe('first')
+    writeText.mockRejectedValueOnce(new Error('denied'))
+    controller.pushText('', 'yank', 'second')
+    await Promise.resolve()
+    expect(unnamed.toString()).toBe('second')
   })
 
   it('only syncs the unnamed register, not explicit named ones', () => {

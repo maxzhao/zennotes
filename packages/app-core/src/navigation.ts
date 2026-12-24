@@ -2,11 +2,12 @@ import { captureNavigationContext } from './lib/navigation-context'
 import { useStore } from './store'
 import { activeTabWasPicked, findLeaf, updateLeaf } from './lib/pane-layout'
 import { paneModesWithPathMode, type PaneMode } from './lib/pane-mode'
+import { isWorkspaceVirtualTabPath } from './lib/workspace-tabs'
 
 /** Open a note or app-generated page path through the normal save and history flow. */
 export function openNote(path: string, options?: { mode?: PaneMode }): Promise<void> {
   if (!captureNavigationContext()()) return Promise.resolve()
-  if (options?.mode) {
+  if (options?.mode && !isWorkspaceVirtualTabPath(path)) {
     const mode = options.mode
     useStore.setState(state => ({
       paneModes: { ...state.paneModes, [state.activePaneId]: paneModesWithPathMode(state.paneModes[state.activePaneId] ?? {}, path, mode) },

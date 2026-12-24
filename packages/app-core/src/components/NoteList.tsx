@@ -28,6 +28,7 @@ import {
   isPrimaryNotesAtRoot,
   noteBelongsToFolderView
 } from '../lib/vault-layout'
+import { sidebarNoteLabel, toProjectRelativePath } from '../lib/vault-layout'
 import { assetTabPath } from '../lib/asset-tabs'
 import { getScrollTopForVirtualIndex, getVirtualRange } from '../lib/virtual-list'
 import { chromeCarriesWindowDrag } from '../lib/window-chrome'
@@ -90,6 +91,7 @@ export function NoteList(): JSX.Element {
   const noteListWidth = useStore((s) => s.noteListWidth)
   const setNoteListWidth = useStore((s) => s.setNoteListWidth)
   const noteSortOrder = useStore((s) => s.noteSortOrder)
+  const labelMode = useStore((s) => s.sidebarNoteLabelMode)
   const renameNote = useStore((s) => s.renameNote)
   const moveNote = useStore((s) => s.moveNote)
   const tabsEnabled = useStore((s) => s.tabsEnabled)
@@ -180,7 +182,7 @@ export function NoteList(): JSX.Element {
       await window.zen.revealNote(n.path)
     }
     const onCopyWikilink = async (): Promise<void> => {
-      await navigator.clipboard.writeText(`[[${n.title}]]`)
+      await window.zen.clipboardWriteText(`[[${n.title}]]`)
     }
     const onArchive = async (): Promise<void> => {
       await runNoteLifecycleAction(n.path, 'archive')
@@ -239,6 +241,9 @@ export function NoteList(): JSX.Element {
       items.push({ label: 'Duplicate', onSelect: onDuplicate })
     }
     items.push({ label: 'Copy as Wiki Link', onSelect: onCopyWikilink })
+    items.push({ label: 'Copy Path', onSelect: () => {
+      void window.zen.clipboardWriteText(toProjectRelativePath(n.path, vaultSettings))
+    } })
     items.push({
       label: 'Open in Floating Window',
       onSelect: async () => {
@@ -379,7 +384,7 @@ export function NoteList(): JSX.Element {
     items.push({
       label: 'Copy Path',
       onSelect: async () => {
-        window.zen.clipboardWriteText(asset.path)
+        window.zen.clipboardWriteText(toProjectRelativePath(asset.path, vaultSettings))
       }
     })
     items.push({
@@ -480,14 +485,14 @@ export function NoteList(): JSX.Element {
       case 'created-asc':
         return (a: NoteMeta, b: NoteMeta) => a.createdAt - b.createdAt
       case 'name-asc':
-        return (a: NoteMeta, b: NoteMeta) => naturalCompare(a.title, b.title)
+        return (a, b) => naturalCompare(sidebarNoteLabel(a, labelMode), sidebarNoteLabel(b, labelMode))
       case 'name-desc':
-        return (a: NoteMeta, b: NoteMeta) => naturalCompare(b.title, a.title)
+        return (a, b) => naturalCompare(sidebarNoteLabel(b, labelMode), sidebarNoteLabel(a, labelMode))
       case 'updated-desc':
       default:
         return (a: NoteMeta, b: NoteMeta) => b.updatedAt - a.updatedAt
     }
-  }, [noteSortOrder])
+  }, [noteSortOrder, labelMode])
 
   const assetSortComparator = useMemo<((a: AssetMeta, b: AssetMeta) => number) | null>(() => {
     switch (noteSortOrder) {
@@ -527,7 +532,7 @@ export function NoteList(): JSX.Element {
     const removed = prev.paths.filter((p) => !currentSet.has(p))
     const structuralChange = added.length > 0 || removed.length > 0
 
-    if (viewChanged || structuralChange || prev.paths.length === 0) {
+    if (viewChanged || structuralChange || prev.paths.length === 0 || noteSortOrder.startsWith('name-')) {
       const fresh = filtered.slice().sort(sortComparator)
       orderRef.current = {
         viewKey: viewKey + ':' + noteSortOrder,
@@ -940,8 +945,10 @@ function NoteRow({
   /** Compact density → single-line excerpt so the shorter row doesn't clip. */
   compact?: boolean
 }): JSX.Element {
+  const mode = useStore((s) => s.sidebarNoteLabelMode)
   return (
     <button
+      title={sidebarNoteLabel(note, mode === 'title' ? 'filename' : 'title')}
       onClick={onSelect}
       onDoubleClick={onOpenPermanent}
       onContextMenu={onContextMenu}
@@ -972,7 +979,7 @@ function NoteRow({
       } : {})}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="truncate text-sm font-medium text-ink-900">{note.title}</span>
+        <span className="truncate text-sm font-medium text-ink-900">{sidebarNoteLabel(note, mode)}</span>
         <span className="shrink-0 text-xs text-ink-500">{formatDate(note.updatedAt)}</span>
       </div>
       <span className={`${compact ? 'line-clamp-1' : 'line-clamp-2'} text-xs text-ink-500`}>

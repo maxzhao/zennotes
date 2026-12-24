@@ -14,3 +14,6 @@ export function getHostInfo(): HostInfo {
     name: info.productName, version: info.version,
     capabilities: Object.freeze({ ...window.zen.getCapabilities() }) })
 }
+
+export { webWorkspace, hostProjectLabel, listHostProjects, globalExtensionURL, navigateWorkspace, installWorkspaceLeaveGuard } from './lib/web-workspace'
+export type { WebWorkspaceContext, HostProject, HostProjectDirectory } from './lib/web-workspace'

@@ -6,6 +6,8 @@ import { createPortal } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import type { NoteMeta } from "@shared/ipc";
 import { renderMarkdown } from "../lib/markdown";
+import { taskOrdinals } from "../lib/mdxcn/blocks";
+import { mountMdxcnPreview } from "../lib/mdxcn/preview";
 import { substituteLiveTokens } from "../lib/live-template-tokens";
 import {
   setMarkdownLooseMathDelimiters,
@@ -15,6 +17,7 @@ import { expandEmbeds, hasNoteEmbeds } from "../lib/transclusion";
 import { todayIso } from "../lib/task-metadata-tokens";
 import { selectTypstPreambleFor } from "../lib/typst-preamble-select";
 import { useStore } from "../store";
+import { toProjectRelativePath } from "../lib/vault-layout";
 import { useDiagramTheme } from "../lib/use-diagram-theme-mode";
 import {
   isSameFileBlockLink,
@@ -805,6 +808,7 @@ export const Preview = memo(function Preview({
     if (!root) return;
     let cancelled = false;
 
+    let unmountMdxcn: (() => void) | undefined;
     const stage = document.createElement("article");
     stage.innerHTML = html;
 
@@ -873,16 +877,27 @@ export const Preview = memo(function Preview({
     const taskItems = Array.from(
       stage.querySelectorAll<HTMLLIElement>("li.task-list-item"),
     );
+    const rawTaskOrdinals = stage.querySelector(".zen-mdxcn[data-source-line]")
+      ? taskOrdinals(markdown.split("\n"))
+      : undefined;
     const today = todayIso();
     taskItems.forEach((li, idx) => {
+      // Match the shared scanner by source line in MDXCN documents, so an
+      // embed or an unmatched GFM checkbox cannot consume a writeback slot.
+      const renderedLine = Number(li.dataset.sourceLine);
+      const originalLine = contextLineMap?.[renderedLine - 1] ?? renderedLine;
+      const writeIndex = rawTaskOrdinals
+        ? (li.closest(".note-embed") ? undefined : rawTaskOrdinals.get(originalLine - 1))
+        : idx;
       const input = li.querySelector<HTMLInputElement>(
         ':scope > input[type="checkbox"], :scope > p > input[type="checkbox"]',
       );
       if (input) {
-        input.disabled = readOnly;
-        input.dataset.taskIndex = String(idx);
+        input.disabled = readOnly || writeIndex === undefined;
+        if (!input.disabled) input.dataset.taskIndex = String(writeIndex);
+        else delete input.dataset.taskIndex;
         input.setAttribute("role", "checkbox");
-        input.classList.add("cursor-pointer");
+        input.classList.toggle("cursor-pointer", !input.disabled);
         li.classList.toggle("task-self-done", input.checked);
       } else {
         // `[/]` renders a marker span instead of an input; make it a real
@@ -892,12 +907,15 @@ export const Preview = memo(function Preview({
           ":scope > .zen-task-state-in-progress, :scope > p > .zen-task-state-in-progress",
         );
         if (marker) {
-          marker.dataset.taskIndex = String(idx);
+          const writable = !readOnly && writeIndex !== undefined;
+          if (writable) marker.dataset.taskIndex = String(writeIndex);
+          else delete marker.dataset.taskIndex;
           marker.setAttribute("role", "checkbox");
           marker.setAttribute("aria-checked", "mixed");
-          marker.setAttribute("aria-label", "Mark task done");
-          marker.title = "In progress. Click to mark done.";
-          marker.classList.add("cursor-pointer");
+          marker.setAttribute("aria-disabled", String(!writable));
+          marker.setAttribute("aria-label", writable ? "Mark task done" : "In progress");
+          marker.title = writable ? "In progress. Click to mark done." : "In progress.";
+          marker.classList.toggle("cursor-pointer", writable);
         }
       }
       // An item is still open unless its own checkbox is checked; the `[/]` and
@@ -931,6 +949,7 @@ export const Preview = memo(function Preview({
       // not found" and zero-size boards (#68). Mermaid renders to inline SVG, so
       // it is safe to render in the detached buffer above.
       root.replaceChildren(...Array.from(stage.childNodes));
+      unmountMdxcn = mountMdxcnPreview(root);
       // Which note these blocks belong to. Until this swap the article still
       // shows the previous note, and a jump that lands while a render is in
       // flight must wait for `onRendered` instead of scrolling against the
@@ -997,6 +1016,7 @@ export const Preview = memo(function Preview({
 
     return () => {
       cancelled = true;
+      unmountMdxcn?.();
       for (const r of excalidrawRootsRef.current) {
         try {
           r.unmount();
@@ -1013,6 +1033,8 @@ export const Preview = memo(function Preview({
     diagramTheme.mode,
     databaseTargets,
     html,
+    markdown,
+    contextLineMap,
     notePath,
     notes,
     onRequestEdit,
@@ -1107,7 +1129,7 @@ export const Preview = memo(function Preview({
       label: "Copy Path",
       disabled: !vaultRel,
       onSelect: async () => {
-        if (vaultRel) window.zen.clipboardWriteText(vaultRel);
+        if (vaultRel) window.zen.clipboardWriteText(toProjectRelativePath(vaultRel, useStore.getState().vaultSettings));
       },
     });
     items.push({
@@ -1189,7 +1211,7 @@ export const Preview = memo(function Preview({
       <article
         data-preview-content
         ref={ref}
-        className="prose-zen py-8"
+        className="prose-zen min-w-0 shrink-0 py-8"
       />
       {hovered && (
         <NoteHoverPreview

@@ -1,10 +1,19 @@
 import { classifyApplicationLink } from '@shared/application-links'
 import { useStore } from '../store'
+import { bundleManifestFromHref } from './bundle-links'
 import { requestSettingsTarget } from './settings-navigation'
 import { useToastStore } from './toast'
 
 /** Consume application URLs before they can become a missing-note offer. */
-export function followApplicationLink(href: string): boolean {
+export function followApplicationLink(href: string, source?: string): boolean {
+  if (href.includes('zenbundle.json') && window.zen?.getAppInfo?.().runtime === 'web') {
+    const state = useStore.getState()
+    const manifest = bundleManifestFromHref(href, source ?? state.selectedPath ?? undefined, state.assetFiles)
+    if (manifest) {
+      void state.openNoteInTab(manifest)
+      return true
+    }
+  }
   const link = classifyApplicationLink(href)
   if (!link) return false
   const toast = useToastStore.getState().addToast

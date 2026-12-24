@@ -1,3 +1,4 @@
+import { t as tr } from '@shared/i18n'
 /**
  * Top-level editor surface. Renders the pane-layout tree recursively:
  * every leaf becomes an `EditorPane`; every split becomes a flex
@@ -427,8 +428,8 @@ function runVersionEx(argString: string): void {
   if (copy) {
     shown.push(
       writeClipboardText(lines.join("\n"))
-        ? "Copied to the clipboard"
-        : "Could not reach the clipboard",
+        ? tr('editor.copiedToTheClipboard')
+        : tr('editor.couldNotReachTheClipboard'),
     );
   }
   showEditorNotification(shown.join("\n"), { duration: 15000 });
@@ -603,7 +604,7 @@ function registerVimCommands(): void {
       state.addIgnoredKey(arg);
       useToastStore
         .getState()
-        .addToast(`Ignoring ${arg}: the app no longer reacts to it`, "success");
+        .addToast(tr('editor.ignoring0TheAppNoLongerReacts', {0: arg}), "success");
     },
   );
   // `:unbind <action.id>` removes an action's key entirely, the ex twin of
@@ -621,7 +622,7 @@ function registerVimCommands(): void {
         if (arg) {
           useToastStore
             .getState()
-            .addToast(`No keymap action is called "${arg}"`, "info");
+            .addToast(tr('editor.noKeymapActionIsCalled0', {0: arg}), "info");
         }
         requestSettingsTarget("keymaps");
         state.setSettingsOpen(true);
@@ -633,7 +634,7 @@ function registerVimCommands(): void {
         .getState()
         .addToast(
           before
-            ? `Unbound ${definition.title} (was ${before})`
+            ? tr('editor.unbound0Was1', {0: definition.title, 1: before})
             : `${definition.title} is already unbound`,
           "success",
         );
@@ -1763,7 +1764,7 @@ export function Editor(): JSX.Element {
   }, [vimInsertEscape]);
 
   return (
-    <section data-editor-layout={paneLayout.kind} className="flex min-w-0 flex-1 flex-col">
+    <section data-editor-layout={paneLayout.kind} className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col overflow-x-clip">
       <div className="flex min-h-0 min-w-0 flex-1">
         <PaneTreeView node={paneLayout} />
       </div>

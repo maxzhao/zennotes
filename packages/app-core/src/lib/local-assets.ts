@@ -1,3 +1,5 @@
+import {isPreviewCandidate} from '../bundles'
+import {assetTabPath} from './asset-tabs'
 import { useStore } from '../store'
 import { externalLinkUrl } from './internal-links'
 import { openVaultAssetExternally } from './external-file-link'
@@ -124,6 +126,10 @@ export function resolveAssetVaultRelativePath(
   return resolveAssetPathAmong(useStore.getState().assetFiles, notePath, href)
 }
 
+export function openAttachmentChip(path:string) {
+  if (isPreviewCandidate(path)) return useStore.getState().openNoteInTab(assetTabPath(path))
+  return openVaultAssetExternally(path)
+}
 export function localAssetLabel(href: string, fallback: string): string {
   const clean = href.split('#')[0]?.split('?')[0] ?? href
   const parts = clean.split('/').filter(Boolean)
@@ -572,7 +578,7 @@ export function enhanceLocalAssetNodes(
       // file in place, a remote workspace downloads it first. Joining the
       // vault root here handed remote users a server path that does not
       // exist on their machine.
-      const openAsset = assetVaultRel ? () => void openVaultAssetExternally(assetVaultRel) : null
+      const openAsset = assetVaultRel ? () => void openAttachmentChip(assetVaultRel) : null
       const standalone = isStandaloneImageParagraph(img)
       if (standalone && standalone.dataset.assetEmbed !== 'true') {
         standalone.dataset.assetEmbed = 'true'

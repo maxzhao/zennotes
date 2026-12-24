@@ -7,8 +7,8 @@
 /* Math size (#623): one user-set factor scales inline and block math in both
  * the editor and the reading view, for KaTeX and Typst alike. zoom keeps the
  * surrounding layout honest where transform: scale would overlap lines. */
-:is(.prose-zen, .cm-editor) .katex,
-:is(.prose-zen, .cm-editor) .zen-typst-math,
+:is(.prose-zen, .cm-editor, .zn-chat-markdown) .katex,
+:is(.prose-zen, .cm-editor, .zn-chat-markdown) .zen-typst-math,
 :is(.prose-zen, .cm-editor) :is(.cm-math-inline, .cm-math-block) > svg {
   zoom: var(--z-math-scale, 1);
 }
@@ -46,6 +46,23 @@
 .zn-app-shell {
   height: 100vh;
   height: 100dvh;
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+.zn-app-shell > .flex.min-h-0 {
+  min-width: 0;
+}
+
+[data-settings-body] {
+  padding-bottom: calc(2rem + env(safe-area-inset-bottom, 0px));
+}
+
+/* Size against the actual project pane, including when Fleet shares it with the inspector. */
+.zn-project-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--zn-card-min, 280px)), 1fr));
+  gap: 16px;
 }
 
 /* Keep the sidebar footer's controls above the iOS home indicator once
@@ -1300,7 +1317,9 @@ body,
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   user-select: none;
+  max-width: 100%;
   overflow: hidden;
+  overflow-x: clip;
 }
 
 body {
@@ -1543,6 +1562,8 @@ textarea,
   outline: none !important;
 }
 .cm-editor .cm-scroller {
+  min-width: 0;
+  max-width: 100%;
   font-family: inherit;
   line-height: var(--z-editor-line-height, 1.7);
   padding: 16px 0 20vh 0;
@@ -2397,72 +2418,50 @@ html[data-completed-task-style="gray-strikethrough"] .cm-editor .cm-task-done * 
    same theme-adaptive palette the editor uses above, so a fenced block reads the
    same in the editor and the preview (and adapts to every theme) instead of a
    fixed light hljs theme clashing with dark ones. */
-.prose-zen code.hljs {
+:is(.prose-zen, .zn-chat-markdown) code.hljs {
   color: rgb(var(--z-fg));
   background: transparent;
 }
-.prose-zen .hljs-keyword,
-.prose-zen .hljs-selector-tag,
-.prose-zen .hljs-literal,
-.prose-zen .hljs-doctag,
-.prose-zen .hljs-name {
+:is(.prose-zen, .zn-chat-markdown) :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-doctag, .hljs-name) {
   color: rgb(var(--z-accent));
   font-weight: 600;
 }
-.prose-zen .hljs-string,
-.prose-zen .hljs-regexp,
-.prose-zen .hljs-char,
-.prose-zen .hljs-symbol,
-.prose-zen .hljs-bullet,
-.prose-zen .hljs-addition,
-.prose-zen .hljs-meta .hljs-string {
+:is(.prose-zen, .zn-chat-markdown) :is(.hljs-string, .hljs-regexp, .hljs-char, .hljs-symbol, .hljs-bullet, .hljs-addition),
+:is(.prose-zen, .zn-chat-markdown) .hljs-meta .hljs-string {
   color: rgb(var(--z-green));
 }
-.prose-zen .hljs-comment,
-.prose-zen .hljs-quote,
-.prose-zen .hljs-deletion {
+:is(.prose-zen, .zn-chat-markdown) :is(.hljs-comment, .hljs-quote, .hljs-deletion) {
   color: rgb(var(--z-fg-2));
   font-style: italic;
   opacity: 0.85;
 }
-.prose-zen .hljs-number {
+:is(.prose-zen, .zn-chat-markdown) .hljs-number {
   color: rgb(var(--z-yellow));
 }
-.prose-zen .hljs-type,
-.prose-zen .hljs-class .hljs-title,
-.prose-zen .hljs-title.class_ {
+:is(.prose-zen, .zn-chat-markdown) :is(.hljs-type, .hljs-title.class_),
+:is(.prose-zen, .zn-chat-markdown) .hljs-class .hljs-title {
   color: rgb(var(--z-purple));
 }
-.prose-zen .hljs-built_in,
-.prose-zen .hljs-title,
-.prose-zen .hljs-title.function_,
-.prose-zen .hljs-function .hljs-title {
+:is(.prose-zen, .zn-chat-markdown) :is(.hljs-built_in, .hljs-title, .hljs-title.function_),
+:is(.prose-zen, .zn-chat-markdown) .hljs-function .hljs-title {
   color: rgb(var(--z-blue));
 }
-.prose-zen .hljs-attr,
-.prose-zen .hljs-attribute,
-.prose-zen .hljs-variable,
-.prose-zen .hljs-template-variable,
-.prose-zen .hljs-property,
-.prose-zen .hljs-params {
+:is(.prose-zen, .zn-chat-markdown) :is(.hljs-attr, .hljs-attribute, .hljs-variable, .hljs-template-variable, .hljs-property, .hljs-params) {
   color: rgb(var(--z-fg));
 }
-.prose-zen .hljs-tag,
-.prose-zen .hljs-selector-id,
-.prose-zen .hljs-selector-class {
+:is(.prose-zen, .zn-chat-markdown) :is(.hljs-tag, .hljs-selector-id, .hljs-selector-class) {
   color: rgb(var(--z-red));
 }
-.prose-zen .hljs-operator,
-.prose-zen .hljs-punctuation {
+:is(.prose-zen, .zn-chat-markdown) :is(.hljs-operator, .hljs-punctuation) {
   color: rgb(var(--z-fg-2));
 }
-.prose-zen .hljs-meta {
+:is(.prose-zen, .zn-chat-markdown) .hljs-meta {
   color: rgb(var(--z-accent-soft));
 }
-.prose-zen .hljs-emphasis {
+:is(.prose-zen, .zn-chat-markdown) .hljs-emphasis {
   font-style: italic;
 }
-.prose-zen .hljs-strong {
+:is(.prose-zen, .zn-chat-markdown) .hljs-strong {
   font-weight: 700;
 }
 
@@ -2659,7 +2658,8 @@ html[data-completed-task-style="gray-strikethrough"] .cm-editor .cm-task-done * 
   --z-prose-section-gap: var(--z-prose-rendered-gap);
   --z-prose-heading-gap: var(--z-prose-rendered-gap);
   width: min(100%, var(--z-preview-max-width, 920px));
-  max-width: none;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   margin: 0 auto;
   padding: 16px 32px 40vh;
   font-family: var(
@@ -2940,6 +2940,7 @@ html[data-completed-task-style="gray-strikethrough"] .prose-zen li.task-list-ite
   color: theme("colors.ink.800");
 }
 .prose-zen pre {
+  max-width: 100%;
   background: theme("colors.paper.200");
   border: 1px solid theme("colors.paper.300");
   border-radius: 10px;
@@ -3060,6 +3061,15 @@ html[data-completed-task-style="gray-strikethrough"] .prose-zen li.task-list-ite
   margin: var(--z-prose-block-gap) 0;
   font-size: 0.94em;
 }
+/* Plain GFM tables have no scroll wrapper. Keep oversized columns inside
+   the reading pane without changing the print layout. */
+@media screen {
+  .prose-zen table:not(.zen-has-col-widths) {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+}
 /* A table with persisted column widths (#294): fixed layout makes the
    <colgroup> authoritative, so the table is exactly as wide as its columns
    instead of stretching to 100%. Wider than the reading column, it scrolls
@@ -3142,8 +3152,12 @@ html[data-completed-task-style="gray-strikethrough"] .prose-zen li.task-list-ite
   border-top: 1px solid theme("colors.paper.300");
   margin: calc(var(--z-prose-section-gap) * 1.25) 0;
 }
-.prose-zen img {
+.prose-zen img,
+.prose-zen svg {
   max-width: 100%;
+  overflow-x: auto;
+}
+.prose-zen img {
   border-radius: 8px;
 }
 
@@ -3155,7 +3169,7 @@ html[data-completed-task-style="gray-strikethrough"] .prose-zen li.task-list-ite
  * inside its line and should feel typographic, not boxed. Styles
  * apply to both the rendered preview and the live-preview editor
  * so the reading experience is consistent across modes. */
-:is(.prose-zen, .cm-editor) .katex-display {
+:is(.prose-zen, .cm-editor, .zn-chat-markdown) .katex-display {
   margin: 1.35em 0;
   padding: 0.9em 1.1em;
   background: color-mix(in srgb, theme("colors.paper.200") 70%, transparent);
@@ -3165,7 +3179,7 @@ html[data-completed-task-style="gray-strikethrough"] .prose-zen li.task-list-ite
   overflow-x: auto;
   overflow-y: hidden;
 }
-:is(.prose-zen, .cm-editor) .katex-display > .katex {
+:is(.prose-zen, .cm-editor, .zn-chat-markdown) .katex-display > .katex {
   /* KaTeX centers its own math by default; the wrapper already
    * centers via text-align, but some note layouts inherit a
    * left-align that pulls the formula against the border. Pin it
@@ -3174,7 +3188,7 @@ html[data-completed-task-style="gray-strikethrough"] .prose-zen li.task-list-ite
 }
 /* If an author writes multiple block formulas back to back, collapse
  * the gap so they read as one derivation rather than three cards. */
-:is(.prose-zen, .cm-editor) .katex-display + .katex-display {
+:is(.prose-zen, .cm-editor, .zn-chat-markdown) .katex-display + .katex-display {
   margin-top: -0.25em;
 }
 
@@ -3182,13 +3196,13 @@ html[data-completed-task-style="gray-strikethrough"] .prose-zen li.task-list-ite
  * an SVG whose glyphs are recolored to currentColor, so it follows the theme for
  * free. Inline spans sit in the text line; display divs get the same centered,
  * paper-tinted box as `.katex-display` so the two engines read consistently. */
-.prose-zen .zen-typst-math {
+:is(.prose-zen, .zn-chat-markdown) .zen-typst-math {
   display: inline-block;
 }
-.prose-zen .zen-typst-math svg {
+:is(.prose-zen, .zn-chat-markdown) .zen-typst-math svg {
   max-width: 100%;
 }
-:is(.prose-zen, .cm-editor) .zen-typst-display {
+:is(.prose-zen, .cm-editor, .zn-chat-markdown) .zen-typst-display {
   display: block;
   text-align: center;
   margin: 1.35em 0;
@@ -3200,10 +3214,10 @@ html[data-completed-task-style="gray-strikethrough"] .prose-zen li.task-list-ite
   overflow-x: auto;
   overflow-y: hidden;
 }
-:is(.prose-zen, .cm-editor) .zen-typst-display + .zen-typst-display {
+:is(.prose-zen, .cm-editor, .zn-chat-markdown) .zen-typst-display + .zen-typst-display {
   margin-top: -0.25em;
 }
-:is(.prose-zen, .cm-editor) .zen-typst-error {
+:is(.prose-zen, .cm-editor, .zn-chat-markdown) .zen-typst-error {
   font-family: var(--z-font-mono, ui-monospace, monospace);
   color: rgb(var(--z-red, 255 69 58));
   opacity: 0.85;
@@ -3215,10 +3229,10 @@ html[data-completed-task-style="gray-strikethrough"] .prose-zen li.task-list-ite
  * inline-block glyph spans), so `~~$x$~~` left the rendered formula un-struck
  * while surrounding prose was crossed out. Overlay a real line across the KaTeX
  * box so struck math reads as struck. (#359) */
-:is(.prose-zen, .cm-editor) :is(del, s) .katex {
+:is(.prose-zen, .cm-editor, .zn-chat-markdown) :is(del, s) .katex {
   position: relative;
 }
-:is(.prose-zen, .cm-editor) :is(del, s) .katex::after {
+:is(.prose-zen, .cm-editor, .zn-chat-markdown) :is(del, s) .katex::after {
   content: "";
   position: absolute;
   left: 0;
@@ -3957,14 +3971,14 @@ html[data-completed-task-style="gray-strikethrough"] .prose-zen li.task-list-ite
   background-color: rgb(var(--hl-gray) / 0.34);
 }
 
-.prose-zen .callout {
-  margin: var(--z-prose-block-gap) 0;
+:is(.prose-zen, .zn-chat-markdown) .callout {
+  margin: var(--z-prose-block-gap, 0.85rem) 0;
   padding: 0.8em 1em;
   border-radius: 10px;
   border: 1px solid theme("colors.paper.300");
   background: theme("colors.paper.50");
 }
-.prose-zen .callout-title {
+:is(.prose-zen, .zn-chat-markdown) .callout-title {
   /* Normal inline flow, not flex: the title carries real inline markup
      (links, math, emphasis) since #549, and flex would gap-separate every
      node and break natural wrapping. */
@@ -3973,119 +3987,79 @@ html[data-completed-task-style="gray-strikethrough"] .prose-zen li.task-list-ite
 }
 /* A link in the title line keeps the callout color, like the editor's
    colored head line; the underline stays as the link affordance. */
-.prose-zen .callout-title a {
+:is(.prose-zen, .zn-chat-markdown) .callout-title a {
   color: inherit;
   border-bottom-color: currentColor;
 }
 /* Body lines sit close under the title, like the editor's compact card.
    Paragraph-sized gaps inside the box read as broken rendering. (#549) */
-.prose-zen .callout > p {
+:is(.prose-zen, .zn-chat-markdown) .callout > p {
   margin: 0.35em 0 0;
 }
 /* Foldable callouts (#853): `> [!type]-` and `> [!type]+` render as a
    <details> whose <summary> is the title, so the whole title row toggles it.
    The chevron follows the title, as in the editor. */
-.prose-zen details.callout > summary.callout-title {
+:is(.prose-zen, .zn-chat-markdown) details.callout > summary.callout-title {
   display: block;
   list-style: none;
   cursor: pointer;
 }
-.prose-zen details.callout > summary.callout-title::-webkit-details-marker {
+:is(.prose-zen, .zn-chat-markdown) details.callout > summary.callout-title::-webkit-details-marker {
   display: none;
 }
-.prose-zen details.callout > summary.callout-title::after {
+:is(.prose-zen, .zn-chat-markdown) details.callout > summary.callout-title::after {
   content: "▾";
   display: inline-block;
   margin-left: 0.4em;
   font-size: 0.8em;
   opacity: 0.75;
 }
-.prose-zen details.callout:not([open]) > summary.callout-title {
+:is(.prose-zen, .zn-chat-markdown) details.callout:not([open]) > summary.callout-title {
   margin-bottom: 0;
 }
-.prose-zen details.callout:not([open]) > summary.callout-title::after {
+:is(.prose-zen, .zn-chat-markdown) details.callout:not([open]) > summary.callout-title::after {
   content: "▸";
 }
-.prose-zen details.callout > summary.callout-title:focus-visible {
+:is(.prose-zen, .zn-chat-markdown) details.callout > summary.callout-title:focus-visible {
   outline: 2px solid rgb(var(--z-accent) / 0.6);
   outline-offset: 2px;
   border-radius: 4px;
 }
 /* Callout color groups — the `data-callout` lists mirror the alias→group table
    in `lib/callout-types.ts` (kept in sync by hand; CSS can't import it). */
-.prose-zen .callout[data-callout="note"],
-.prose-zen .callout[data-callout="info"],
-.prose-zen .callout[data-callout="abstract"],
-.prose-zen .callout[data-callout="summary"],
-.prose-zen .callout[data-callout="tldr"] {
+:is(.prose-zen, .zn-chat-markdown) .callout:is([data-callout="note"], [data-callout="info"], [data-callout="abstract"], [data-callout="summary"], [data-callout="tldr"]) {
   border-color: rgb(var(--z-blue) / 0.35);
   background: rgb(var(--z-blue) / 0.08);
 }
-.prose-zen .callout[data-callout="note"] .callout-title,
-.prose-zen .callout[data-callout="info"] .callout-title,
-.prose-zen .callout[data-callout="abstract"] .callout-title,
-.prose-zen .callout[data-callout="summary"] .callout-title,
-.prose-zen .callout[data-callout="tldr"] .callout-title {
+:is(.prose-zen, .zn-chat-markdown) .callout:is([data-callout="note"], [data-callout="info"], [data-callout="abstract"], [data-callout="summary"], [data-callout="tldr"]) .callout-title {
   color: rgb(var(--z-blue));
 }
-.prose-zen .callout[data-callout="tip"],
-.prose-zen .callout[data-callout="hint"],
-.prose-zen .callout[data-callout="important"],
-.prose-zen .callout[data-callout="success"],
-.prose-zen .callout[data-callout="check"],
-.prose-zen .callout[data-callout="done"] {
+:is(.prose-zen, .zn-chat-markdown) .callout:is([data-callout="tip"], [data-callout="hint"], [data-callout="important"], [data-callout="success"], [data-callout="check"], [data-callout="done"]) {
   border-color: rgb(var(--z-green) / 0.35);
   background: rgb(var(--z-green) / 0.08);
 }
-.prose-zen .callout[data-callout="tip"] .callout-title,
-.prose-zen .callout[data-callout="hint"] .callout-title,
-.prose-zen .callout[data-callout="important"] .callout-title,
-.prose-zen .callout[data-callout="success"] .callout-title,
-.prose-zen .callout[data-callout="check"] .callout-title,
-.prose-zen .callout[data-callout="done"] .callout-title {
+:is(.prose-zen, .zn-chat-markdown) .callout:is([data-callout="tip"], [data-callout="hint"], [data-callout="important"], [data-callout="success"], [data-callout="check"], [data-callout="done"]) .callout-title {
   color: rgb(var(--z-green));
 }
-.prose-zen .callout[data-callout="question"],
-.prose-zen .callout[data-callout="help"],
-.prose-zen .callout[data-callout="faq"],
-.prose-zen .callout[data-callout="example"] {
+:is(.prose-zen, .zn-chat-markdown) .callout:is([data-callout="question"], [data-callout="help"], [data-callout="faq"], [data-callout="example"]) {
   border-color: rgb(var(--z-purple) / 0.35);
   background: rgb(var(--z-purple) / 0.08);
 }
-.prose-zen .callout[data-callout="question"] .callout-title,
-.prose-zen .callout[data-callout="help"] .callout-title,
-.prose-zen .callout[data-callout="faq"] .callout-title,
-.prose-zen .callout[data-callout="example"] .callout-title {
+:is(.prose-zen, .zn-chat-markdown) .callout:is([data-callout="question"], [data-callout="help"], [data-callout="faq"], [data-callout="example"]) .callout-title {
   color: rgb(var(--z-purple));
 }
-.prose-zen .callout[data-callout="warning"],
-.prose-zen .callout[data-callout="warn"],
-.prose-zen .callout[data-callout="caution"],
-.prose-zen .callout[data-callout="attention"] {
+:is(.prose-zen, .zn-chat-markdown) .callout:is([data-callout="warning"], [data-callout="warn"], [data-callout="caution"], [data-callout="attention"]) {
   border-color: rgb(var(--z-yellow) / 0.4);
   background: rgb(var(--z-yellow) / 0.08);
 }
-.prose-zen .callout[data-callout="warning"] .callout-title,
-.prose-zen .callout[data-callout="warn"] .callout-title,
-.prose-zen .callout[data-callout="caution"] .callout-title,
-.prose-zen .callout[data-callout="attention"] .callout-title {
+:is(.prose-zen, .zn-chat-markdown) .callout:is([data-callout="warning"], [data-callout="warn"], [data-callout="caution"], [data-callout="attention"]) .callout-title {
   color: rgb(var(--z-yellow));
 }
-.prose-zen .callout[data-callout="danger"],
-.prose-zen .callout[data-callout="error"],
-.prose-zen .callout[data-callout="bug"],
-.prose-zen .callout[data-callout="failure"],
-.prose-zen .callout[data-callout="fail"],
-.prose-zen .callout[data-callout="missing"] {
+:is(.prose-zen, .zn-chat-markdown) .callout:is([data-callout="danger"], [data-callout="error"], [data-callout="bug"], [data-callout="failure"], [data-callout="fail"], [data-callout="missing"]) {
   border-color: rgb(var(--z-red) / 0.35);
   background: rgb(var(--z-red) / 0.08);
 }
-.prose-zen .callout[data-callout="danger"] .callout-title,
-.prose-zen .callout[data-callout="error"] .callout-title,
-.prose-zen .callout[data-callout="bug"] .callout-title,
-.prose-zen .callout[data-callout="failure"] .callout-title,
-.prose-zen .callout[data-callout="fail"] .callout-title,
-.prose-zen .callout[data-callout="missing"] .callout-title {
+:is(.prose-zen, .zn-chat-markdown) .callout:is([data-callout="danger"], [data-callout="error"], [data-callout="bug"], [data-callout="failure"], [data-callout="fail"], [data-callout="missing"]) .callout-title {
   color: rgb(var(--z-red));
 }
 
@@ -4274,7 +4248,7 @@ html[data-completed-task-style="gray-strikethrough"] .prose-zen li.task-list-ite
 
 /* Mermaid block chrome: adapts to the current theme via CSS vars so the card
    never clashes with the active palette. */
-.prose-zen .mermaid {
+:is(.prose-zen, .zn-chat-markdown) .mermaid {
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -4286,13 +4260,13 @@ html[data-completed-task-style="gray-strikethrough"] .prose-zen li.task-list-ite
   text-align: center;
   overflow-x: auto;
 }
-.prose-zen .mermaid svg {
+:is(.prose-zen, .zn-chat-markdown) .mermaid svg {
   max-width: 100%;
   height: auto;
 }
 /* The error quotes the offending line with a caret row under it, which only
    points at the right column when the text is not centred like the card. */
-.prose-zen .mermaid .zen-diagram-error {
+:is(.prose-zen, .zn-chat-markdown) .mermaid .zen-diagram-error {
   text-align: left;
 }
 
@@ -4954,9 +4928,22 @@ html[data-completed-task-style="gray-strikethrough"] .prose-zen li.task-list-ite
 }
 
 .cm-tooltip-autocomplete > ul > li {
-  padding: 0 !important;
+  padding: 4px 8px !important;
   border-radius: 6px !important;
   overflow: hidden;
+  line-height: 1.5;
+  color: rgb(var(--z-fg));
+}
+
+.cm-tooltip-autocomplete .cm-completionLabel {
+  font-family: var(--z-mono-font, monospace);
+}
+
+.cm-tooltip-autocomplete .cm-completionDetail {
+  margin-left: 10px;
+  font-size: 12px;
+  font-style: normal;
+  color: rgb(var(--z-fg-2));
 }
 
 .cm-tooltip-autocomplete > ul > li[aria-selected] {
@@ -4964,10 +4951,16 @@ html[data-completed-task-style="gray-strikethrough"] .prose-zen li.task-list-ite
   color: inherit !important;
 }
 
-/* Hide default completion label/detail (we use a custom renderer) */
-.cm-tooltip-autocomplete .cm-completionLabel,
-.cm-tooltip-autocomplete .cm-completionDetail,
-.cm-tooltip-autocomplete .cm-completionIcon {
+/* Only Markdown rows with their own renderer replace CodeMirror's stock
+ * labels. Tooltips may live under body rather than inside the editor. */
+.cm-tooltip-autocomplete > ul > li:is(.wikilink-cmd-option, :has(.wikilink-cmd-item, .slash-cmd-item, .callout-cmd-item)) {
+  padding: 0 !important;
+  line-height: inherit;
+  color: inherit;
+}
+
+.cm-tooltip-autocomplete > ul > li:is(.wikilink-cmd-option, :has(.wikilink-cmd-item, .slash-cmd-item, .callout-cmd-item))
+  > :is(.cm-completionLabel, .cm-completionDetail, .cm-completionIcon) {
   display: none !important;
 }
 
@@ -6361,8 +6354,35 @@ html[data-completed-task-style="gray-strikethrough"] .prose-zen li.task-list-ite
   --ext-warning: rgb(var(--z-yellow));
 }
 
+/* One frame for document and session status. The enclosing pane supplies the background. */
+.zn-status-bar {
+  @apply flex h-8 shrink-0 items-center gap-2 px-3 text-xs text-ink-500 sm:gap-5 sm:px-6;
+  border-top: 1px solid var(--glass-stroke);
+}
+
 /* Client navigation: the panel owns one scroller; activity extensions scroll independently. */
 .zn-activity-item { min-height: 56px; min-width: 40px; }
+.zn-activity-icon > svg, .zn-activity-icon > .zn-extension-glyph {
+  width: 24px;
+  height: 24px;
+  flex: none;
+}
+.zn-activity-bar[data-size='small'] .zn-activity-item { min-height: 44px; min-width: 34px; }
+.zn-activity-bar[data-size='large'] .zn-activity-item { min-height: 66px; min-width: 48px; }
+.zn-activity-bar[data-size='small'] .zn-activity-icon > svg,
+.zn-activity-bar[data-size='small'] .zn-activity-icon > .zn-extension-glyph {
+  width: 18px;
+  height: 18px;
+}
+.zn-activity-bar[data-size='large'] .zn-activity-icon > svg,
+.zn-activity-bar[data-size='large'] .zn-activity-icon > .zn-extension-glyph {
+  width: 28px;
+  height: 28px;
+}
+/* A classic scrollbar on just this group shifts its center off the rail axis. */
+.zn-activity-extensions { scrollbar-width: none; }
+.zn-activity-extensions::-webkit-scrollbar { display: none; }
+.zn-activity-extensions > * { flex-shrink: 0; }
 .zn-knowledge-panel { background-color: rgb(var(--z-bg)); }
 @media (pointer: coarse) {
   .zn-activity-item, .zn-panel-header-button, .zn-panel-segment,
@@ -6371,3 +6391,82 @@ html[data-completed-task-style="gray-strikethrough"] .prose-zen li.task-list-ite
   .zn-knowledge-panel [data-sidebar-type="assets"] { min-width: 40px; min-height: 40px; }
   .zn-navigation-key-hint { display: none !important; }
 }
+
+/* MDXCN character layouts. Theme owners can override just these role tokens. */
+.zen-mdxcn {
+  --zen-mdxcn-normal: theme("colors.ink.900");
+  --zen-mdxcn-title: theme("colors.ink.900");
+  --zen-mdxcn-frame: theme("colors.ink.400");
+  --zen-mdxcn-muted: theme("colors.ink.500");
+  --zen-mdxcn-accent: theme("colors.accent.DEFAULT");
+  --zen-mdxcn-accent2: rgb(var(--z-green, 48 120 83));
+  --zen-mdxcn-accent3: rgb(var(--z-purple, 128 93 174));
+  min-inline-size: 0;
+}
+.zen-mdxcn-normal { color: var(--zen-mdxcn-normal); }
+.zen-mdxcn-title { color: var(--zen-mdxcn-title); font-weight: 700; }
+.zen-mdxcn-frame { color: var(--zen-mdxcn-frame); }
+.zen-mdxcn-muted { color: var(--zen-mdxcn-muted); }
+.zen-mdxcn-accent { color: var(--zen-mdxcn-accent); }
+.zen-mdxcn-accent2 { color: var(--zen-mdxcn-accent2); }
+.zen-mdxcn-accent3 { color: var(--zen-mdxcn-accent3); }
+:is(.prose-zen, .zn-chat-markdown) .zen-mdxcn { margin-block: 1.25rem; }
+.zen-mdxcn-row { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: 0.75rem; }
+/* East Asian Wide/Fullwidth and emoji characters occupy exactly two grid columns. */
+.zen-mdxcn-wide { display: inline-block; inline-size: 2ch; text-align: center; overflow: visible; }
+/* Maxa Chat has no subtask rollup; keep the character layout identical. */
+.zen-mdxcn .zen-task-rollup { display: none; }
+.zen-mdxcn-decorated, .zen-mdxcn-chart, .zen-mdxcn-probe {
+  font-family: var(
+    --z-mono-font,
+    "SF Mono",
+    "SFMono-Regular",
+    ui-monospace,
+    "JetBrains Mono",
+    Menlo,
+    Consolas,
+    monospace
+  );
+  font-size: 0.9375rem;
+  line-height: 1.3;
+  font-variant-ligatures: none;
+  letter-spacing: normal;
+}
+/* Inline code keeps the character grid: same font, size and advance as the line. */
+:is(.prose-zen, .zn-chat-markdown) .zen-mdxcn-decorated code:not(pre code) {
+  font: inherit;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  color: theme("colors.ink.800");
+}
+.zen-mdxcn-decorated, .zen-mdxcn-chart { overflow-x: auto; }
+/* Block glyphs (█ ░ ▓ |) join vertically as in a terminal cell grid. */
+.zen-mdxcn-chart { line-height: 1.2; }
+.zen-mdxcn-probe { position: absolute; visibility: hidden; white-space: pre; }
+.zen-mdxcn-line { min-block-size: 1lh; white-space: pre-wrap; overflow-wrap: anywhere; }
+.zen-mdxcn-short { white-space: pre; overflow-wrap: normal; }
+.zen-mdxcn-border { display: flex; white-space: pre; }
+.zen-mdxcn-border > :not(.zen-mdxcn-rule) { flex: none; }
+.zen-mdxcn-rule { flex: 1; min-inline-size: 0; overflow: hidden; }
+.zen-mdxcn-chart[hidden], .zen-mdxcn-fallback[hidden] { display: none; }
+:is(.prose-zen, .zn-chat-markdown) .zen-mdxcn-decorated :is(ul, ol) { margin: 0; padding: 0; }
+:is(.prose-zen, .zn-chat-markdown) .zen-mdxcn-decorated li.zen-mdxcn-item { list-style: none; margin: 0; padding: 0; }
+:is(.prose-zen, .zn-chat-markdown) .zen-mdxcn-decorated li.zen-mdxcn-item > p.zen-mdxcn-line { margin: 0; }
+:is(.prose-zen, .zn-chat-markdown) .zen-mdxcn-decorated li.zen-mdxcn-item input[type="checkbox"],
+:is(.prose-zen, .zn-chat-markdown) .zen-mdxcn-decorated li.zen-mdxcn-item .zen-task-state {
+  position: relative;
+  inset: auto;
+}
+.zen-mdxcn[data-zen-mdxcn-tag="graph-check"] li.zen-mdxcn-item input[type="checkbox"] {
+  appearance: none;
+  display: inline-block;
+  font: inherit;
+  inline-size: 3ch;
+  block-size: 1lh;
+  margin: 0 1ch 0 0;
+  vertical-align: bottom;
+  color: var(--zen-mdxcn-muted);
+}
+.zen-mdxcn[data-zen-mdxcn-tag="graph-check"] li.zen-mdxcn-item input[type="checkbox"]::before { content: '[ ]'; white-space: pre; }
+.zen-mdxcn[data-zen-mdxcn-tag="graph-check"] li.zen-mdxcn-item input[type="checkbox"]:checked::before { content: '[x]'; color: var(--zen-mdxcn-accent); }

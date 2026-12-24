@@ -694,6 +694,7 @@ export function normalizeVaultSettings(
     // Per-vault view overrides (#292): passed through as-is; the store validates
     // each value when it overlays them onto the live prefs.
     ...(settings?.view ? { view: settings.view } : {}),
+    ...(settings?.atlas ? { atlas: settings.atlas } : {}),
     ...(normalizedTasksExcluded.length > 0 || normalizedTasksIncluded.length > 0
       ? {
           tasks: {
@@ -727,6 +728,23 @@ export function favoriteFolderKey(folder: NoteFolder, subpath: string): string {
 
 export function isFavoriteFolderKey(key: string): boolean {
   return key.includes(':')
+}
+
+/** For clipboard paths only. Keep links, lookups and bridge calls vault-relative. */
+export function toProjectRelativePath(
+  vaultRelPath: string,
+  settings: Pick<VaultSettings, 'projectPathPrefix'> | null | undefined
+): string {
+  const prefix = settings?.projectPathPrefix?.trim() ?? ''
+  return `${prefix}/${vaultRelPath}`.split(/[\\/]+/).filter((part) => part && part !== '.').join('/')
+}
+
+export function sidebarNoteLabel(
+  note: Pick<NoteMeta, 'path' | 'title' | 'displayTitle'>,
+  mode: 'filename' | 'title'
+): string {
+  const filename = note.path.slice(note.path.lastIndexOf('/') + 1)
+  return mode === 'filename' ? filename : note.displayTitle || note.title || filename
 }
 
 /** Parse a folder favorite key back into its `{ folder, subpath }` parts. */

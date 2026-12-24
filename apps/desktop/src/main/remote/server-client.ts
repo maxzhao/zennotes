@@ -1,5 +1,7 @@
 import type {
   AssetMeta,
+  AssetsQueryParams,
+  AssetsQueryResult,
   DeletedAsset,
   DirectoryBrowseResult,
   FolderEntry,
@@ -118,6 +120,14 @@ export class RemoteServerClient {
 
   async listFolders(): Promise<FolderEntry[]> {
     return this.jsonRequest<FolderEntry[]>('/api/folders')
+  }
+
+  async queryAssets(params: AssetsQueryParams): Promise<AssetsQueryResult> {
+    const query = new URLSearchParams()
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== '') query.set(key, String(value))
+    }
+    return this.jsonRequest<AssetsQueryResult>(`/api/assets/query?${query}`)
   }
 
   async listAssets(): Promise<AssetMeta[]> {
@@ -278,6 +288,12 @@ export class RemoteServerClient {
     return this.jsonRequest<NoteMeta>('/api/notes/create', {
       method: 'POST',
       body: { folder, title, subpath }
+    })
+  }
+
+  async createMermaid(folder: NoteFolder, subpath = '', title?: string): Promise<NoteMeta> {
+    return this.jsonRequest<NoteMeta>('/api/mermaid/create', {
+      method: 'POST', body: { folder, subpath, title }
     })
   }
 

@@ -1,0 +1,890 @@
+import { t as tr } from '@shared/i18n'
+import { useI18n as useLiveLocale } from '../../lib/i18n'
+import { useCleanup } from './ConfirmCleanupDialog'
+import { useHistoryFilters, LoadMoreBar, usePages } from './LoadMoreBar'
+import { useState } from 'react'
+import type {
+  ChannelHealth,
+  QuotaBucket,
+  StorageTarget,
+  TagDefinition,
+  TagInput,
+  StorageStats,
+  SupervisorProject,
+  SupervisorDecision,
+  TelegramTopic,
+} from '@zennotes/bridge-contract/supervisor'
+import { confirmApp } from '../../lib/confirm-requests'
+import {
+  decisionLabel,
+  display,
+  Empty,
+  matches,
+  meta,
+  Modal,
+  openHost,
+  projectLabel,
+  projectName,
+  projectSearchTerms,
+  ProjectSelect,
+  relativeTime,
+  useItems,
+  usePlane,
+  useResource,
+  when,
+} from './controls'
+import { api, enc, post, refreshQuota } from './feed'
+import { tiers } from './Governance'
+
+
+export function Access({ p }: { p: SupervisorProject }) {
+  useLiveLocale()
+
+  const { base, run, busy } = usePlane()
+  const [tier, setTier] = useState(p.automation_tier),
+    [scope, setScope] = useState(p.worktree_scope)
+  const [paths, setPaths] = useState(p.approved_checkouts.map((c) => c.path))
+  const dirty =
+    tier !== p.automation_tier ||
+    scope !== p.worktree_scope ||
+    (scope === 'listed' &&
+      (paths.length !== p.approved_checkouts.length ||
+        p.approved_checkouts.some((c) => !paths.includes(c.path))))
+  const submit = async () => {
+    if (busy || !dirty) return
+    const approved_checkouts = scope === 'listed' ? [...new Set([p.project_root, ...paths])] : undefined
+    if (
+      !(await confirmApp({
+        title: tr('supervisor.changeAuthorizationBoundaries'),
+        description: `${projectLabel(p)} · ${tier} · ${scope} · revision ${p.registry_revision}`,
+        confirmLabel: tr('supervisor.confirmSave'),
+        cancelLabel: tr('sessions.cancel'),
+        danger: tier === 'autonomous' || scope === 'repository',
+      }))
+    )
+      return
+    run(async () => {
+      await post(`${base}/projects/${enc(p.project_id)}/access`, {
+        revision: p.registry_revision,
+        automation_tier: tier,
+        worktree_scope: scope,
+        approved_checkouts,
+        confirm: true,
+      })
+      return tr('supervisor.permissionsUpdated')
+    })
+  }
+  return (
+    <form
+      className="sv-card"
+      aria-label={tr('supervisor.projectPermissions')}
+      onSubmit={(e) => {
+        e.preventDefault()
+        void submit()
+      }}
+    >
+      <h2>{tr('supervisor.permissionsAndSafetyBoundaries')}</h2>
+      <div className="sv-row">
+        {tiers.map((t) => (
+          <label key={t}>
+            <input type="radio" name="tier" checked={t === tier} onChange={() => setTier(t)} />
+            {t}
+          </label>
+        ))}
+      </div>
+      <div className="sv-row">
+        {(['repository', 'listed'] as const).map((t) => (
+          <label key={t}>
+            <input type="radio" name="scope" value={t} checked={t === scope} onChange={() => setScope(t)} />
+            {t}
+          </label>
+        ))}
+      </div>
+      {scope === 'repository' ? (
+        <div className="sv-row">
+          <small>{tr('supervisor.discoveredReadOnly')}</small>
+          {p.checkouts.map((c) => (
+            <code key={c.path} title={c.path}>
+              {c.label}
+            </code>
+          ))}
+        </div>
+      ) : (
+        <>
+          <strong>{tr('supervisor.mainRootLocked')} {p.project_root}</strong>
+          {p.checkouts
+            .filter((c) => !c.is_primary && c.path !== p.project_root)
+            .map((c) => (
+              <label key={c.path}>
+                <input
+                  type="checkbox"
+                  checked={paths.includes(c.path)}
+                  onChange={(e) =>
+                    setPaths(e.target.checked ? [...paths, c.path] : paths.filter((path) => path !== c.path))
+                  }
+                />
+                {meta(c.label, c.path)}
+              </label>
+            ))}
+        </>
+      )}
+      <button disabled={busy || !dirty} className="sv-primary">
+        {tr('supervisor.savePermissions')}
+      </button>
+    </form>
+  )
+}
+export function Topics() {
+  useLiveLocale()
+
+  const { data, project, filter, base, busy, run } = usePlane()
+  const cleanup = useCleanup()
+  const topics = useItems<TelegramTopic>('/channels/telegram/topics')
+  const [pid, setPid] = useState(project?.project_id ?? ''),
+    [name, setName] = useState('')
+  const bound = topics.items.filter((t) => !project || t.project_id === project.project_id)
+  const path = base + '/channels/telegram/topics'
+  const tg = data.channel_health?.telegram
+  return (
+    <section className="sv-card">
+      <h2>{tr('supervisor.telegramPrivateTopics')}</h2>
+      {cleanup.dialog}
+      <small>
+        {meta(
+          tg?.bot_username,
+          tg?.polling_healthy ? tr('supervisor.pollingNormally') : tr('supervisor.onlineUnconfirmed'),
+          tg?.last_poll_ok_at && when(tg.last_poll_ok_at),
+          tg?.last_error,
+        )}
+      </small>
+      <Empty error={topics.error} loading={!topics.data} empty={!bound.length} />
+      {bound
+        .filter((t) => matches(filter, ...projectSearchTerms(data, t.project_id), t.topic_name))
+        .map((t) => (
+          <div className="sv-row" key={t.thread_id}>
+            <strong>#{display(t.topic_name)}</strong> {projectName(data, t.project_id)}
+            {/^https:\/\/t\.me\//i.test(t.deep_link) && (
+              <a href={t.deep_link} target="_blank" rel="noopener noreferrer">
+                {tr('supervisor.originalTopic')}
+              </a>
+            )}
+            <button
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  await post(base + '/channels/test-receipt', {
+                    channel: 'telegram',
+                    thread_id: t.thread_id,
+                    project_id: t.project_id,
+                  })
+                  return tr('supervisor.testReceiptSent')
+                })
+              }
+            >
+              {tr('supervisor.testThisTopic')}
+            </button>
+            <button
+              disabled={busy}
+              onClick={() =>
+                cleanup.open({
+                  title: tr('supervisor.unlinkTopic'),
+                  scope: t.topic_name,
+                  path: '/channels/telegram/topics/' + t.thread_id,
+                })
+              }
+            >
+              {tr('supervisor.unlinkTopic')}
+            </button>
+          </div>
+        ))}
+      {(!project || !bound.length) && (
+        <form
+          className="sv-row"
+          onSubmit={(e) => {
+            e.preventDefault()
+            run(async () => {
+              await post(path, { project_id: pid, topic_name: name.trim() })
+              setName('')
+              return tr('supervisor.linkedTopics')
+            })
+          }}
+        >
+          {!project && <ProjectSelect value={pid} onChange={setPid} global={false} />}
+          <input
+            aria-label={tr('supervisor.topicName')}
+            placeholder={tr('supervisor.topicName')}
+            required
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+          <button disabled={busy || !pid || !name.trim()}>
+            {project ? tr('supervisor.createAndLinkDedicatedTopic') : tr('supervisor.linkNewTopic')}
+          </button>
+        </form>
+      )}
+    </section>
+  )
+}
+
+export function ProjectRouting({ p }: { p: SupervisorProject }) {
+  useLiveLocale()
+
+  const { base, busy, run } = usePlane()
+  const [editing, edit] = useState<SupervisorProject>()
+  const source = editing ?? p
+  const rules = source.routing_rules
+  // Keep the revision paired with the fields first shown, even across SSE refreshes.
+  const lines = (s: FormDataEntryValue | null) =>
+    String(s ?? '')
+      .split('\n')
+      .map((v) => v.trim())
+      .filter(Boolean)
+  return (
+    <form
+      key={source.registry_revision}
+      className="sv-card"
+      onChange={() => edit(source)}
+      onSubmit={(e) => {
+        e.preventDefault()
+        const form = new FormData(e.currentTarget)
+        run(async () => {
+          await api(base).updateProjectMeta(p.project_id, {
+            responsibility: String(form.get('responsibility')).trim(),
+            base_revision: source.registry_revision,
+            routing_rules: {
+              keywords: lines(form.get('keywords')),
+              scope_notes: String(form.get('scope_notes')).trim(),
+              exclusions: lines(form.get('exclusions')),
+            },
+          })
+          edit(undefined)
+          return tr('supervisor.routingUpdated')
+        })
+      }}
+    >
+      <h2>{tr('supervisor.projectRouting')}</h2>
+      <label>
+        {tr('supervisor.responsibilities')}
+        <textarea name="responsibility" defaultValue={source.responsibility} />
+      </label>
+      <label>
+        {tr('supervisor.keywordsOnePerLine')}
+        <textarea name="keywords" defaultValue={rules?.keywords?.join('\n')} />
+      </label>
+      <label>
+        {tr('supervisor.scopeDescription')}
+        <textarea name="scope_notes" defaultValue={rules?.scope_notes} />
+      </label>
+      <label>
+        {tr('supervisor.exclusionsOnePerLine')}
+        <textarea name="exclusions" defaultValue={rules?.exclusions?.join('\n')} />
+      </label>
+      {source.registry_revision !== p.registry_revision && (
+        <small role="alert">{tr('supervisor.projectChangedReloadFirst')}</small>
+      )}
+      <div className="sv-row">
+        <button disabled={busy || !editing || source.registry_revision !== p.registry_revision}>
+          {tr('supervisor.saveRouting')}
+        </button>
+        {editing && (
+          <button type="reset" disabled={busy} onClick={() => edit(undefined)}>
+            {tr('supervisor.discardAndReload')}
+          </button>
+        )}
+      </div>
+    </form>
+  )
+}
+function TagEditor({ tag, close }: { tag?: TagDefinition; close: () => void }) {
+  useLiveLocale()
+
+  const { base, project, busy, run } = usePlane()
+  const [value, set] = useState<TagInput>(() => ({
+    tag_id: tag?.tag_id ?? '',
+    name: tag?.name ?? '',
+    description: tag?.description ?? '',
+    routing_hint: tag?.routing_hint ?? '',
+    project_id: tag ? tag.project_id : (project?.project_id ?? null),
+    enabled: tag ? !!tag.enabled : true,
+  }))
+  const { tag_id, ...body } = value
+  const invalid = !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(tag_id) || !body.name.trim()
+  return (
+    <Modal title={tag ? tr('supervisor.editTag') : tr('supervisor.newTag')} close={close}>
+      <form
+        className="sv-stack"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (invalid) return
+          run(async () => {
+            const input = { ...body, name: body.name.trim() }
+            if (tag) await api(base).updateTag(tag_id, { ...input, base_revision: tag.revision })
+            else await api(base).createTag({ ...input, tag_id })
+            close()
+            return tr('supervisor.tagSaved')
+          })
+        }}
+      >
+        <label>
+          {tr('supervisor.tagID')}
+          <input
+            name="tag_id"
+            required
+            readOnly={!!tag}
+            maxLength={63}
+            value={tag_id}
+            placeholder={tr('supervisor.startWithLowercaseLetterOrDigitAnd')}
+            onChange={(e) => set({ ...value, tag_id: e.target.value })}
+          />
+        </label>
+        <label>
+          {tr('supervisor.tagName')}
+          <input
+            name="name"
+            required
+            maxLength={64}
+            value={value.name}
+            onChange={(e) => set({ ...value, name: e.target.value })}
+          />
+        </label>
+        {!project && (
+          <ProjectSelect
+            label={tr('supervisor.tagScope')}
+            emptyLabel={tr('supervisor.globalTags')}
+            value={value.project_id ?? ''}
+            onChange={(id) => set({ ...value, project_id: id || null })}
+          />
+        )}
+        <label>
+          {tr('supervisor.description')}
+          <textarea
+            maxLength={500}
+            value={value.description}
+            onChange={(e) => set({ ...value, description: e.target.value })}
+          />
+        </label>
+        <label>
+          {tr('supervisor.routingHints')}
+          <textarea
+            maxLength={500}
+            value={value.routing_hint}
+            onChange={(e) => set({ ...value, routing_hint: e.target.value })}
+          />
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={value.enabled}
+            onChange={(e) => set({ ...value, enabled: e.target.checked })}
+          />{' '}
+          {tr('supervisor.enableTag')}
+        </label>
+        <button className="sv-primary" disabled={busy || invalid}>
+          {tr('supervisor.saveTag')}
+        </button>
+      </form>
+    </Modal>
+  )
+}
+function Tags() {
+  useLiveLocale()
+
+  const { base, project, data, busy, run, filter } = usePlane()
+  const tags = useItems<TagDefinition>('/tags', { project_id: project?.project_id })
+  const [editor, edit] = useState<{ tag?: TagDefinition }>()
+  const items = tags.items.filter(
+    (t) =>
+      (!project || !t.project_id || t.project_id === project.project_id) &&
+      matches(filter, t.name, t.tag_id, t.description, t.routing_hint),
+  )
+  async function remove(t: TagDefinition) {
+    if (
+      !(await confirmApp({
+        title: tr('supervisor.deleteTag'),
+        description: `${t.name} · ${t.tag_id} · ${projectName(data, t.project_id)}`,
+        confirmLabel: tr('supervisor.confirmDeletion'),
+        cancelLabel: tr('sessions.cancel'),
+        danger: true,
+      }))
+    )
+      return
+    run(async () => {
+      await api(base).deleteTag(t.tag_id, true)
+      return tr('supervisor.tagDeleted')
+    })
+  }
+  return (
+    <section className="sv-card">
+      <div className="sv-row">
+        <h2 className="sv-grow">{tr('supervisor.tagDictionary')}</h2>
+        <button disabled={busy} onClick={() => edit({})}>
+          {tr('supervisor.newTag')}
+        </button>
+      </div>
+      <Empty loading={!tags.data} error={tags.error} empty={!items.length} hint={tr('supervisor.noTags')} />
+      {items.map((t) => (
+        <div key={t.tag_id} className="sv-row">
+          <div className="sv-grow">
+            <strong>{t.name}</strong> <code>{t.tag_id}</code>
+            <small>
+              {meta(projectName(data, t.project_id), !t.enabled && tr('supervisor.notEnabled'), t.description, t.routing_hint)}
+            </small>
+          </div>
+          {(!project || t.project_id === project.project_id) && (
+            <>
+              <button disabled={busy} onClick={() => edit({ tag: t })}>
+                {tr('supervisor.editTag')}
+              </button>
+              <button disabled={busy} onClick={() => void remove(t)}>
+                {tr('supervisor.deleteTag2')}
+              </button>
+            </>
+          )}
+        </div>
+      ))}
+      {editor && <TagEditor tag={editor.tag} close={() => edit(undefined)} />}
+    </section>
+  )
+}
+function Overrule({ decision, close }: { decision: SupervisorDecision; close: () => void }) {
+  useLiveLocale()
+
+  const { base, busy, run } = usePlane()
+  const [reason, setReason] = useState('')
+  const [wake, setWake] = useState(false)
+  return (
+    <Modal title={tr('supervisor.correctDecision')} close={close}>
+      <p>{meta(decision.suite_id, decisionLabel(decision))}</p>
+      <p className="sv-warn">{tr('supervisor.correctionsArePermanentAndLogged')}</p>
+      <label>
+        {tr('supervisor.reason2')}
+        <textarea value={reason} required maxLength={4000} onChange={(e) => setReason(e.target.value)} />
+      </label>
+      <label>
+        <input type="checkbox" checked={wake} onChange={(e) => setWake(e.target.checked)} />
+        {tr('supervisor.alsoWakeLinkedTask')}
+      </label>
+      <div className="sv-row">
+        <button disabled={busy} onClick={close}>
+          {tr('sessions.cancel')}
+        </button>
+        <button
+          className="sv-primary"
+          disabled={busy || !reason.trim()}
+          onClick={() =>
+            run(async () => {
+              await post(`${base}/decisions/${enc(decision.id)}/overrule`, {
+                reason: reason.trim(),
+                wake_mandate: wake,
+              })
+              close()
+              return tr('supervisor.decisionCorrected')
+            })
+          }
+        >
+          {tr('supervisor.confirmCorrection')}
+        </button>
+      </div>
+    </Modal>
+  )
+}
+function Bucket({ bucket, window }: { bucket?: QuotaBucket; window: '5h' | 'weekly' }) {
+  useLiveLocale()
+
+  const pct =
+    bucket?.remaining_percent ?? (bucket?.remaining_fraction != null ? bucket.remaining_fraction * 100 : null)
+  const label = window === 'weekly' ? tr('supervisor.week') : '5h'
+  const reset = bucket?.reset_at
+  return (
+    <div>
+      {label} {tr('supervisor.remaining')}{' '}
+      {pct == null ? '—' : pct > 0 && pct < 0.05 ? '<0.1%' : `${pct.toFixed(pct > 0 && pct < 1 ? 1 : 0)}%`}
+      {pct != null && <progress aria-label={tr('supervisor.0Remaining', {0: label})} max={100} value={pct} />}
+      <small>{tr('sessions.reset')} {when(reset == null ? null : reset * 1000)}</small>
+    </div>
+  )
+}
+export function QuotaPanel() {
+  useLiveLocale()
+
+  const { base, busy, run, data } = usePlane()
+  const quota = data.agy_quota
+  const cachedAt = quota?.cached_at_ms ?? (quota?.updated_at != null ? quota.updated_at * 1000 : null)
+  const [refreshing, setRefreshing] = useState(false)
+  const hint = [quota?.last_error_message, quota?.message, quota?.reason].find(
+    (message) => message && !/^[a-z0-9_]+$/i.test(message),
+  )
+  const accounts = quota?.accounts?.length
+    ? quota.accounts
+    : quota?.groups?.length
+      ? [
+          {
+            account_id: quota.default_account_id ?? tr('supervisor.defaultAccount'),
+            is_default: true,
+            groups: quota.groups,
+            status: quota.status,
+            stale: false,
+            pools: undefined,
+            last_error_message: hint,
+            last_error: quota.last_error,
+            updated_at: quota.updated_at,
+          },
+        ]
+      : []
+  return (
+    <section className="sv-card">
+      <div className="sv-row">
+        <h3 className="sv-grow">Antigravity / agy</h3>
+        {cachedAt != null && (
+          <small title={relativeTime(cachedAt)}>{tr('supervisor.cachedAt')} {when(cachedAt)}</small>
+        )}
+        <button
+          type="button"
+          aria-busy={refreshing}
+          disabled={busy}
+          onClick={() =>
+            run(async () => {
+              setRefreshing(true)
+              try {
+                const result = await refreshQuota(base)
+                if (result.stale || result.status === 'unavailable')
+                  throw Error(tr('supervisor.quotaRefreshFailed0', {0: result.last_error_message || result.message || tr('supervisor.quotaProbeFailed')}))
+                return result.coalesced ? tr('supervisor.latestQuotaLoaded') : tr('supervisor.quotaRefreshed')
+              } finally {
+                setRefreshing(false)
+              }
+            })
+          }
+        >
+          {refreshing ? tr('supervisor.refreshing') : tr('supervisor.refreshNow')}
+        </button>
+      </div>
+      {quota?.stale && !accounts.some((a) => a.stale) && (
+        <p className="sv-warn" role="alert">
+          {tr('supervisor.showingCachedDataRefreshFailed')}{hint || tr('supervisor.quotaProbeFailed')}
+        </p>
+      )}
+      {!accounts.length && <p>{hint || tr('supervisor.quotaUnavailableTryLater')}</p>}
+      {accounts.map((a) => {
+        const buckets = a.groups?.flatMap((g) => g.buckets) ?? []
+        return (
+          <div className="sv-stack" key={a.account_id}>
+            <div className="sv-row">
+              <strong>{a.account_id}</strong>
+              {(a.is_default || quota.default_account_id === a.account_id) && (
+                <span className="sv-pill">{tr('supervisor.default')}</span>
+              )}
+              {a.updated_at && <small>{tr('supervisor.validSnapshot')} {when(a.updated_at * 1000)}</small>}
+            </div>
+            {(a.stale || a.status === 'unavailable') && (
+              <p className="sv-warn" role="alert">
+                {a.stale ? tr('supervisor.showingCacheRefreshFailed') : tr('supervisor.noQuotaSnapshot')}：
+                {a.last_error_message || hint || tr('supervisor.probeFailed')}
+              </p>
+            )}
+            {(['gemini', '3p'] as const).map((pool) => (
+              <div key={pool} className="sv-pool">
+                <strong>{pool === 'gemini' ? tr('supervisor.geminiPool') : tr('supervisor.claudeGPTThirdPartyPool')}</strong>
+                {(['5h', 'weekly'] as const).map((window) => (
+                  <Bucket
+                    key={window}
+                    window={window}
+                    bucket={
+                      a.pools?.[pool]?.[window] ??
+                      buckets.find(
+                        (b) => b.id === `${pool}-${window}` || (b.pool === pool && b.window === window),
+                      )
+                    }
+                  />
+                ))}
+              </div>
+            ))}
+          </div>
+        )
+      })}
+    </section>
+  )
+}
+export function Channels() {
+  useLiveLocale()
+
+  const {base,data,busy,run}=usePlane()
+  const status=useResource<ChannelHealth>('/channels/status')
+  const health=status.data??data.channel_health, w=health?.wecom
+  return (<div className="sv-grid sv-wide">
+        <Topics />
+        <section className="sv-card">
+          <h2>{tr('supervisor.wecomConnection')}</h2>
+          <small>{tr('supervisor.openwsWorkWeixinQqComHeartbeat')} {when(w?.last_ping_at)}</small>
+          <p>
+            {health?.bridge_stale ? tr('supervisor.bridgeHeartbeatExpired') : w?.ws_connected ? tr('supervisor.connected') : tr('supervisor.disconnected')} ·{' '}
+            {w?.ice_broken ? tr('supervisor.introduced') : tr('supervisor.notIntroduced')} · {w?.owner_count ?? '—'} {tr('supervisor.owners')}
+          </p>
+          {status.error && <p role="alert">{status.error}</p>}
+          {w?.last_error}
+          <button
+            disabled={busy || health?.bridge_stale || !w?.ws_connected || !w.ice_broken}
+            onClick={() =>
+              run(async () => {
+                await post(base + '/channels/test-receipt', { channel: 'wecom' })
+                return tr('supervisor.testReceiptSent')
+              })
+            }
+          >
+            {tr('supervisor.sendTestReceipt')}
+          </button>
+        </section>
+      </div>
+)
+}
+export function DecisionAudit() {
+  useLiveLocale()
+
+  const { data, busy, id } = usePlane()
+  const quota = data.agy_quota,
+    dr = quota?.deep_research,
+    b = data.budget
+  const [review, setReview] = useState('')
+  const [suite, setSuite] = useState(''),
+    [overruled, only] = useState(false)
+  const history = useHistoryFilters(tr('supervisor.searchDecisions'))
+  const decisions = usePages<SupervisorDecision>('/decisions', {
+    suite_id: suite,
+    overruled_only: overruled ? 'true' : undefined,
+    ...history.params,
+  })
+  const decision = decisions.items.find((d) => d.id === review && !d.overruled_at)
+  const audit = decisions.items.slice().sort((a, b) => Number(b.id === id) - Number(a.id === id))
+  return (
+    <>
+      <h2>Google AI Ultra</h2>
+      <QuotaPanel />
+      <div className="sv-grid">
+        <section className="sv-card">
+          <h3>gemini-decision-2</h3>{tr('supervisor.month')}{b.monthly_spend_usd} / ${b.monthly_soft_cap_usd}
+          <small>
+            {tr('supervisor.today2')}{b.daily_spend_usd} / ${b.daily_soft_cap_usd}
+          </small>
+        </section>
+        <section className="sv-card">
+          <h3>Deep Research</h3>
+          {dr
+            ? tr('supervisor.today01Month23', {0: dr.daily_used, 1: dr.daily_limit, 2: dr.monthly_used, 3: dr.monthly_limit})
+            : tr('supervisor.quotaUnavailable')}
+        </section>
+      </div>
+      <Tags />
+      <h2>{tr('supervisor.decisiongateFrozenSets')}</h2>
+      <div className="sv-grid sv-three">
+        {Object.entries(data.suite_thresholds).map(([key, v]) => (
+          <div key={key} className="sv-card">
+            {key} · {v.toFixed(2)}
+            {v >= 0.9 ? (" "+tr('supervisor.tightened')+"") : ''}
+          </div>
+        ))}
+      </div>
+      <section className="sv-card">
+        <h2>{tr('supervisor.recentDecisions')}</h2>
+        {history.controls}
+        <div className="sv-row">
+          <select value={suite} onChange={(e) => setSuite(e.target.value)} aria-label={tr('supervisor.decisionSets')}>
+            <option value="">{tr('supervisor.allSets')}</option>
+            {Object.keys(data.suite_thresholds).map((key) => (
+              <option key={key}>{key}</option>
+            ))}
+          </select>
+          <label>
+            <input type="checkbox" checked={overruled} onChange={(e) => only(e.target.checked)} />
+            {tr('supervisor.correctedOnly')}
+          </label>
+        </div>
+        {audit.map((d) => (
+          <div key={d.id} className="sv-row">
+            <small>{meta(when(d.created_at), d.suite_id)}</small>
+            <span className="sv-grow">{decisionLabel(d)}</span>
+            {d.overruled_at ? (
+              tr('supervisor.corrected')
+            ) : (
+              <button disabled={busy} onClick={() => setReview(d.id)}>
+                {tr('supervisor.correctOverrule')}
+              </button>
+            )}
+          </div>
+        ))}
+        <Empty empty={!audit.length} loading={!decisions.data} error={decisions.error} />
+        <LoadMoreBar page={decisions} />
+        {decision && <Overrule decision={decision} close={() => setReview('')} />}
+      </section>
+
+    </>
+  )
+}
+const ledgers: Record<string, string> = {
+  get chat_thread() { return tr('nav.sessions') },
+  get chat_message() { return tr('sessions.message') },
+  get approval_card() { return tr('supervisor.approvals2') },
+  get mandate() { return tr('supervisor.tickets') },
+  get mandate_run() { return tr('supervisor.runs') },
+  get cron_job() { return tr('supervisor.schedules') },
+  get radar_collector() { return tr('supervisor.sources') },
+  get radar_lead() { return tr('supervisor.leads') },
+  get memory_proposal() { return tr('supervisor.memoryProposals') },
+  get decision_audit() { return tr('supervisor.decisionAudit') },
+  get trigger_log() { return tr('supervisor.triggerLogs') },
+  get inbound_queue() { return tr('supervisor.inboundQueue') },
+}
+const counts: Record<string, string> = {
+  get total() { return tr('supervisor.total') },
+  get active() { return tr('sessions.active') },
+  get archived() { return tr('sessions.archived') },
+  get pending() { return tr('supervisor.pending') },
+  get settled() { return tr('supervisor.processed') },
+  get open() { return tr('supervisor.open') },
+  get terminal() { return tr('supervisor.finished') },
+  get enabled() { return tr('supervisor.enable') },
+  get disabled_drafts() { return tr('supervisor.inactiveDrafts') },
+  get noise_unarchived() { return tr('supervisor.unarchivedNoise') },
+  get older_than_30d() { return tr('supervisor.olderThan30Days') },
+  get log_bytes() { return tr('supervisor.logBytes') },
+}
+const retention = { mandate_run_blobs: 30, radar_lead_archived: 14, chat_thread_archived: 30, trigger_log: 7 }
+export function Storage() {
+  useLiveLocale()
+
+  const { base, busy, run } = usePlane()
+  const [days, setDays] = useState(retention)
+  const [full, setFull] = useState(false)
+  async function vacuum(stats: StorageStats) {
+    const mode = full || stats.auto_vacuum_mode !== 'incremental' ? 'full' : 'incremental'
+    if (
+      !(await confirmApp({
+        title: tr('supervisor.compactToFreeDiskSpace'),
+        description:
+          mode === 'full'
+            ? tr('supervisor.fullVACUUMLocksTheDatabaseAndEnables')
+            : tr('supervisor.incrementalVACUUMFreesUnusedPagesAndKeeps'),
+        confirmLabel: tr('supervisor.compact'),
+        cancelLabel: tr('sessions.cancel'),
+      }))
+    )
+      return
+    run(async () => {
+      const result = await api(base).vacuum({ mode, confirm: true })
+      return tr('supervisor.vacuum0B1B2B', {0: result.before_db_bytes.toLocaleString(), 1: result.after_db_bytes.toLocaleString(), 2: result.reclaimed_bytes.toLocaleString()})
+    })
+  }
+  const stats = useResource<StorageStats>('/storage/stats')
+  const cleanup = useCleanup()
+  const [age, setAge] = useState('30')
+  const s = stats.data
+  const risk = tr('supervisor.removingRecentRecordsResetsAdaptiveOverruleThresholds')
+  const targets: Record<StorageTarget, string> = {
+    decision_audit: age ? tr('supervisor.decisionAuditsOlderThan30Days') : tr('supervisor.allDecisionAudits'),
+    mandate_run_blobs: tr('supervisor.largeLogsKeepSummaries'),
+    radar_lead_archived: tr('supervisor.archivedUnfiledLeads'),
+    chat_thread_archived: tr('supervisor.archivedSessionsIncludingMessages'),
+    inbound_queue: tr('supervisor.processedInboundQueue'),
+    trigger_log: tr('supervisor.deduplicationLogs'),
+    orphan_workers: tr('supervisor.orphanWorkerDirectories'),
+  }
+  return (
+    <section className="sv-card">
+      <h2>{tr('supervisor.storageAndHistoryMaintenance')}</h2>
+      <Empty error={stats.error} loading empty={!s} />
+      {s && (
+        <>
+          <div className="sv-row">
+            {Object.entries({
+              数据库: s.db_bytes,
+              WAL: s.wal_bytes,
+              服务日志: s.log_bytes,
+              运行冷日志: s.blob_bytes,
+              可回收空闲页: s.freelist_bytes,
+              本地冷归档: s.archives_bytes,
+            }).map(([name, bytes]) => (
+              <strong key={name}>
+                {name} {bytes?.toLocaleString() ?? '—'} B
+              </strong>
+            ))}
+          </div>
+          {s.vacuum_recommended && <p className="sv-warn">{tr('supervisor.largeDatabaseOrHighFreeSpaceConsider')}</p>}
+          <div className="sv-row">
+            <small className="sv-grow">
+              {tr('supervisor.freePageRatio')} {s.reclaimable_ratio == null ? '—' : `${(100 * s.reclaimable_ratio).toFixed(1)}%`} ·{' '}
+              {s.archive_count ?? 0} {tr('supervisor.archives')}
+            </small>
+            {s.auto_vacuum_mode === 'incremental' && (
+              <label>
+                <input type="checkbox" checked={full} onChange={(e) => setFull(e.target.checked)} /> {tr('supervisor.fullCompaction')}
+              </label>
+            )}
+            <button disabled={busy || !s.auto_vacuum_mode} onClick={() => void vacuum(s)}>
+              {tr('supervisor.compactVACUUM')}
+            </button>
+          </div>
+          <div className="sv-grid">
+            {Object.entries(s.tables).map(([key, table]) => (
+              <div key={key}>
+                <strong>{ledgers[key] || key}</strong>
+                <small>
+                  {meta(...Object.entries(table).map(([field, n]) => (counts[field] || field) + ' ' + n))}
+                </small>
+              </div>
+            ))}
+          </div>
+          <p>{tr('supervisor.orphanWorkerDirectories2')}{s.orphan_worker_count}</p>
+          {(Object.keys(targets) as StorageTarget[]).map((target) => {
+            const key = Object.hasOwn(days, target) ? (target as keyof typeof retention) : undefined
+            const min = key === 'trigger_log' ? 7 : key === 'radar_lead_archived' ? 0 : 1
+            const older_than_days = key ? days[key] : target === 'decision_audit' && age ? 30 : undefined
+            const name = targets[target]
+            return (
+              <div key={target} className="sv-row">
+                {target === 'decision_audit' ? (
+                  <>
+                    <select aria-label={tr('supervisor.decisionCleanupScope')} value={age} onChange={(e) => setAge(e.target.value)}>
+                      <option value="30">{tr('supervisor.decisionAuditsOlderThan30Days')}</option>
+                      <option value="">{tr('supervisor.allDecisionAudits')}</option>
+                    </select>
+                    {!age && <small className="sv-warn">{risk}</small>}
+                  </>
+                ) : (
+                  <span className="sv-grow">{name}</span>
+                )}
+                {key && (
+                  <label className="sv-row">
+                    <input
+                      type="number"
+                      className="sv-age"
+                      aria-label={name + tr('supervisor.daysToKeep')}
+                      min={min}
+                      value={Number.isFinite(days[key]) ? days[key] : ''}
+                      onChange={(e) => setDays({ ...days, [key]: e.target.valueAsNumber })}
+                    />{' '}
+                    {tr('supervisor.daysAgo')}
+                  </label>
+                )}
+                <button
+                  disabled={busy || (!!key && (!Number.isSafeInteger(days[key]) || days[key] < min))}
+                  aria-label={name + (" "+tr('supervisor.previewAndClear')+"")}
+                  onClick={() =>
+                    cleanup.open({
+                      title: tr('supervisor.previewAndClear2'),
+                      scope: meta(tr('nav.global2'), name, key && tr('supervisor.0DaysAgo', {0: older_than_days})),
+                      path: '/storage/cleanup',
+                      body: { target, older_than_days },
+                      note: target === 'decision_audit' && !age ? risk : undefined,
+                    })
+                  }
+                >
+                  {tr('supervisor.previewAndClear2')}
+                </button>
+              </div>
+            )
+          })}
+        </>
+      )}
+      {cleanup.dialog}
+    </section>
+  )
+}

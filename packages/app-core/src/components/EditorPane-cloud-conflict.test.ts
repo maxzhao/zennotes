@@ -10,6 +10,7 @@ import type { PaneLeaf } from "../lib/pane-layout";
 import type { PaneMode } from "../lib/pane-mode";
 import { useStore } from "../store";
 import { EditorPane } from "./EditorPane";
+import { useChatLayout } from "./sessions/layout";
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -130,6 +131,33 @@ describe("EditorPane over a note waiting in the Cloud conflict queue", () => {
     });
     await act(async () => root.render(createElement(EditorPane, { pane })));
   }
+
+  it('keeps Preview inside the pane when a chat is docked, floating or in a second pane', async () => {
+    const layout = useChatLayout.getState();
+    const marker = () => host.querySelector<HTMLElement>('[data-preview-scroll]')?.dataset.documentPreview;
+    try {
+      useStore.setState({ paneLayout: pane });
+      await mountIn('preview');
+      expect(marker()).toBe('true');
+      for (const side of ['dock', 'overlay'] as const) {
+        act(() => useChatLayout.setState({ visible: 'chat', sides: { chat: side } }));
+        expect(marker()).toBe('false');
+      }
+      act(() => {
+        useChatLayout.setState(layout, true);
+        const path = 'zen://chat/other';
+        useStore.setState({ paneLayout: {
+          id: 'row', kind: 'split', direction: 'row', sizes: [0.5, 0.5],
+          children: [pane, { ...pane, id: 'chat', activeTab: path, tabs: [path] }],
+        } });
+      });
+      expect(marker()).toBe('false');
+      act(() => useStore.setState({ paneLayout: pane }));
+      expect(marker()).toBe('true');
+    } finally {
+      act(() => useChatLayout.setState(layout, true));
+    }
+  });
 
   const banner = (): HTMLElement | null =>
     host.querySelector<HTMLElement>("[data-cloud-conflict-banner]");

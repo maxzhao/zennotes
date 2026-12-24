@@ -26,6 +26,7 @@ describe('canReturnToCommandList', () => {
 describe('shouldRefocusEditorAfterCommand', () => {
   const onEditor = {
     focusedPanel: 'editor',
+    projectDirectoryOpen: false,
     settingsOpen: false,
     searchOpen: false,
     vaultTextSearchOpen: false,

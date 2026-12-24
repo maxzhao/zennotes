@@ -32,7 +32,7 @@ import { setImageBlockDragPayload } from './image-block-dnd'
 import { imageCacheKey, rememberImageOnLoad, takeCachedImage } from './image-element-cache'
 import { attachImageResizeHandle, setImageWidthOnLine } from './image-resize'
 import { assetTabPath } from './asset-tabs'
-import { openVaultAssetExternally } from './external-file-link'
+import {openAttachmentChip} from './local-assets'
 import {
   getExcalidrawPreview,
   parseEmbedSizeHint,
@@ -989,7 +989,7 @@ class AttachmentChipWidget extends WidgetType {
       // path itself: prefixing the root here produced a server path that
       // does not exist on this machine for remote workspaces.
       if (assetPath) {
-        void openVaultAssetExternally(assetPath)
+        void openAttachmentChip(assetPath)
       }
     })
     setCloudSyncNotice(chip, this.notice)

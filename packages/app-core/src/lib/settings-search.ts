@@ -1,3 +1,13 @@
+import { dictionaries, type TranslationKey } from '@shared/i18n/messages'
+
+// Index both directions without changing the localized labels returned to UI.
+const aliases = new Map<string,string>()
+const zh = dictionaries['zh-CN'], en = dictionaries['en-US']
+for (const key of Object.keys(zh) as TranslationKey[]) {
+  if (!key.startsWith('settings.') && !key.startsWith('common.') && !key.startsWith('nav.') && !key.startsWith('sessions.')) continue
+  const terms = (zh[key]+' '+en[key]).toLowerCase()
+  for (const value of [zh[key],en[key]]) aliases.set(value,terms+' '+(aliases.get(value)??''))
+}
 export interface SettingsSearchItem {
   id: string
   title: string
@@ -36,7 +46,7 @@ export type SettingsSearchResult<
     }
 
 function includesQuery(value: string | undefined, query: string): boolean {
-  return value?.toLowerCase().includes(query) ?? false
+  return !!value && (aliases.get(value) ?? value.toLowerCase()).includes(query)
 }
 
 function itemMatches(item: SettingsSearchItem, query: string): boolean {

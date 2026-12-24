@@ -93,10 +93,10 @@ describe("vaultSettingsFieldLabel", () => {
     );
     expect(vaultSettingsFieldLabel("folderColors", ["folderColors", "quick:"])).toBe("Quick Notes");
     expect(vaultSettingsFieldLabel("systemFolderPaths", ["systemFolderPaths", "archive"])).toBe(
-      "Archive folder",
+      "归档 folder",
     );
     expect(vaultSettingsFieldLabel("view", ["view", "systemFolderLabels", "trash"])).toBe(
-      "Label: Trash",
+      "Label: 回收站",
     );
   });
 

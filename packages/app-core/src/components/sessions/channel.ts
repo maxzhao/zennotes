@@ -1,0 +1,1001 @@
+import { t as tr } from '@shared/i18n'
+import { mergeSeats, mergeChildren, activeChild, normalizeChild } from '@shared/session-activity'
+import type { ChildPreviewFrame, SessionTreeNode, TreeDelta, ChildActivity, MeetingGroup, MeetingSeat } from '@zennotes/bridge-contract/web-chat'
+import type { ChatScrollAnchor } from './chat-scroll'
+import { askKey, summarize, useSettled, workspaceNotice } from './summary'
+import { createStore } from 'zustand/vanilla'
+import {
+  blockingSession,
+  chatKey,
+  executing,
+  nextOccupancy,
+  readOnlyReason,
+  type SessionNetwork,
+} from '@shared/web-chat'
+import type { SupervisorOverview } from '@zennotes/bridge-contract/supervisor'
+import type {
+  WebAsset,
+  WebSession,
+  ChatEvent,
+  SessionCommand,
+  ChatAction,
+  CheckoutOccupancy,
+  HostState,
+  SessionRuntime,
+  WorktreeBusy,
+  SessionHistory,
+  ChatAsk,
+  SettledMessage,
+  ClientCall,
+  LiveToolNode,
+  SessionInfo,
+  SessionMeta,
+  Delivery,
+  WorkerAsk,
+} from '@zennotes/bridge-contract/web-chat'
+import { chatRefs, currentChat, useChatLayout } from './layout'
+import { allLeaves } from '../../lib/pane-layout'
+import { idleTransportMs, observeForeground, resumeCooldownMs, staleAfterHiddenMs } from '../../lib/foreground-resume'
+import { useStore } from '../../store'
+import {
+  post,
+  request,
+  enc,
+  refreshOverview,
+  refreshOverviewOnConnect,
+  currentOverview,
+  observeRuntime,
+  RequestError,
+} from '../supervisor/feed'
+import { clientActions } from './actions'
+import { setSessionTitle, sessionTitle, openChatTab } from './navigation'
+
+interface FormRequest {
+  args: ClientCall['args']
+  resolve: (value: unknown) => void
+  reject: (error: Error) => void
+}
+interface View {
+  tree: SessionTreeNode[]
+  seats: MeetingSeat[]
+  children: ChildActivity[]
+  session?: WebSession
+  messages: SettledMessage[]
+  before?: number
+  info: SessionInfo
+  network: SessionNetwork
+  refreshing: boolean
+  hostState?: HostState
+  occupancy: CheckoutOccupancy | null
+  concurrentSend?: { title: string; resolve: (confirmed: boolean) => void }
+  preparing: boolean
+  problem?: string
+  running: boolean
+  stream: string
+  tools: LiveToolNode[]
+  ask?: ChatAsk
+  form?: FormRequest
+  preview?: WebAsset
+  sending: boolean
+  sentMessageId?: string
+  files: File[]
+}
+const initial: View = {
+  tree: [],
+  seats: [],
+  children: [],
+  messages: [],
+  info: {},
+  network: 'loading',
+  refreshing: false,
+  occupancy: null,
+  preparing: false,
+  running: false,
+  stream: '',
+  tools: [],
+  sending: false,
+  files: [],
+}
+export function isMeeting(key: string, view?: View) {
+  return (
+    key.startsWith('web:meeting:') ||
+    view?.session?.session_mode === 'meeting' ||
+    view?.session?.is_group === true ||
+    !!view?.seats.length
+  )
+}
+export function activeNode(node: SessionTreeNode | MeetingSeat) {
+  const kind = 'kind' in node ? node.kind : node.seatKind
+  return kind !== 'departed' && ['thinking', 'running', 'running_tool', 'speaking', 'tool', 'waiting_ask'].includes(node.status ?? '')
+}
+
+// Permissions on the history snapshot describe that instant. Don't store inferred
+// grants: when a stream settles, the next check must see the current state.
+function writable(view: View) {
+  const session = view.session
+  return !!session && !readOnlyReason(session) && !session.action_permissions?.read_only_reason
+}
+export function liveExecution(view: View) {
+  return view.running || view.tree.some(activeNode) || view.seats.some(activeNode)
+}
+export function canCancel(view: View) {
+  return writable(view) && (liveExecution(view) || !!view.session?.action_permissions?.can_cancel)
+}
+export function canAnswerAsk(view: View) {
+  return writable(view) && (!!view.ask || !!view.session?.action_permissions?.can_answer_ask)
+}
+export function canSend(view: View) {
+  return (
+    !!view.session &&
+    !readOnlyReason(view.session) &&
+    (view.network === 'online' ||
+      view.network === 'connecting' ||
+      (view.network === 'disconnected' && !view.problem))
+  )
+}
+
+// Module lifetime is one window. Do not persist this in storage shared by tabs.
+let windowId: string | undefined
+function clientId() {
+  return (windowId ??= crypto.randomUUID())
+}
+function foreground(key: string) {
+  return !document.hidden && document.hasFocus() && currentChat() === key
+}
+function list<T>(value: T[] | undefined) {
+  return Array.isArray(value) ? value : []
+}
+function groupSeats(group?: MeetingGroup) {
+  const members = list(group?.members)
+  return members.length ? members : list(group?.seats)
+}
+function mergeTreeNode(old: SessionTreeNode | undefined, next: SessionTreeNode): SessionTreeNode {
+  if (!old) return next
+  return {
+    ...old,
+    ...next,
+    ...(next.contextPercent == null && old.contextPercent != null
+      ? { contextPercent: old.contextPercent }
+      : {}),
+  }
+}
+function replaceTreePreservingContext(prev: SessionTreeNode[], incoming: SessionTreeNode[]) {
+  const byId = new Map(prev.map((n) => [n.nodeId, n]))
+  return incoming.map((n) => mergeTreeNode(byId.get(n.nodeId), n))
+}
+function replaceSeatsPreservingContext(prev: MeetingSeat[], incoming: MeetingSeat[]) {
+  const byNode = new Map<string, number>()
+  const byMember = new Map<string, number>()
+  const byRole = new Map<string, number>()
+  for (const s of prev) {
+    if (s.contextPercent == null) continue
+    if (s.nodeId) byNode.set(s.nodeId, s.contextPercent)
+    if (s.memberId) byMember.set(s.memberId, s.contextPercent)
+    const role = s.role.trim().replace(/^@/, '')
+    if (role && !byRole.has(role)) byRole.set(role, s.contextPercent)
+  }
+  return incoming.map((s) => {
+    if (s.contextPercent != null) return s
+    const role = s.role.trim().replace(/^@/, '')
+    const preserved =
+      (s.nodeId ? byNode.get(s.nodeId) : undefined) ??
+      (s.memberId ? byMember.get(s.memberId) : undefined) ??
+      (role ? byRole.get(role) : undefined)
+    return preserved == null ? s : { ...s, contextPercent: preserved }
+  })
+}
+// HTTP pages and WS frames are untyped JSON at runtime. Never retain the wire
+// object: only these fields belong to the timeline, even if a producer sends
+// additional trace data. Existing cached rows keep their object identity.
+function timelineMessage(message: SettledMessage): SettledMessage {
+  const { id, cycle, role, content, kind, attachments, speaker, createdAt, diff } = message
+  const row: SettledMessage = { id, cycle, role, content, kind, attachments, speaker, createdAt, diff }
+  if (Array.isArray(message.children)) row.children = mergeChildren([], message.children)
+  if (typeof message.hasTrace === 'boolean') row.hasTrace = message.hasTrace
+  if (typeof message.traceToolCount === 'number') row.traceToolCount = message.traceToolCount
+  return row
+}
+function merge(first: SettledMessage[], second: SettledMessage[]) {
+  const byId = new Map<string, SettledMessage>()
+  for (const m of [...first, ...second])
+    if (m && (m.role === 'user' || m.role === 'assistant' || m.kind === 'handoff_boundary')) {
+      const old = byId.get(String(m.id))
+      byId.set(
+        String(m.id),
+        old?.children?.length ? { ...m, children: mergeChildren(old.children, m.children || []) } : m,
+      )
+    }
+  return [...byId.values()]
+}
+function normalizeInfo(previous: SessionInfo, meta: SessionMeta = {}): SessionInfo {
+  // Title/context updates are sparse. Never carry another account's quota or
+  // a previous model's display label across a backend switch.
+  const old = previous.backend
+  const next = meta.backend
+  const switched = next && old && (['kind', 'provider', 'service'] as const).some(
+    (key) => next[key] != null && old[key] != null && next[key] !== old[key],
+  )
+  const modelChanged = next?.model != null && old?.model != null && next.model !== old.model
+  const accountChanged = next?.account != null && old?.account != null && next.account !== old.account
+  const usage = switched || modelChanged || accountChanged ? undefined : previous.usage
+  return {
+    backend: next && !switched
+      ? { ...old, ...(modelChanged ? { modelLabel: undefined } : {}), ...next }
+      : next ?? old,
+    usage: meta.usage && meta.usage.kind === usage?.kind ? { ...usage, ...meta.usage } : meta.usage ?? usage,
+    title: meta.title || previous.title,
+    roleId: meta.roleId || meta.role_id || meta.role || meta.default_role || previous.roleId,
+    saveId: meta.saveId || meta.leaf_save_id || previous.saveId,
+    context: meta.context ?? previous.context,
+    queue: meta.queue ?? previous.queue,
+    cacheTtl: meta.cacheTtl ?? meta.cache_ttl ?? previous.cacheTtl,
+    loopActive: meta.loopActive ?? meta.loop_active ?? previous.loopActive,
+  }
+}
+
+// Replace the authoritative tail rather than appending a second copy. A rewind can
+// shorten that tail; keeping the whole cache would resurrect discarded turns.
+function hydrateHistory(
+  view: View,
+  incoming: SettledMessage[],
+  hasEarlier?: boolean,
+  oldestCycle?: number | null,
+): Pick<View, 'messages' | 'before'> {
+  const previous = new Map(view.messages.filter((m) => m.children?.length).map((m) => [m.id, m.children]))
+  const page = merge(
+    [],
+    list(incoming).map((raw) => {
+      const row = timelineMessage(raw)
+      row.children ??= previous.get(row.id)
+      return row
+    }),
+  )
+  if (!page.length) {
+    // A live-only update has no authority over paginated disk history.
+    if (oldestCycle === undefined) return { messages: view.messages, before: view.before }
+    return { messages: [], before: undefined }
+  }
+  const first = page[0]
+  const overlap = view.messages.findIndex((m) => m.id === first.id)
+  const start = oldestCycle ?? first.cycle
+  const prefix = overlap >= 0 ? view.messages.slice(0, overlap) : view.messages.filter((m) => m.cycle < start)
+  const before =
+    prefix.length || (overlap === 0 && view.before == null)
+      ? view.before
+      : hasEarlier === undefined
+        ? view.before
+        : hasEarlier
+          ? start
+          : undefined
+  return { messages: merge(prefix, page), before }
+}
+function normalizeAsk(ask?: WorkerAsk | ChatAsk): ChatAsk | undefined {
+  if (!ask) return undefined
+  if ('params' in ask) return { ...ask.params, requestId: ask.request_id, runSeq: ask.run_seq }
+  return ask
+}
+function childUpdate(view: View, update: ChildActivity): Partial<View> {
+  let index = view.messages.length - 1
+  while (index >= 0) {
+    const m = view.messages[index]
+    if (m.role === 'assistant' && (m.children?.some((c) => c.id === update.id) || update.cycle === m.cycle))
+      break
+    index--
+  }
+  if (index < 0) return { children: mergeChildren(view.children, [update]) }
+  const messages = view.messages.slice()
+  const row = messages[index]
+  messages[index] = { ...row, children: mergeChildren(row.children || [], [update]) }
+  return { messages }
+}
+export function projectEvent(view: View, e: ChatEvent): Partial<View> {
+  switch (e.type) {
+    case 'session.hydrated': {
+      const info = normalizeInfo(view.info, e.meta)
+      const running =
+        e.loopActive ??
+        (e.meta?.execution_state ? executing(e.meta.execution_state) : info.loopActive) ??
+        view.running
+      return {
+        ...hydrateHistory(view, e.messages, e.hasEarlier, e.oldestCycle),
+        tree: e.tree ? replaceTreePreservingContext(view.tree, e.tree) : view.tree,
+        seats: e.group ? replaceSeatsPreservingContext(view.seats, mergeSeats([], groupSeats(e.group))) : view.seats,
+        children: e.children ? mergeChildren([], list(e.children)) : view.children,
+        running,
+        info: { ...info, loopActive: running },
+        stream: running ? e.activeStream?.text || '' : '',
+        tools: running ? list(e.liveTools) : [],
+        ask: normalizeAsk(e.pendingAsk),
+      }
+    }
+    case 'group.wave_status':
+      return {
+        seats: mergeSeats(view.seats, [
+          ...groupSeats(e.group),
+          ...groupSeats(e),
+          ...(e.seat ? [e.seat] : []),
+        ]),
+      }
+    case 'subagent.activity':
+    case 'session.mode_transition': {
+      const activity = normalizeChild({ ...e, ...(e.activity ?? e.child) })
+      const patch = activity ? childUpdate(view, activity) : {}
+      if (e.type === 'session.mode_transition') {
+        const mode =
+          e.direction === 'enter_meeting' ? 'meeting' : e.direction === 'return_chat' ? 'chat' : e.mode
+        if (view.session && (mode === 'meeting' || mode === 'chat'))
+          patch.session = { ...view.session, session_mode: mode, is_group: mode === 'meeting' }
+        if (mode === 'chat') patch.seats = []
+      }
+      return patch
+    }
+    case 'activity.tool_upsert':
+      return { running: true, tools: list(e.tools), stream: '' }
+    case 'activity.cleared':
+      return {
+        running: false,
+        tools: [],
+        stream: '',
+        ask: undefined,
+        children: view.children.map((child) =>
+          activeChild(child.status)
+            ? { ...child, status: 'completed', elapsedMs: Date.now() - (child.startedAt ?? Date.now()) }
+            : child,
+        ),
+      }
+    case 'message.committed': {
+      const message = timelineMessage(e.message)
+      const attach = view.children.filter(
+        (child) => message.role === 'assistant' && (child.cycle == null || child.cycle === message.cycle),
+      )
+      if (attach.length) message.children = mergeChildren(attach, message.children || [])
+      return {
+        children: view.children.filter((child) => !attach.includes(child)),
+        messages: merge(view.messages, [message]),
+        stream: '',
+        running: e.message.role === 'user' || view.running,
+      }
+    }
+    case 'session.meta_updated':
+      return {
+        info: normalizeInfo(view.info, e.meta),
+        running: e.meta.loopActive ?? e.meta.loop_active ?? (e.meta.execution_state ? executing(e.meta.execution_state) : view.running),
+      }
+    case 'stream.delta':
+      return e.kind === 'reasoning'
+        ? {}
+        : { stream: e.kind === 'reset' ? '' : view.stream + e.delta, running: true }
+    case 'interaction.ask_opened':
+      return { ask: normalizeAsk(e.ask), running: true }
+    case 'interaction.ask_closed':
+      return view.ask && askKey(view.ask.requestId) === askKey(e.requestId) ? { ask: undefined } : {}
+    default:
+      return {}
+  }
+}
+type Reply = {
+  type: 'ack' | 'completion.result' | 'slash.result' | 'error'
+  reqId?: string
+  sessionKey?: string
+  result?: { ok?: boolean; error?: string } & Partial<WorktreeBusy>
+  error?: string
+  ok?: boolean
+} & Partial<WorktreeBusy>
+// A passive history socket can be online while the first send still has to
+// start the WorktreeHost (~45s). Allow time for startup and the acknowledgement.
+const hostWakeTimeoutMs = 75_000
+interface Pending {
+  resolve: (value: unknown) => void
+  reject: (error: Error) => void
+  timer: number
+}
+export class SessionChannel {
+  readonly state = createStore<View>(() => ({ ...initial }))
+  readonly url: string
+  draft = ''
+  scrollAnchor?: ChatScrollAnchor
+  private readonly bottomListeners = new Set<() => void>()
+  onScrollToBottom(listener: () => void) {
+    this.bottomListeners.add(listener)
+    return () => { this.bottomListeners.delete(listener) }
+  }
+  scrollToBottom = () => {
+    this.scrollAnchor = { atBottom: true, scrollRatio: 1 }
+    for (const listener of this.bottomListeners) listener()
+  }
+  private refreshTimer?: number
+  private stopForeground?: () => void
+  private lastResume = -Infinity
+  private lastActivity = 0
+  private socket?: WebSocket
+  private controller?: AbortController
+  private retry?: number
+  private failures = 0
+  private focused = false
+  private unobserve?: () => void
+  private stopSettlement?: () => void
+  private pending = new Map<string, Pending>()
+  private calls = new Map<string, Promise<unknown>>()
+  private actions: ReturnType<typeof clientActions>
+  constructor(
+    readonly key: string,
+    base: string,
+  ) {
+    this.url = base + '/sessions/' + enc(key)
+    this.actions = clientActions(
+      key,
+      (preview) => {
+        openChatTab(key)
+        this.state.setState({ preview })
+      },
+      (args) =>
+        new Promise((resolve, reject) => {
+          if (this.state.getState().form) return reject(Error('form_busy'))
+          this.state.setState({ form: { args, resolve, reject } })
+        }),
+    )
+  }
+  report = (error: unknown) => {
+    if (error instanceof RequestError && error.busy) {
+      this.handleBusy(error.busy)
+      return
+    }
+    this.state.setState({ problem: error instanceof Error ? error.message : String(error) })
+  }
+  private handleBusy(busy: WorktreeBusy) {
+    const session = this.state.getState().session
+    if (!session || (busy.checkout && session.checkout !== busy.checkout)) return
+    this.state.setState({
+      occupancy: {
+        session_key: busy.occupying_session_key,
+        title: busy.occupying_title ?? null,
+        origin_kind: busy.occupying_origin_kind ?? 'manual',
+        execution_state: ['waiting_ask', 'waiting_input'].includes(busy.status ?? '')
+          ? 'waiting_ask'
+          : 'running',
+      },
+    })
+    refreshOverview()
+  }
+  private runtime = (update: SessionRuntime | SupervisorOverview) => {
+    const { session, occupancy, hostState, network } = this.state.getState()
+    if (!session) return
+    if ('fleet' in update) {
+      const tree = update.fleet
+        .find((p) => p.project_id === session.project_id)
+        ?.checkouts.find((c) => c.path === session.checkout)
+      if (tree && (hostState !== tree.host_state || occupancy !== tree.occupancy))
+        this.state.setState({ hostState: tree.host_state, occupancy: tree.occupancy })
+      return
+    }
+    if (update.project_id !== session.project_id || update.checkout !== session.checkout) return
+    const patch: Partial<View> = {
+      occupancy: nextOccupancy(occupancy, update),
+      hostState: update.host_state ?? hostState,
+    }
+    if (update.session_key === this.key) {
+      patch.session = {
+        ...session,
+        execution_state: update.execution_state ?? session.execution_state,
+        action_permissions: update.action_permissions ?? session.action_permissions,
+        locked_by_local_nvim: update.locked_by_local_nvim ?? session.locked_by_local_nvim,
+      }
+      patch.running = executing(patch.session.execution_state)
+    }
+    this.state.setState(patch)
+    if (update.session_key !== this.key) return
+    const unlocked = session.locked_by_local_nvim && update.locked_by_local_nvim === false
+    const resumed = network === 'disconnected' && executing(update.execution_state) &&
+      !session.archived && !patch.session?.locked_by_local_nvim
+    if (unlocked || resumed) void this.connect()
+  }
+  syncFocus = (event?: Event) => {
+    const focused = event?.type !== 'blur' && foreground(this.key)
+    if (this.focused === focused) return
+    this.focused = focused
+    if (this.socket?.readyState === WebSocket.OPEN)
+      this.send({ op: 'session.focus', focused, clientId: clientId() })
+  }
+  private disconnect() {
+    this.controller?.abort()
+    window.clearTimeout(this.retry)
+    if (this.socket) {
+      if (this.socket.readyState === WebSocket.OPEN) this.send({ op: 'session.unsubscribe' })
+      this.socket.onclose = null
+      this.socket.onmessage = null
+      this.socket.close()
+      this.socket = undefined
+    }
+    for (const p of this.pending.values()) {
+      clearTimeout(p.timer)
+      p.reject(Error(tr('sessions.disconnectedCheckSessionAndRetry')))
+    }
+    this.pending.clear()
+  }
+  private resume = (now: number, hiddenMs: number) => {
+    const { session, sending, refreshing, network } = this.state.getState()
+    if (!session || session.archived || session.locked_by_local_nvim || sending || refreshing) return
+    if (now - this.lastResume < resumeCooldownMs) return
+    const { paneLayout, projectDirectoryOpen } = useStore.getState()
+    const visible = useChatLayout.getState().visible === this.key ||
+      (!projectDirectoryOpen && allLeaves(paneLayout).some((pane) => chatKey(pane.activeTab) === this.key))
+    if (!visible) return
+    // Don't interrupt a fresh ticket or handshake. A suspended handshake can
+    // itself be stale, so allow recovery after a long background interval.
+    const stale = hiddenMs >= staleAfterHiddenMs || now - this.lastActivity >= idleTransportMs
+    if (!stale && (network === 'loading' || network === 'connecting' || this.socket?.readyState === WebSocket.OPEN)) return
+    this.lastResume = now
+    void this.refresh()
+  }
+  private finishRefresh() {
+    window.clearTimeout(this.refreshTimer)
+    if (this.state.getState().refreshing) this.state.setState({ refreshing: false })
+  }
+  async refresh() {
+    const { refreshing, sending } = this.state.getState()
+    if (refreshing || sending) return
+    this.failures = 0
+    this.state.setState({ refreshing: true })
+    // A stale transport may never deliver hydration. Allow another manual
+    // attempt without replaying messages or waking a passive history host.
+    this.refreshTimer = window.setTimeout(() => this.finishRefresh(), 30_000)
+    await this.connect()
+    if (this.state.getState().network === 'disconnected') this.finishRefresh()
+  }
+  dispose() {
+    this.childPreview?.close()
+    this.stopForeground?.()
+    this.stopForeground = undefined
+    this.finishRefresh()
+    this.unobserve?.()
+    this.stopSettlement?.()
+    window.removeEventListener('focus', this.syncFocus)
+    window.removeEventListener('blur', this.syncFocus)
+    document.removeEventListener('visibilitychange', this.syncFocus)
+    this.state.setState({ network: 'disconnected' })
+    this.disconnect()
+    this.state.getState().concurrentSend?.resolve(false)
+    this.state.getState().form?.reject(Error('web_client_disconnected'))
+    this.calls.clear()
+  }
+  connect = async (execute = false) => {
+    this.disconnect()
+    this.lastActivity = Date.now()
+    this.stopForeground ??= observeForeground(this.resume)
+    this.unobserve ??= observeRuntime(this.runtime)
+    this.stopSettlement ??= useSettled.subscribe((ids) => {
+      const ask = this.state.getState().ask
+      if (ask && ids.has(askKey(ask.requestId))) this.state.setState({ ask: undefined })
+    })
+    window.addEventListener('focus', this.syncFocus)
+    window.addEventListener('blur', this.syncFocus)
+    document.addEventListener('visibilitychange', this.syncFocus)
+    const controller = (this.controller = new AbortController()),
+      { signal } = controller
+    this.state.setState({ network: 'loading', problem: undefined })
+    try {
+      const data = await request<SessionHistory>(this.url, { signal })
+      if (signal.aborted) return
+      const s = data.session
+      setSessionTitle(this.key, sessionTitle(s))
+      summarize(this.key, s, foreground(this.key))
+      const historyOnly = s.archived || s.locked_by_local_nvim
+      this.state.setState((view) => ({
+        session: s,
+        info: normalizeInfo(view.info, s),
+        ...hydrateHistory(view, data.messages, data.has_more, data.oldest_cycle ?? null),
+        tree: data.tree ? replaceTreePreservingContext(view.tree, data.tree) : view.tree,
+        seats: data.group ? replaceSeatsPreservingContext(view.seats, mergeSeats([], groupSeats(data.group))) : view.seats,
+        children: data.children ? mergeChildren([], data.children) : view.children,
+        network: historyOnly ? 'disconnected' : 'connecting',
+        tools: [],
+        stream: '',
+        running: executing(s.execution_state),
+      }))
+      const overview = currentOverview()
+      if (overview) this.runtime(overview)
+      if (historyOnly) return
+      const { ticket } = await post<{ ticket: string }>(
+        this.url + '/ticket',
+        { origin: location.origin, wake_if_needed: execute },
+        signal,
+      )
+      if (signal.aborted) return
+      if (!ticket) throw Error(tr('sessions.missingSessionTicket'))
+      const url = new URL(this.url + '/ws', location.origin)
+      url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+      url.searchParams.set('ticket', ticket)
+      const socket = (this.socket = new WebSocket(url))
+      socket.onopen = () => {
+        if (signal.aborted) return
+        this.lastActivity = Date.now()
+        this.focused = foreground(this.key)
+        const scope = { clientId: clientId(), focused: this.focused }
+        this.send({ op: 'session.subscribe', ...scope })
+        this.send({
+          op: 'client_tool.register',
+          ...scope,
+          tools: [
+            ...this.actions.names,
+            'media_viewer',
+            'interactive_form',
+            'zennotes_pane',
+            'zenbundle_host',
+          ],
+        })
+        this.state.setState({ network: 'online' })
+        refreshOverviewOnConnect()
+      }
+      socket.onmessage = (event) => {
+        if (signal.aborted) return
+        this.lastActivity = Date.now()
+        try {
+          this.receive(JSON.parse(event.data))
+        } catch (e) {
+          this.report(e)
+        }
+      }
+      socket.onclose = (event) => {
+        if (signal.aborted) return
+        this.finishRefresh()
+        this.disconnect()
+        // A service restart can close cleanly. Other clean closes (idle
+        // reclamation) stay passive until a send or matching active SSE.
+        this.state.setState({
+          network: 'disconnected',
+          problem: event.wasClean ? undefined : event.reason || tr('sessions.disconnected'),
+        })
+        if ((event.code === 1012 || !event.wasClean) && this.failures < 4)
+          this.retry = window.setTimeout(this.connect, 1000 * 2 ** this.failures++)
+      }
+    } catch (e) {
+      if (!signal.aborted) {
+        this.state.setState({ network: 'disconnected' })
+        this.report(e)
+      }
+    }
+  }
+  private send(cmd: SessionCommand, reqId?: string) {
+    if (this.socket?.readyState !== WebSocket.OPEN) throw Error(tr('sessions.sessionOffline'))
+    this.socket.send(JSON.stringify({ ...cmd, sessionKey: this.key, reqId }))
+  }
+  private childPreview?: { nodeId: string; push(frame: ChildPreviewFrame): void; close(): void }
+  observeChild(node: SessionTreeNode, push: (frame: ChildPreviewFrame) => void, fail: (error: Error) => void, replaced: () => void) {
+    this.childPreview?.close()
+    const subscription = {
+      nodeId: node.nodeId, push,
+      close: () => { stop(); replaced() },
+    }
+    this.childPreview = subscription
+    const stop = () => {
+      if (this.childPreview !== subscription) return
+      this.childPreview = undefined
+      if (this.socket?.readyState === WebSocket.OPEN) {
+        this.send({op:'child.preview.unsubscribe', targetNodeId:node.nodeId}, crypto.randomUUID())
+      }
+    }
+    void this.rpc({op:'child.preview.subscribe',targetNodeId:node.nodeId,childSaveId:node.childSaveId || undefined}).catch(error => {
+      if (this.childPreview !== subscription) return
+      stop()
+      fail(error)
+    })
+    return stop
+  }
+  cancel(mode: 'hard' | 'soft' = 'hard', target?: SessionTreeNode) {
+    return this.rpc({ op: 'chat.cancel', mode, targetNodeId:target?.nodeId, targetSaveId:target?.childSaveId || undefined })
+  }
+  rpc<T = unknown>(cmd: ChatAction): Promise<T> {
+    const view = this.state.getState()
+    if (cmd.op === 'chat.send' && cmd.delivery === 'interrupt' && !canCancel(view))
+      return Promise.reject(Error(tr('sessions.cannotInterruptThisSession')))
+    if (cmd.op === 'chat.send' || cmd.op === 'slash.execute') {
+      if (!canSend(view)) return Promise.reject(Error(tr('sessions.cannotSendToThisSession')))
+      if (blockingSession(this.key, view.occupancy) && !(cmd.op === 'chat.send' && cmd.allowConcurrent))
+        return Promise.reject(Error(tr('sessions.worktreeStatusChangedSubmitAgain')))
+    }
+    if (
+      (cmd.op === 'chat.cancel' && !canCancel(view)) ||
+      (cmd.op === 'interaction.ask_reply' && !canAnswerAsk(view))
+    )
+      return Promise.reject(Error(tr('sessions.notPermittedInThisSession')))
+    const id = crypto.randomUUID()
+    return new Promise((resolve, reject) => {
+      this.send(cmd, id)
+      // Signal dispatch, not preparation or the potentially much later ACK.
+      if (cmd.op === 'chat.send') this.state.setState({ sentMessageId: cmd.messageId })
+      const timer = window.setTimeout(() => {
+        this.pending.delete(id)
+        reject(Error(tr('sessions.requestTimedOutCheckSessionFirst')))
+      }, cmd.op === 'chat.send' ? hostWakeTimeoutMs : 15_000)
+      this.pending.set(id, {
+        resolve: (value) => {
+          if (cmd.op === 'interaction.ask_reply') this.settle(cmd.requestId)
+          resolve(value as T)
+        },
+        reject,
+        timer,
+      })
+    })
+  }
+  private settle(requestId: string) {
+    workspaceNotice({ type: 'approval_settled', request_id: requestId, session_key: this.key })
+  }
+  private invoke(call: ClientCall) {
+    let task = this.calls.get(call.callId)
+    if (task) return
+    task = Promise.resolve().then(() => this.actions.execute(call))
+    this.calls.set(call.callId, task)
+    const done = (ok: boolean, value: unknown) => {
+      if (this.socket?.readyState === WebSocket.OPEN)
+        this.send({
+          op: 'client_tool.result',
+          ok,
+          callId: call.callId,
+          ...(ok ? { result: value } : { error: String(value) }),
+        })
+      if (this.calls.size > 512) this.calls.delete(this.calls.keys().next().value!)
+    }
+    task.then(
+      (v) => done(true, v),
+      (e) => done(false, e),
+    )
+  }
+  receive(frame: ChatEvent | Reply | TreeDelta | ChildPreviewFrame) {
+    if (frame.sessionKey && frame.sessionKey !== this.key) return
+    if (frame.type === 'session.tree_delta') {
+      if (frame.sessionKey !== this.key || !Array.isArray(frame.nodes)) return
+      this.state.setState(s => {
+        const nodes = new Map(s.tree.map(n => [n.nodeId, n]))
+        for (const n of frame.nodes) nodes.set(n.nodeId, mergeTreeNode(nodes.get(n.nodeId), n))
+        for (const id of frame.removedNodeIds ?? []) nodes.delete(id)
+        return { tree: [...nodes.values()] }
+      })
+      return
+    }
+    if (frame.type === 'child.preview.hydrated' || frame.type === 'child.preview.delta') {
+      if (frame.sessionKey === this.key && frame.clientId === clientId() && this.childPreview?.nodeId === frame.targetNodeId) this.childPreview.push(frame)
+      return
+    }
+    if (
+      frame.type === 'ack' ||
+      frame.type === 'completion.result' ||
+      frame.type === 'slash.result' ||
+      frame.type === 'error'
+    ) {
+      const p = frame.reqId && this.pending.get(frame.reqId)
+      const error = frame.error || frame.result?.error
+      const busy = frame.result?.occupying_session_key ? frame.result : frame
+      const failure =
+        error === 'worktree_busy' && busy.occupying_session_key
+          ? new RequestError(409, error, busy.occupying_title ?? undefined, undefined, {
+              ...busy,
+              occupying_session_key: busy.occupying_session_key,
+            })
+          : Error(error || tr('sessions.failed'))
+      if (p) {
+        clearTimeout(p.timer)
+        this.pending.delete(frame.reqId!)
+        if (frame.type === 'error' || error || frame.ok === false || frame.result?.ok === false) p.reject(failure)
+        else p.resolve(frame.result ?? frame)
+      } else if (error) this.report(failure)
+      return
+    }
+    if (frame.sessionKey !== this.key) return
+    if (frame.type === 'session.runtime_changed') {
+      const session = this.state.getState().session
+      summarize(this.key, frame, this.focused)
+      if (session) this.runtime({ ...session, ...frame, session_key: this.key })
+      return
+    }
+    if (!('seq' in frame)) return
+    if (frame.type === 'client_tool.invoke') {
+      if (frame.targetClientId === clientId()) this.invoke(frame.call)
+      return
+    }
+    if (frame.type === 'session.hydrated') {
+      this.finishRefresh()
+      this.failures = 0
+      for (const call of list(frame.pendingClientTools))
+        if (call.targetClientId === clientId()) this.invoke(call)
+    }
+    if (frame.type === 'session.meta_updated' || frame.type === 'session.hydrated') {
+      const meta = frame.type === 'session.hydrated' ? {
+        ...frame.meta,
+        meeting_icon: frame.group?.meetingIcon ?? frame.meta?.meeting_icon,
+        meeting_type: frame.group?.meetingType ?? frame.meta?.meeting_type,
+        handoff_generation: frame.handoffGeneration ?? frame.meta?.handoff_generation,
+      } : frame.meta
+      const session = this.state.getState().session
+      if (meta) summarize(this.key, meta, this.focused)
+      if (session && meta) {
+        this.state.setState({
+          session: {
+            ...session,
+            session_mode: meta.session_mode ?? session.session_mode,
+            archived: meta.archived ?? session.archived,
+            is_group: meta.is_group ?? session.is_group,
+            execution_state: meta.execution_state ?? session.execution_state,
+            action_permissions: meta.action_permissions ?? session.action_permissions,
+            locked_by_local_nvim: meta.locked_by_local_nvim ?? session.locked_by_local_nvim,
+          },
+        })
+      }
+      const channel = session?.origin_kind === 'channel'
+      // A raw worker title must not override the gateway's bot/topic label.
+      const title = meta?.display_title || (channel ? session && sessionTitle(session) : meta?.title)
+      setSessionTitle(this.key, title)
+    }
+    if (frame.type === 'interaction.ask_closed') {
+      this.settle(frame.requestId)
+      summarize(this.key, { execution_state: 'running' })
+    }
+    if (frame.type === 'interaction.ask_opened') {
+      const ask = normalizeAsk(frame.ask)
+      if (ask && useSettled.getState().has(askKey(ask.requestId))) return
+      summarize(this.key, { execution_state: 'waiting_ask', waiting_input: ask?.mode === 'input' })
+    }
+    if (frame.type === 'message.committed' && frame.message.role === 'user')
+      summarize(this.key, { execution_state: 'running' })
+    if (frame.type === 'activity.cleared') {
+      summarize(this.key, { execution_state: 'idle' }, this.focused)
+      this.finishForm()
+      refreshOverview()
+    }
+    this.state.setState((s) => projectEvent(s, frame))
+  }
+  finishForm(result?: unknown) {
+    const form = this.state.getState().form
+    if (!form) return
+    this.state.setState({ form: undefined })
+    if (result) form.resolve(result)
+    else form.reject(Error('cancelled'))
+  }
+  async earlier() {
+    const { before } = this.state.getState()
+    if (before == null) return
+    const history = await request<SessionHistory>(this.url + '?before_cycle=' + before, {
+      signal: this.controller?.signal,
+    })
+    this.state.setState((s) =>
+      s.before !== before
+        ? s
+        : {
+            messages: merge(list(history.messages).map(timelineMessage), s.messages),
+            before: history.has_more ? history.oldest_cycle : undefined,
+          },
+    )
+  }
+  private waitForConnection(timeoutMs = 30_000) {
+    return new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        stop()
+        reject(Error(tr('sessions.connectionTimedOut')))
+      }, timeoutMs)
+      const stop = this.state.subscribe(({ network }) => {
+        if (network === 'connecting') return
+        stop()
+        clearTimeout(timer)
+        resolve()
+      })
+    })
+  }
+  async submit(text: string, files: File[], delivery: Delivery) {
+    let view = this.state.getState()
+    if (view.sending || view.concurrentSend || !canSend(view) || (!text.trim() && !files.length)) return false
+    if (delivery === 'interrupt' && !canCancel(view)) return false
+    // All submit paths (including Vim and inline choices) share one decision.
+    // Never upload files, wake a host or discard the draft on cancellation.
+    const occupant = blockingSession(this.key, view.occupancy)
+    if (occupant) {
+      const confirmed = await new Promise<boolean>((resolve) => {
+        this.state.setState({ concurrentSend: { title: occupant.title || occupant.session_key, resolve } })
+      })
+      this.state.setState({ concurrentSend: undefined })
+      view = this.state.getState()
+      if (!confirmed || !canSend(view)) return false
+    }
+    this.scrollToBottom()
+    const preparing = view.network !== 'online' || view.hostState !== 'ready'
+    this.state.setState({ sending: true, preparing, problem: undefined })
+    try {
+      // A cold ticket may still be in flight. Wait for this connection only;
+      // never automatically retry a mutation after a transport failure.
+      if (view.network === 'disconnected') await this.connect(true)
+      if (this.state.getState().network === 'connecting') await this.waitForConnection(hostWakeTimeoutMs)
+      const connected = this.state.getState()
+      if (connected.network !== 'online' || !canSend(connected)) return false
+      const paths = []
+      for (const file of files) {
+        const body = new FormData()
+        body.append('file', file)
+        const { attachment: asset } = await request<{ attachment: WebAsset }>(this.url + '/upload', {
+          method: 'POST',
+          body,
+          signal: this.controller?.signal,
+        })
+        if (!asset?.path) throw Error(tr('sessions.missingUploadedFilePath'))
+        paths.push(asset.path)
+      }
+      // Never transfer consent to a different occupant during a reconnect/upload.
+      const current = blockingSession(this.key, this.state.getState().occupancy)
+      if (current && current.session_key !== occupant?.session_key) throw Error(tr('sessions.worktreeStatusChangedSubmitAgain'))
+      await this.rpc({
+        op: 'chat.send',
+        ...(current && { allowConcurrent: true }),
+        messageId: crypto.randomUUID(),
+        text,
+        attachmentPaths: paths,
+        delivery,
+      })
+      this.state.setState((s) => ({ files: s.files.filter((f) => !files.includes(f)) }))
+      return true
+    } catch (e) {
+      this.state.setState({ sentMessageId: undefined })
+      this.report(e)
+      return false
+    } finally {
+      this.state.setState({ sending: false, preparing: false })
+    }
+  }
+  async slash(command: string, args?: string) {
+    const view = this.state.getState()
+    if (view.network === 'disconnected' && canSend(view)) await this.connect(true)
+    if (this.state.getState().network === 'connecting') await this.waitForConnection()
+    const res = await this.rpc<{ text?: string; saveId?: string; mode: string }>({
+      op: 'slash.execute',
+      command,
+      args,
+      draft: this.draft,
+    })
+    if (res.saveId) openChatTab('nvim:' + res.saveId)
+    return res
+  }
+  answer(ask: ChatAsk, payload: string) {
+    return this.rpc({
+      op: 'interaction.ask_reply',
+      requestId: ask.requestId,
+      runSeq: ask.runSeq,
+      payload,
+    }).catch(this.report)
+  }
+}
+// EditorPane only renders the selected tab. Session ownership follows the pane tree,
+// not component mounting (tab changes, splits and StrictMode remounts).
+const sessions = new Map<string, SessionChannel>()
+export function existingChannel(key: string) {
+  return sessions.get(key)
+}
+export function acquire(key: string, base: string) {
+  const existing = sessions.get(key)
+  if (existing) return existing
+  const channel = new SessionChannel(key, base)
+  sessions.set(key, channel)
+  const refresh = (e: Event) => {
+    if ((e as CustomEvent).detail === key) void channel.connect()
+  }
+  window.addEventListener('zn:session-refresh', refresh)
+  const dispose = () => {
+    unsubscribe()
+    unsubscribeLayout()
+    channel.dispose()
+    sessions.delete(key)
+    window.removeEventListener('zn:session-refresh', refresh)
+    window.removeEventListener('zn:workspace-logout', dispose)
+  }
+  const unsubscribe = useStore.subscribe((next, prev) => {
+    if (
+      next.paneLayout !== prev.paneLayout ||
+      next.activePaneId !== prev.activePaneId ||
+      next.projectDirectoryOpen !== prev.projectDirectoryOpen
+    )
+      channel.syncFocus()
+    if (next.paneLayout !== prev.paneLayout && !chatRefs(key)) dispose()
+  })
+  const unsubscribeLayout = useChatLayout.subscribe(() => {
+    if (!chatRefs(key)) dispose()
+    else channel.syncFocus()
+  })
+  window.addEventListener('zn:workspace-logout', dispose)
+  void channel.connect()
+  return channel
+}

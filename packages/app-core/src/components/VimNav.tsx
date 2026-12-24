@@ -438,6 +438,8 @@ export function VimNav(): JSX.Element | null {
   useEffect(() => {
     if (!vimMode) return
     const handler = (e: KeyboardEvent): void => {
+      if (e.target instanceof Element && e.target.closest('.zn-chat, .zn-composer, .session-messages')) return
+      if (e.target instanceof Element && e.target.closest('[data-mermaid-editor], .mw-popover, .mw-popover-panel, [data-asset-lightbox]')) return
       const state = useStore.getState()
       const overrides = state.keymapOverrides
       // An unbound prefix has no token. The empty string never equals a token
@@ -472,7 +474,9 @@ export function VimNav(): JSX.Element | null {
         // follows the store's focused panel, not DOM focus, so with the
         // sidebar focused, j/k moved its cursor behind the icon and color
         // pickers and l opened the row, pulling focus out of the dialog (#960).
-        document.querySelector('[aria-modal="true"]')
+        document.querySelector('[aria-modal="true"]') ||
+        // A disabled paging button can return focus to body while the dialog stays open.
+        document.querySelector('dialog[open]')
       ) return
 
       // Hint mode — handled entirely by HintOverlay's own listener

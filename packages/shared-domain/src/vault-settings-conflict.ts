@@ -33,6 +33,7 @@ const SECTIONS: Record<VaultSettingsSection, true> = {
   databasesLocation: true,
   tasksLocation: true,
   view: true,
+  atlas: true,
   folderIcons: true,
   folderColors: true,
   favorites: true,

@@ -4,6 +4,7 @@
   "version": "2.77.0",
   "type": "module",
   "exports": {
+    "./bundles": "./src/bundles.ts",
     "./bridge": "./src/bridge.ts",
     "./cloud-sync": "./src/cloud-sync.ts",
     "./ipc": "./src/ipc.ts",
@@ -18,7 +19,11 @@
     "./custom-code-languages": "./src/custom-code-languages.ts",
     "./app-config": "./src/app-config.ts",
     "./platform": "./src/platform.ts",
-    "./maxa": "./src/maxa.ts"
+    "./maxa": "./src/maxa.ts",
+    "./supervisor": "./src/supervisor.ts",
+    "./web-chat": "./src/web-chat.ts",
+    "./pipelines": "./src/pipelines.ts",
+    "./schedule": "./src/schedule.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",

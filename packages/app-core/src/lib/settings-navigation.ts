@@ -4,6 +4,7 @@
  *  is missing or unknown, the CLI page from Open CLI Settings, and Periodic
  *  notes from the phones' Calendar entry while daily notes are off. */
 export type SettingsNavigationTarget =
+  | "chat"
   | "cloud"
   | "keymaps"
   | "external-links"

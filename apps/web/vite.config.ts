@@ -48,6 +48,25 @@ function excalidrawFontMime(path: string): string {
   return 'application/octet-stream'
 }
 
+function pdfResources(): Plugin {
+  const root = dirname(createRequire(resolve(__dirname, 'package.json')).resolve('pdfjs-dist/package.json'))
+  const dirs = ['cmaps', 'standard_fonts', 'wasm']
+  return {
+    name: 'zennotes-pdf-resources',
+    configureServer(server) {
+      server.middlewares.use('/pdf-resources', (req, res, next) => {
+        const match = /^\/(cmaps|standard_fonts|wasm)\/([\w.-]+\.(?:bcmap|ttf|otf|pfb|wasm))$/i.exec((req.url ?? '').split('?')[0])
+        if (!match) return next()
+        res.setHeader('Content-Type', match[2].endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream')
+        createReadStream(resolve(root, match[1], match[2])).on('error', next).pipe(res)
+      })
+    },
+    async writeBundle() {
+      await Promise.all(dirs.map(dir => cp(resolve(root, dir), resolve(__dirname, 'dist/pdf-resources', dir), { recursive: true })))
+    }
+  }
+}
+
 function excalidrawFonts(): Plugin {
   return {
     name: 'zennotes-excalidraw-fonts',
@@ -109,7 +128,7 @@ function rendererManualChunk(id: string): string | undefined {
   // left alone, it lands in the lazily-imported WorkflowsView chunk and is
   // fetched the first time a Workflows tab renders.
   if (
-    (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/zustand/')) &&
+    /\/node_modules\/(?:react|react-dom|zustand)\//.test(id) &&
     !id.includes('/@xyflow/')
   ) {
     return 'vendor-react'
@@ -196,6 +215,7 @@ function resolveRendererModulePreloads(
 
 function isDeferredRendererPreload(dep: string): boolean {
   return (
+    /(?:PdfAssetView|TabularAssetView|pdfjs-dist|pdf\.worker|read-excel-file)/i.test(dep) ||
     dep.includes('NoteHoverPreview-') ||
     dep.includes('Preview-') ||
     dep.includes('WorkflowsView-') ||
@@ -213,7 +233,7 @@ function isDeferredRendererPreload(dep: string): boolean {
     dep.includes('d2-runtime') ||
     // mermaid.js (Excalidraw's Mermaid dialog only) splits into mermaid.core plus
     // a chunk per diagram type, with cytoscape/dagre alongside.
-    dep.includes('mermaid') ||
+    /mermaid|visimer/i.test(dep) ||
     dep.includes('cytoscape') ||
     dep.includes('dagre') ||
     dep.includes('vendor-jsxgraph') ||
@@ -248,6 +268,7 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
+      '/preview/': { target: 'http://127.0.0.1:7878' },
       '/api': {
         target: 'http://127.0.0.1:7878',
         changeOrigin: true,
@@ -321,6 +342,7 @@ export default defineConfig({
   // bundle instead, which can return HTML and leave the page blank.
   preview: {
     proxy: {
+      '/preview/': { target: 'http://127.0.0.1:7878' },
       '/api': {
         target: 'http://127.0.0.1:7878',
         changeOrigin: true,
@@ -328,7 +350,7 @@ export default defineConfig({
       }
     }
   },
-  plugins: [onigurumaDataUrl(), harperWasmAsset(), react(), excalidrawFonts()],
+  plugins: [onigurumaDataUrl(), harperWasmAsset(), react(), excalidrawFonts(), pdfResources()],
   // Typst ships a WASM compiler loaded lazily via `?url` + dynamic import; keep
   // it out of the esbuild dep pre-bundler so the wasm glue stays intact. The
   // same goes for Harper, whose worker is an inline blob the pre-bundler

@@ -1,0 +1,602 @@
+import { t as tr } from '@shared/i18n'
+import {
+  applyRoleIcons,
+  askKey,
+  type RoleCatalogEntry,
+  summarize,
+  setSessionTitle,
+  useSessionTitles,
+  useSettled,
+  useSummaries,
+  workspaceNotice,
+} from '../sessions/summary'
+import { sessionMembershipChanged } from '../sessions/session-list'
+import { openSessionKeys, saveTabMetadata, tabMetadata } from '../sessions/tab-titles'
+import { useChatLayout } from '../sessions/layout'
+import { useStore } from '../../store'
+import {
+  isSessionRuntimeChanged,
+  type SessionRuntimeChanged,
+  type WorktreeBusy,
+} from '@zennotes/bridge-contract/web-chat'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { supervisorClient, type Quota, type SupervisorOverview } from '@zennotes/bridge-contract/supervisor'
+import { webWorkspace } from '../../lib/web-workspace'
+import { idleTransportMs, observeForeground, resumeCooldownMs, staleAfterHiddenMs } from '../../lib/foreground-resume'
+
+export function api(base: string) {
+  return supervisorClient(base, { request, post, change })
+}
+
+function failure(status: number, code: string, title?: string) {
+  if (status === 409 && code === 'worktree_busy')
+    return tr('sessions.thisWorktreeIsRunning') + (title || tr('supervisor.otherSession')) + tr('supervisor.waitForCompletionOrSwitchWorktrees')
+  if (status === 409 && code === 'memory_entry_drifted') return tr('supervisor.itemChangedRefreshFirst')
+  if (status === 400 && code.startsWith('secret_detected')) return tr('supervisor.removeUnredactedSecretsBeforeSaving')
+  const known: Record<string, string> = {
+    thread_active: tr('supervisor.sessionInUseWaitForCompletion'),
+    run_active: tr('supervisor.cannotDeleteActiveRun'),
+    collector_running: tr('supervisor.collectionInProgressWaitForCompletion'),
+    approval_still_pending: tr('supervisor.cannotDeletePendingApproval'),
+    proposal_still_pending: tr('supervisor.cannotDeletePendingProposal'),
+    unknown_role: tr('supervisor.roleNotRegistered'),
+    unknown_meeting_type: tr('supervisor.meetingTypeUnavailableRefreshDirectory'),
+    observe_tier_readonly: tr('supervisor.upgradeReadOnlyProjectPermissionsFirst'),
+    pending_ask_requires_answer: tr('supervisor.answerPendingApprovalsFirst'),
+    worker_unavailable: tr('supervisor.neovimNotReadyRetryLater'),
+    invalid_cwd: tr('supervisor.workingDirectoryMissingCheckServerPath'),
+    invalid_name: tr('supervisor.enterANameOf180Characters'),
+    journalctl_unavailable: tr('supervisor.hostLogsUnavailable'),
+    journalctl_failed: tr('supervisor.cannotReadHostLog'),
+    nvim_instance_create_failed: tr('supervisor.cannotCreateNeovimInstance'),
+    nvim_instance_start_failed: tr('supervisor.cannotStartNeovimInstance'),
+    nvim_instance_unavailable: tr('supervisor.neovimUnavailable'),
+    revision_conflict: tr('supervisor.versionChangedReloadBeforeResubmitting'),
+    meeting_pack_not_unattended_safe: tr('supervisor.meetingRequiresParticipationAndCannotBeScheduled'),
+    invalid_title: tr('supervisor.enterASessionTitleOf1120'),
+    workers_busy_for_full_vacuum: tr('supervisor.waitForWritesToFinishBeforeCompacting'),
+    trigger_log_min_retention_7d: tr('supervisor.keepTriggerLogsForAtLeast7'),
+    invalid_cron_expression: tr('supervisor.enterAValidFiveFieldLocalCron'),
+    invalid_timezone: tr('supervisor.invalidIANATimeZone'),
+    wecom_disconnected: tr('supervisor.wecomDisconnected'),
+    wecom_not_ice_broken: tr('supervisor.initiateAWeComConversationFirst'),
+    vault_unmounted: tr('supervisor.projectVaultNotMounted'),
+    deep_research_monthly_cap_exceeded: tr('supervisor.deepResearchMonthlyLimitReached'),
+    preview_timeout: tr('supervisor.testTimedOut'),
+  }
+  if (Object.hasOwn(known, code)) return known[code]
+  return status === 503
+    ? tr('supervisor.supervisorOffline')
+    : status === 409
+      ? tr('supervisor.versionChangedReviewAndRetry')
+      : tr('supervisor.requestFailedHTTP0', {0: status})
+}
+
+export class RequestError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code = '',
+    readonly occupyingTitle?: string,
+    readonly field?: string,
+    readonly busy?: WorktreeBusy,
+  ) {
+    super((field ? `${field} · ${code}：` : '') + failure(status, code, occupyingTitle))
+  }
+}
+
+export async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', ...init })
+  if (!response.ok) {
+    const body = await response.json().catch(() => null)
+    const detail = body?.detail && typeof body.detail === 'object' ? body.detail : body
+    const code = detail?.error ?? detail?.code ?? detail?.detail
+    throw new RequestError(
+      response.status,
+      typeof code === 'string' ? code : '',
+      detail?.occupying_title,
+      typeof detail?.field === 'string' ? detail.field : undefined,
+      code === 'worktree_busy' && detail.occupying_session_key ? detail : undefined,
+    )
+  }
+  if (response.status === 204 && init?.method === 'DELETE') return undefined as T
+  return response.json()
+}
+
+export function post<T>(url: string, body: object, signal?: AbortSignal): Promise<T> {
+  return request<T>(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  })
+}
+
+/** Revalidate only mounted resources on overview refresh. Never replay a mutation. */
+export function useRead<T>(url: string, revision?: unknown) {
+  const [result, setResult] = useState<{ url: string; data?: T; error?: string }>()
+  const pending = useRef<{ url: string; done: Promise<void> }>()
+  useEffect(() => {
+    if (!url) return
+    let current = true
+    // Skip discarded mounts (StrictMode). An invalidation during a read queues one
+    // fresh GET behind it, rather than aborting it or returning pre-mutation data.
+    async function read() {
+      await (pending.current?.url === url ? pending.current.done : undefined)
+      if (!current) return
+      const done = request<T>(url).then(
+        (data) => {
+          if (current) setResult({ url, data })
+        },
+        (error) => {
+          if (current)
+            setResult((prev) => ({
+              url,
+              data: prev?.url === url ? prev.data : undefined,
+              error: String(error.message),
+            }))
+        },
+      )
+      pending.current = { url, done }
+      await done
+      if (pending.current?.done === done) pending.current = undefined
+    }
+    void read()
+    return () => {
+      current = false
+    }
+  }, [url, revision])
+  return {
+    data: result?.url === url ? result.data : undefined,
+    error: result?.url === url ? result.error : undefined,
+    update: (change: (current: T) => T) =>
+      setResult((prev) =>
+        prev?.url === url && prev.data !== undefined ? { url, data: change(prev.data) } : prev,
+      ),
+  }
+}
+
+export type RunAction = (action: () => Promise<string>) => void
+
+interface Snapshot {
+  global: boolean
+  base: string
+  overview?: SupervisorOverview
+  error?: string
+}
+
+function initial(global = webWorkspace.mode === 'legacy' || webWorkspace.scope === 'global'): Snapshot {
+  const api =
+    global && webWorkspace.mode === 'multi-project' ? webWorkspace.hostApiBase : webWorkspace.apiBase
+  return { global, base: `${api}/maxa/supervisor/v1` }
+}
+
+// One stream per authenticated workspace, shared by the fixed badge and all visible panes.
+const listeners = new Set<() => void>()
+let snapshot = initial()
+let stop: (() => void) | undefined
+let reload: ((onlyIfStale?: boolean) => void) | undefined
+// The sender refreshes on POST completion. Don't repeat that refresh for its SSE echo.
+let lastSent: string | undefined
+export function rememberSentMessage(id?: string) {
+  lastSent = id
+}
+
+// Open channels outlive their editor component. Keep them on the one workspace
+// feed, even when only the sidebar or notifications badge is mounted.
+type RuntimeListener = (update: SessionRuntimeChanged | SupervisorOverview) => void
+const runtimeListeners = new Set<RuntimeListener>()
+export function observeRuntime(listener: RuntimeListener) {
+  runtimeListeners.add(listener)
+  return () => runtimeListeners.delete(listener)
+}
+export const currentOverview = () => snapshot.overview
+
+const instanceEvents = ['host_restarted', 'host_state_changed', 'worktree_host_changed', 'nvim_instance_changed']
+const instanceListeners = new Set<() => void>()
+export function observeInstances(listener: () => void) {
+  instanceListeners.add(listener)
+  // Keep the shared stream alive even if the activity bar is hidden.
+  const unsubscribe = subscribe(() => {})
+  return () => {
+    instanceListeners.delete(listener)
+    unsubscribe()
+  }
+}
+
+function publish(next: Snapshot) {
+  snapshot = next
+  if (next.overview) for (const listener of runtimeListeners) listener(next.overview)
+  listeners.forEach((listener) => listener())
+}
+
+// A late overview must not undo a newer quota POST or SSE snapshot.
+function latestQuota(previous: Quota | undefined, next: Quota) {
+  const time = (q: Quota) => q.cached_at_ms ?? (q.updated_at ?? 0) * 1000
+  return previous && time(previous) > time(next) ? previous : next
+}
+function publishQuota(quota: Quota) {
+  const { overview } = snapshot
+  if (!overview || !quota || !['complete', 'unavailable'].includes(quota.status)) return
+  const current = overview.agy_quota
+  const next = latestQuota(current, quota)
+  if (next === current) return
+  publish({ ...snapshot, overview: { ...overview, agy_quota: { deep_research: current?.deep_research, ...next } } })
+}
+export async function refreshQuota(base: string) {
+  const result = await api(base).refreshQuota()
+  if (base === snapshot.base) publishQuota(result)
+  // ServiceScope.run also forces a full overview on successful mutations.
+  return result
+}
+
+// Apply settlements to both the live snapshot and late GETs. A fresh response
+// only needs adjusting for cards it still includes, never for an already-pruned ID.
+function withoutSettled(overview: SupervisorOverview, global: boolean, justSettled = false) {
+  const settled = useSettled.getState()
+  const pending = overview.needs_you.filter((card) => !settled.has(askKey(card.request_id)))
+  const removed = overview.needs_you.length - pending.length
+  if (!removed && !justSettled) return overview
+  // A workspace notice may refer to another project, outside this scoped list.
+  const previousTotal = overview.global_needs_you_count ?? overview.needs_you.length
+  const total = Math.max(pending.length, previousTotal - (removed || 1))
+  const count = global ? total : pending.length
+  return {
+    ...overview,
+    needs_you: pending,
+    needs_you_count: count,
+    global_needs_you_count: total,
+    other_pending_count: total - count,
+  }
+}
+
+// A restored tab need not own a socket. Refresh the initial tab set in one
+// request and keep subsequent live title/role changes in the workspace cache.
+function observeTabTitles(base: string, signal: AbortSignal) {
+  let keys: string[] = []
+  let requested = false
+  let stopped = false
+  function save() {
+    if (!stopped && requested) saveTabMetadata(keys, useSessionTitles.getState(), useSummaries.getState())
+  }
+  function sync() {
+    const { paneLayout, workspaceRestored } = useStore.getState()
+    keys = openSessionKeys(paneLayout, useChatLayout.getState().sides)
+    if (!workspaceRestored && !keys.length) return
+    if (requested) return save()
+    requested = true
+    save()
+    if (!keys.length) return
+    const initial = keys
+    const titles = useSessionTitles.getState()
+    const summaries = useSummaries.getState()
+    void post<unknown>(base + '/sessions/titles', { session_keys: initial }, signal).then((data) => {
+      if (signal.aborted || stopped) return
+      const fresh = tabMetadata(data)
+      const nextTitles: Record<string, string> = {}
+      const nextRoles: typeof summaries = {}
+      const current = useSummaries.getState()
+      const latest = useSessionTitles.getState()
+      for (const key of initial) {
+        const title = fresh.titles[key]
+        if (title && latest[key] === titles[key] && title !== latest[key]) nextTitles[key] = title
+        const meta = fresh.summaries[key]
+        if (meta) {
+          const stable = Object.entries(meta).filter(([field]) => {
+            const prop = field as keyof typeof meta
+            return current[key]?.[prop] === summaries[key]?.[prop]
+          })
+          nextRoles[key] = { ...current[key], ...Object.fromEntries(stable) }
+        }
+      }
+      if (Object.keys(nextTitles).length) useSessionTitles.setState(nextTitles)
+      if (Object.keys(nextRoles).length) useSummaries.setState(nextRoles)
+    }).catch(() => { /* Cached labels remain usable on an offline or older server. */ })
+  }
+  const unsubscribe = [
+    useStore.subscribe((s, prev) => {
+      if (s.paneLayout !== prev.paneLayout || s.workspaceRestored !== prev.workspaceRestored) sync()
+    }),
+    useChatLayout.subscribe((s, prev) => { if (s.sides !== prev.sides) sync() }),
+    useSessionTitles.subscribe(save),
+    useSummaries.subscribe((s, prev) => {
+      if (keys.some((key) => s[key] !== prev[key])) save()
+    }),
+  ]
+  function stop() {
+    stopped = true
+    unsubscribe.forEach((off) => off())
+    window.removeEventListener('zn:workspace-logout', stop)
+  }
+  window.addEventListener('zn:workspace-logout', stop)
+  sync()
+  return stop
+}
+
+function observe(scope: Snapshot) {
+  const controller = new AbortController()
+  const { signal } = controller
+  let supported = false
+  let rolesRequested = false
+  let stopTitles: (() => void) | undefined
+  let source: EventSource | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let busy = false
+  let again = false
+  let runtimeVersion = 0
+  let instancesChanged = false
+  let lastOverview = -Infinity
+  let lastActivity = -Infinity
+  let lastResume = -Infinity
+
+  function schedule(delay: number) {
+    clearTimeout(timer)
+    timer = setTimeout(refresh, delay)
+  }
+
+  async function refresh() {
+    if (signal.aborted) return
+    if (busy) {
+      again = true
+      return
+    }
+    clearTimeout(timer)
+    timer = undefined
+    busy = true
+    // Coalesce host/instance bursts with the overview tick, without waiting for its response.
+    if (instancesChanged) {
+      instancesChanged = false
+      for (const listener of instanceListeners) listener()
+    }
+    try {
+      if (window.zen?.getAppInfo().runtime !== 'web') throw new Error(tr('supervisor.openSupervisorInTheWebWorkspace'))
+      if (!supported) supported = (await window.zen.getServerCapabilities?.())?.supportsSupervisor === true
+      if (signal.aborted) return
+      if (!supported) throw new Error(tr('supervisor.supervisorOfflineOrNotConfigured'))
+      const query =
+        !scope.global && webWorkspace.projectId
+          ? '?project_id=' + encodeURIComponent(webWorkspace.projectId)
+          : ''
+      const version = runtimeVersion
+      const overview = await request<SupervisorOverview>(scope.base + '/overview' + query, { signal })
+      if (signal.aborted) return
+      // The service can return an unfiltered overview for an unregistered slug.
+      if (!scope.global && webWorkspace.mode === 'multi-project') {
+        const slug = webWorkspace.workspaceBase.split('/').pop()
+        const current =
+          overview.fleet.find((p) => p.project_id === webWorkspace.projectId) ??
+          overview.fleet.find((p) => p.zennotes_slug === slug)
+        overview.fleet = current ? [current] : []
+        const projects = new Set(overview.fleet.map((p) => p.project_id))
+        overview.needs_you = overview.needs_you.filter((c) => c.project_id && projects.has(c.project_id))
+        overview.active_mandates = overview.active_mandates.filter((m) => projects.has(m.project_id))
+        overview.triggers = overview.triggers.filter((t) => t.project_id && projects.has(t.project_id))
+      }
+      for (const project of overview.fleet) project.registry_revision ??= overview.registry_revision
+      overview.needs_you = overview.needs_you.filter((c) => c.status === 'pending')
+      overview.needs_you_count = scope.global
+        ? (overview.global_needs_you_count ?? overview.needs_you.length)
+        : overview.needs_you.length
+      overview.other_pending_count =
+        overview.other_pending_count ??
+        Math.max(0, overview.global_needs_you_count - overview.needs_you_count)
+      if (version !== runtimeVersion) {
+        again = true
+        return
+      }
+      if (!rolesRequested) {
+        rolesRequested = true
+        void request<{ items: RoleCatalogEntry[] }>(scope.base + '/roles?include_groupmanager=true', { signal })
+          .then((catalog) => {
+            if (!signal.aborted && Array.isArray(catalog.items)) applyRoleIcons(catalog.items)
+          })
+          .catch(() => {
+            rolesRequested = false
+          })
+      }
+      stopTitles ??= observeTabTitles(scope.base, signal)
+      lastOverview = Date.now()
+      if (overview.agy_quota) overview.agy_quota = latestQuota(snapshot.overview?.agy_quota, overview.agy_quota)
+      publish({ ...scope, overview: withoutSettled(overview, scope.global) })
+      if (!source && typeof EventSource !== 'undefined') {
+        const stream = (source = new EventSource(`${scope.base}/events/stream`))
+        const heartbeat = () => {
+          if (source === stream) lastActivity = Date.now()
+        }
+        stream.onopen = heartbeat
+        stream.addEventListener?.('heartbeat', heartbeat)
+        stream.addEventListener?.('ping', heartbeat)
+        // The opening snapshot already precedes each connection. A hello isn't a mutation.
+        const receive = (event: MessageEvent) => {
+          if (signal.aborted || source !== stream) return
+          heartbeat()
+          if (instanceEvents.includes(event?.type)) instancesChanged = true
+          if (event?.data) {
+            try {
+              const update = JSON.parse(event.data)
+              if (['hello', 'heartbeat', 'ping'].includes(update.type)) return
+              if (event.type && event.type !== 'message') update.type = event.type
+              else if (instanceEvents.includes(update.type)) instancesChanged = true
+              const key = update.session_key ?? update.card?.session_key ?? update.card?.prompt?.session_key
+              if (update.type === 'quota_updated') {
+                publishQuota(update.agy_quota ?? update.quota ?? update)
+                runtimeVersion++
+                void refresh()
+                return
+              }
+              if (update.type === 'approvals_cleaned') {
+                runtimeVersion++
+                useSettled.setState(new Set<string>(), true)
+                void refresh()
+                return
+              }
+              if (update.type === 'session_created') sessionMembershipChanged()
+              if (update.type === 'session_deleted') sessionMembershipChanged(key)
+              if (key && (update.type === 'session_archived' || update.type === 'session_unarchived')) {
+                const archived = update.type === 'session_archived'
+                summarize(key, { archived })
+                sessionMembershipChanged(key, archived)
+              }
+              if (update.type === 'session_meta_updated' && key) {
+                const meta = update.meta ?? update
+                const archived = useSummaries.getState()[key]?.archived
+                setSessionTitle(key, meta.display_title || meta.title)
+                summarize(key, meta)
+                if (typeof meta.archived === 'boolean' && archived !== undefined && meta.archived !== archived)
+                  sessionMembershipChanged(key, meta.archived)
+              }
+              if (
+                ['approval_created', 'approval_settled', 'human_notify', 'turn_done'].includes(update.type)
+              ) {
+                const id = update.request_id ?? update.card?.request_id
+                if (update.type === 'turn_done' && key)
+                  summarize(key, {
+                    execution_state: update.status === 'failed' ? 'failed' : 'idle',
+                    completed_unread: update.status !== 'failed',
+                  })
+                if (id)
+                  workspaceNotice({
+                    type: update.type,
+                    session_key: key,
+                    request_id: id,
+                    title: update.title || update.card?.prompt?.title,
+                    message: update.message || update.text || update.body || update.title,
+                  })
+              }
+              if (isSessionRuntimeChanged(update)) {
+                setSessionTitle(update.session_key, update.title ?? undefined)
+                summarize(update.session_key, update)
+                runtimeVersion++
+                for (const listener of runtimeListeners) listener(update)
+              }
+              if (
+                ['chat_message', 'chat_message_created'].includes(update.type) &&
+                update.message?.id &&
+                update.message.id === lastSent
+              )
+                return
+            } catch {
+              /* Unknown events still invalidate mounted reads. */
+            }
+          }
+          if (!timer) schedule(120)
+        }
+        source.onmessage = receive
+        for (const type of [
+          ...instanceEvents,
+          'quota_updated',
+          'session_runtime_changed',
+          'session_meta_updated',
+          'session_created',
+          'session_deleted',
+          'session_archived',
+          'session_unarchived',
+          'approval_created',
+          'approval_settled',
+          'approvals_cleaned',
+          'human_notify',
+          'turn_done',
+        ])
+          source.addEventListener?.(type, receive as EventListener)
+        source.onerror = () => {
+          if (signal.aborted || source !== stream) return
+          source?.close()
+          source = undefined
+          schedule(3000)
+        }
+      }
+      if (!source) schedule(30000)
+    } catch (error) {
+      if (signal.aborted) return
+      supported = false
+      source?.close()
+      source = undefined
+      publish({ ...scope, error: error instanceof Error ? error.message : tr('supervisor.supervisorOffline') })
+      schedule(30000)
+    } finally {
+      busy = false
+      if (again && !signal.aborted) {
+        again = false
+        schedule(0)
+      }
+    }
+  }
+  // Zustand notifies synchronously and only once per normalized request ID,
+  // even if the reply ACK, ask_closed and SSE echo all arrive together.
+  const stopSettlements = useSettled.subscribe((ids) => {
+    if (!ids.size) return // Workspace reset.
+    // An older scoped GET can still include a settled ask in its global count.
+    runtimeVersion++
+    if (snapshot.overview)
+      publish({ ...snapshot, overview: withoutSettled(snapshot.overview, scope.global, true) })
+    schedule(120)
+  })
+  const stopForeground = observeForeground((now, hiddenMs) => {
+    if (now - lastResume < resumeCooldownMs) return
+    const broken = typeof EventSource !== 'undefined' && (!source || source.readyState !== EventSource.OPEN)
+    if (!broken && (now - lastOverview < resumeCooldownMs ||
+      (hiddenMs < staleAfterHiddenMs && now - lastActivity < idleTransportMs))) return
+    lastResume = now
+    if (broken) {
+      source?.close()
+      source = undefined
+    }
+    // An in-flight overview will establish the replacement stream itself.
+    if (!busy) void refresh()
+  })
+  reload = (onlyIfStale) => {
+    if (onlyIfStale && (busy || Date.now() - lastOverview < resumeCooldownMs)) return
+    void refresh()
+  }
+  void refresh()
+  return () => {
+    stopSettlements()
+    stopTitles?.()
+    controller.abort()
+    source?.close()
+    clearTimeout(timer)
+    timer = undefined
+    stopForeground()
+    reload = undefined
+  }
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener)
+  if (listeners.size === 1) {
+    snapshot = initial()
+    stop = observe(snapshot)
+  }
+  return () => {
+    listeners.delete(listener)
+    if (!listeners.size) {
+      stop?.()
+      lastSent = undefined
+      snapshot = initial()
+    }
+  }
+}
+
+export function refreshOverview() {
+  reload?.()
+}
+// Several visible sockets can open together after one foreground check.
+export function refreshOverviewOnConnect() {
+  reload?.(true)
+}
+export function useSupervisor() {
+  return useSyncExternalStore(subscribe, () => snapshot)
+}
+
+export function change<T>(url: string, method: 'PUT' | 'PATCH' | 'DELETE', body?: object) {
+  return request<T>(url, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  })
+}
+export const enc = encodeURIComponent
+export function query(path: string, params: Record<string, string | undefined | null>) {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) if (value) search.set(key, value)
+  return search.size ? path + '?' + search : path
+}

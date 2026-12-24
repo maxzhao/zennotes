@@ -39,7 +39,7 @@ describe('AssetsView: a note opened through the asset it uses takes the keyboard
   let originalState: ReturnType<typeof useStore.getState>
   let openNoteInTab: ReturnType<typeof vi.fn>
 
-  beforeEach(() => {
+  beforeEach(async () => {
     originalState = useStore.getState()
     host = document.createElement('div')
     document.body.append(host)
@@ -52,13 +52,27 @@ describe('AssetsView: a note opened through the asset it uses takes the keyboard
       notes: [note('Alpha', ['solo.png', 'shared.png']), note('Beta', ['shared.png'])],
       openNoteInTab
     })
-    act(() => root.render(createElement(AssetsView)))
+    vi.stubGlobal('zen', {
+      queryAssets: vi.fn(async () => ({ items: [{ ...asset('solo.png'), usedCount: 1 }, { ...asset('shared.png'), usedCount: 2 },
+        { ...asset('report.docx'), kind: 'file', usedCount: 1, usedIn: ['specs/alpha-design.md'] }],
+        total: 3, nextCursor: null, countsByKind: { image: 2, file: 1 } })),
+      resolveVaultAssetUrl: () => '/assets/solo.png'
+    })
+    // jsdom has HTMLDialogElement but not its modal lifecycle.
+    Object.assign(HTMLDialogElement.prototype, {
+      showModal(this: HTMLDialogElement) { this.open = true },
+      close(this: HTMLDialogElement) { this.open = false }
+    })
+    await act(async () => root.render(createElement(AssetsView)))
   })
 
   afterEach(() => {
     act(() => root.unmount())
     host.remove()
     useStore.setState(originalState, true)
+    Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
+    Reflect.deleteProperty(HTMLDialogElement.prototype, 'close')
+    vi.unstubAllGlobals()
   })
 
   const usedButton = (assetPath: string): HTMLButtonElement => {
@@ -85,10 +99,27 @@ describe('AssetsView: a note opened through the asset it uses takes the keyboard
     expect(focusEditorNormalMode).toHaveBeenCalledTimes(1)
   })
 
+  it('uses the same indexed source for a nested upload in list and card even without generic backlinks', async () => {
+    window.zen.getLinks = vi.fn(async () => [])
+    await act(async () => usedButton('assets/report.docx').click())
+    expect(openNoteInTab).toHaveBeenCalledWith('specs/alpha-design.md')
+    await act(async () => host.querySelector<HTMLElement>('[title="assets/report.docx"]')!.click())
+    expect(host.querySelector('dialog')?.textContent).toContain('引用笔记 · 1')
+    expect(host.querySelector('dialog')?.textContent).toContain('specs/alpha-design.md')
+  })
+
   it('but opening the asset itself leaves the keyboard alone', async () => {
     const row = host.querySelector<HTMLElement>('[title="assets/solo.png"]')
     await act(async () => row!.click())
-    expect(openNoteInTab).toHaveBeenCalledWith(expect.stringContaining('solo.png'))
+    expect(openNoteInTab).not.toHaveBeenCalled()
+    const dialog = host.querySelector('dialog')!
+    expect(dialog.open).toBe(true)
+    expect(dialog.getAttribute('aria-modal')).toBe('true')
+    expect(document.activeElement).toBe(document.body)
+    await act(async () => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true })) })
+    expect(dialog.textContent).toContain('shared.png')
+    await act(async () => [...dialog.querySelectorAll('button')].find(b => b.textContent === '在标签页打开')!.click())
+    expect(openNoteInTab).toHaveBeenCalledWith(expect.stringContaining('shared.png'))
     expect(focusEditorNormalMode).not.toHaveBeenCalled()
   })
 })

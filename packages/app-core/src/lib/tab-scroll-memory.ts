@@ -4,7 +4,7 @@
  * The pane reuses a single editor + preview surface and renders only the
  * active tab's content, so switching tabs (or opening a diagram in a tab and
  * coming back) otherwise snaps a note to the top. This is a small imperative
- * cache — keyed by note path — that remembers each tab's editor selection
+ * cache — keyed by pane and tab — that remembers each tab's editor selection
  * and preview/editor scroll offsets so re-activating the tab can restore its
  * position.
  *
@@ -18,6 +18,10 @@ export interface TabScrollPosition {
   preview: number
   editorSelectionAnchor?: number
   editorSelectionHead?: number
+}
+
+export function tabScrollKey(paneId: string, path: string): string {
+  return `${paneId}\0${path}`
 }
 
 const TAB_SCROLL_MEMORY_LIMIT = 60
@@ -50,9 +54,11 @@ export function recallTabScroll(path: string): TabScrollPosition | undefined {
 
 export function forgetTabScroll(path: string): void {
   memory.delete(path)
+  // Built-in tabs may own several independently scrolling subviews.
+  for (const key of memory.keys()) if (key.startsWith(`${path}\0`)) memory.delete(key)
 }
 
-/** Test-only: drop all remembered positions. */
+/** Drop all remembered positions on workspace changes. */
 export function clearTabScrollMemory(): void {
   memory.clear()
 }

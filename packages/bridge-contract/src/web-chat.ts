@@ -1,0 +1,491 @@
+export type ExecutionState = 'idle' | 'queued' | 'running' | 'waiting_ask' | 'failed'
+export type HostState = 'sleeping' | 'starting' | 'ready' | 'degraded'
+export interface ActionPermissions {
+  can_send: boolean
+  can_cancel: boolean
+  can_answer_ask: boolean
+  read_only_reason: string | null
+  external_reply_target: { channel: string; label: string } | string | null
+}
+export interface CheckoutOccupancy {
+  session_key: string
+  title: string | null
+  origin_kind: WebSession['origin_kind']
+  execution_state: ExecutionState
+}
+export type SessionWait = 'input' | 'ask' | 'meeting_verdict'
+export interface SessionSignals {
+  waiting_input?: boolean
+  waiting_for?: SessionWait | null
+  completed_unread?: boolean
+}
+export interface SessionRuntime extends SessionSignals {
+  project_id: string
+  checkout: string
+  session_key: string
+  execution_state: ExecutionState
+  host_state?: HostState
+  occupancy?: CheckoutOccupancy | null
+  locked_by_local_nvim?: boolean
+  action_permissions?: ActionPermissions
+  title?: string | null
+  origin_kind?: WebSession['origin_kind']
+}
+export type SessionRuntimeChanged = SessionRuntime & { type: 'session_runtime_changed' }
+// Only scoped updates can mutate a mounted session. Other SSE payloads still
+// invalidate the overview, including notifications without a runtime snapshot.
+export function isSessionRuntimeChanged(value: unknown): value is SessionRuntimeChanged {
+  if (!value || typeof value !== 'object') return false
+  const event = value as Partial<SessionRuntimeChanged>
+  return (
+    event.type === 'session_runtime_changed' &&
+    typeof event.project_id === 'string' &&
+    typeof event.checkout === 'string' &&
+    typeof event.session_key === 'string' &&
+    !!event.session_key &&
+    ['idle', 'queued', 'running', 'waiting_ask', 'failed'].includes(event.execution_state ?? '')
+  )
+}
+export interface WorktreeBusy {
+  occupying_session_key: string
+  occupying_save_id?: string | null
+  occupying_title?: string | null
+  occupying_origin_kind?: WebSession['origin_kind']
+  checkout?: string
+  status?: string
+}
+export interface WebSession extends SessionSignals {
+  session_key: string
+  protected?: boolean
+  title: string
+  display_title?: string
+  project_id: string
+  checkout: string
+  checkout_branch: string | null
+  is_primary_checkout: boolean
+  execution_state: ExecutionState
+  locked_by_local_nvim: boolean
+  action_permissions: ActionPermissions
+  leaf_save_id?: string
+  archived: boolean
+  session_mode: 'chat' | 'meeting'
+  is_group?: boolean
+  origin_kind: 'manual' | 'cron' | 'channel'
+  channel: 'telegram' | 'wecom' | 'web' | 'nvim'
+  cron_job_id?: string
+  cron_name?: string
+  external_ref?: Record<string, unknown>
+  role?: string
+  default_role?: string
+  meeting_type?: string
+  meeting_icon?: string
+  handoff_generation?: number
+  group_member_count?: number
+  minutes_path?: string
+  last_error?: string
+  loop_active?: boolean
+}
+export type CreateSession = {
+  scope: 'project' | 'global'
+  project_id?: string
+  checkout?: string
+} & (
+  | { session_kind: 'single_role'; default_role: string }
+  | { session_kind: 'meeting'; meeting_type: string; members: string[] }
+  | { session_kind: 'auto'; initial_message: string }
+)
+export type SessionMetaUpdated = {
+  type: 'session_meta_updated'
+  session_key: string
+  meta?: SessionMeta
+  title?: string
+  display_title?: string
+  role?: string
+}
+export interface WorkspaceNotice {
+  type: 'approval_created' | 'approval_settled' | 'human_notify' | 'turn_done'
+  request_id: string
+  session_key?: string
+  title?: string
+  message?: string
+  status?: string
+}
+export type AskAnswer = { id: string } & ({ text: string } | { selected: string })
+export type AskResponse =
+  | { text: string }
+  | { selected: string; guidance?: string }
+  | { answers: AskAnswer[] }
+export interface SessionPage {
+  items: WebSession[]
+  next_cursor?: string
+  has_more: boolean
+  total_count: number
+}
+export interface WebAsset {
+  path: string
+  name: string
+  mimeType: string
+  sizeBytes?: number
+  mediaUrl?: string
+  page?: number
+  timestamp?: number
+}
+export interface MeetingSeat {
+  nodeId?: string
+  memberId?: string
+  alias?: string
+  handoffGeneration?: number
+  role: string
+  seatKind: 'manager' | 'member' | 'departed'
+  displayName?: string
+  childSaveId?: string | null
+  contextPercent?: number | null
+  turnsTaken?: number
+  status?: string
+  currentTool?: string | null
+  tool?: string
+}
+// Historical snapshots may carry disk field names instead of live seat fields.
+export type SeatUpdate = Partial<MeetingSeat> & ({ role: string } | { role_id: string }) & {
+  role_id?: string
+  member_id?: string
+  display_name?: string
+  seat_kind?: MeetingSeat['seatKind']
+  save_id?: string | null
+}
+export interface MeetingGroup {
+  meetingIcon?: string
+  meetingType?: string
+  members?: SeatUpdate[]
+  seats?: SeatUpdate[]
+}
+export interface ChildActivity {
+  id: string
+  role?: string
+  title?: string
+  status?: string
+  cycle?: number
+  kind?: 'session' | 'meeting'
+  startedAt?: number
+  elapsedMs?: number
+  summary?: string
+  steps?: TurnTraceStep[]
+  stageTail?: string
+  childSaveId?: string | null
+  ephemeral?: boolean
+  meetingType?: string
+  sourceSaveId?: string | null
+  verdict?: string | null
+  minutesPath?: string | null
+}
+export interface ChildActivityUpdate extends Partial<ChildActivity> {
+  parentCallId?: string | null
+  meetingSaveId?: string | null
+  childId?: string
+  recentSteps?: (TurnTraceStep | LiveToolNode)[]
+  liveTools?: LiveToolNode[]
+  streamTail?: string
+  direction?: 'enter_meeting' | 'return_chat'
+}
+export interface SessionTreeNode {
+  nodeId: string
+  memberId?: string
+  alias?: string
+  parentNodeId?: string | null
+  kind: 'manager' | 'member' | 'departed' | 'subagent'
+  childSaveId?: string | null
+  ephemeral?: boolean
+  role: string
+  displayName?: string
+  icon?: string
+  title?: string
+  backend?: SessionBackendInfo
+  status?: string
+  currentTool?: string | null
+  contextPercent?: number | null
+  turnsTaken?: number
+  handoffGeneration?: number
+  canStop?: boolean
+  canRemove?: boolean
+}
+export interface ChildPreviewFrame {
+  reset?: boolean
+  streamTail?: string
+  type: 'child.preview.hydrated' | 'child.preview.delta'
+  sessionKey: string
+  targetNodeId: string
+  clientId: string
+  childSaveId?: string
+  title?: string
+  backend?: SessionBackendInfo
+  deltaKind?: 'stream' | 'tool' | 'message' | 'status' | 'handoff'
+  messages?: ChildTrace['messages']
+  message?: ChildTrace['messages'][number]
+  activeStream?: {text: string} | string | null
+  delta?: string
+  text?: string
+  liveTools?: LiveToolNode[]
+  tool?: LiveToolNode
+  status?: string
+  contextPercent?: number | null
+  handoffGeneration?: number
+}
+export interface TreeDelta {
+  type: 'session.tree_delta'
+  sessionKey: string
+  nodes: SessionTreeNode[]
+  removedNodeIds?: string[]
+}
+export interface ChildTrace {
+  title?: string
+  backend?: SessionBackendInfo
+  context_percent?: number | null
+  status?: string
+  handoff_generation?: number
+  leaf_child_save_id?: string
+  messages: { role: string; content: string; kind?: string; cycle?: number }[]
+  steps?: TurnTraceStep[]
+  traces?: { cycle: number; save_id: string; steps?: TurnTraceStep[] }[]
+}
+export interface PreviewToolItem {
+  callId?: string
+  name: string
+  summary: string
+  status?: string
+}
+export interface ChildPreviewMessage {
+  id: string
+  cycle: number
+  role: 'user' | 'assistant'
+  content: string
+  tools?: PreviewToolItem[]
+  hasTrace?: boolean
+  traceToolCount?: number
+  createdAt?: string | number
+}
+export interface ChildPreviewPayload {
+  messages: ChildPreviewMessage[]
+  tools?: PreviewToolItem[]
+  title?: string
+  backend?: SessionBackendInfo
+  context_percent?: number | null
+  handoff_generation?: number
+  leaf_child_save_id?: string
+  status?: string
+}
+export interface SettledMessage {
+  children?: ChildActivity[]
+  id: string
+  cycle: number
+  // Trace bodies belong only to the on-demand turn endpoint.
+  hasTrace?: boolean
+  traceToolCount?: number
+  role: 'user' | 'assistant' | 'system'
+  content: string
+  kind?: 'normal' | 'turn_aborted' | 'handoff_boundary'
+  attachments?: WebAsset[]
+  speaker?: { role: string; label: string }
+  createdAt?: number
+  diff?: { before: string; after: string }
+}
+export interface SessionHistory {
+  tree?: SessionTreeNode[]
+  group?: MeetingGroup
+  children?: ChildActivity[]
+  session: WebSession
+  messages: SettledMessage[]
+  oldest_cycle?: number
+  has_more?: boolean
+  next_before_cycle?: number
+}
+export interface LiveToolNode {
+  callId: string
+  name: string
+  status: string
+  summary?: string
+  detail?: string
+  keepalive?: string
+  members?: LiveToolNode[]
+  view?: {
+    summary?: string | false
+    progress?: boolean
+    right?: string
+    footer?: string
+    blocks?: { kind: 'markdown' | 'fold' | 'message'; content: string; title?: string; collapsed?: boolean }[]
+  }
+}
+export interface ChatCompletion {
+  trigger: string
+  replaceFrom: number
+  replaceTo: number
+  items: {
+    label: string
+    insertText: string
+    detail?: string
+    category?: string
+    executionMode: 'insert' | 'action'
+  }[]
+}
+export interface AskQuestion {
+  id: string
+  message: string
+  mode: 'choice' | 'input' | 'batch'
+  choices?: { label: string; value: string }[][]
+}
+export interface ChatAsk extends AskQuestion {
+  requestId: string
+  runSeq?: number
+  questions?: AskQuestion[]
+}
+export interface WorkerAsk {
+  request_id: string
+  run_seq?: number
+  params: AskQuestion & { questions?: AskQuestion[] }
+}
+export interface ClientCall {
+  callId: string
+  name: string
+  args: Record<string, unknown>
+}
+export interface SessionBackendInfo {
+  kind?: string
+  provider?: string
+  service?: string
+  displayName?: string
+  model?: string
+  modelLabel?: string
+  account?: string
+  preset?: string
+  state?: string
+}
+export interface SessionUsageWindow {
+  window?: string
+  label?: string
+  remainingPercent?: number
+  remainingFraction?: number
+  percent?: number
+  ratio?: number
+  resetAt?: number
+}
+export interface SessionUsageInfo {
+  kind: 'acp_windows' | 'http_billing'
+  pool?: string
+  windows?: SessionUsageWindow[] | Partial<Record<'5h' | 'weekly', SessionUsageWindow>>
+  balanceValue?: number
+  balanceText?: string
+  subscriptionText?: string
+  /** Remaining subscription fraction, from 0 to 1. */
+  subscriptionRatio?: number
+  stale?: boolean
+  loading?: boolean
+  updatedAt?: number
+}
+export interface SessionInfo {
+  backend?: SessionBackendInfo
+  usage?: SessionUsageInfo
+  title?: string
+  roleId?: string
+  saveId?: string
+  context?: { used?: number; limit?: number; percent?: number }
+  cacheTtl?: number
+  queue?: { pending: number }
+  loopActive?: boolean
+}
+/** Gateway snapshots combine disk session attributes with live host metadata. */
+export type SessionMeta = SessionInfo &
+  Partial<WebSession> & {
+    handoffGeneration?: number
+    meetingIcon?: string
+    meetingType?: string
+    role_id?: string
+    cache_ttl?: number
+  }
+export type ChatEvent = { sessionKey: string; seq: number } & (
+  | {
+      type: 'session.hydrated'
+      tree?: SessionTreeNode[]
+      handoffGeneration?: number
+      group?: MeetingGroup
+      children?: ChildActivity[]
+      readOnly?: boolean
+      readOnlyReason?: string
+      streamConnected?: boolean
+      messages: SettledMessage[]
+      hasEarlier?: boolean
+      oldestCycle?: number | null
+      saveIdChain?: string[]
+      loopActive?: boolean
+      liveTools?: LiveToolNode[]
+      pendingAsk?: ChatAsk | WorkerAsk
+      pendingClientTools?: (ClientCall & { targetClientId: string })[]
+      meta?: SessionMeta
+      activeStream?: { text: string }
+    }
+  | {
+      type: 'group.wave_status'
+      group?: MeetingGroup
+      members?: SeatUpdate[]
+      seats?: SeatUpdate[]
+      seat?: SeatUpdate
+    }
+  | ({
+      type: 'subagent.activity' | 'session.mode_transition'
+      activity?: ChildActivityUpdate
+      child?: ChildActivityUpdate
+      mode?: string
+    } & ChildActivityUpdate)
+  | { type: 'stream.delta'; kind: 'text' | 'reasoning' | 'reset'; delta: string }
+  | { type: 'message.committed'; message: SettledMessage }
+  | { type: 'activity.tool_upsert'; tools: LiveToolNode[] }
+  | { type: 'activity.cleared' }
+  | { type: 'interaction.ask_opened'; ask: ChatAsk | WorkerAsk }
+  | { type: 'interaction.ask_closed'; requestId: string }
+  | { type: 'client_tool.invoke'; targetClientId: string; call: ClientCall }
+  | ({ type: 'session.runtime_changed' } & Partial<SessionRuntime>)
+  | { type: 'session.meta_updated'; meta: SessionMeta }
+)
+export type Delivery = 'send' | 'queue' | 'interrupt'
+export type ChatAction =
+  | {
+      op: 'chat.send'
+      messageId: string
+      text: string
+      attachmentPaths?: string[]
+      delivery: Delivery
+      allowConcurrent?: boolean
+    }
+  | { op: 'chat.cancel'; mode: 'hard' | 'soft'; targetNodeId?: string; targetSaveId?: string }
+  | { op: 'child.preview.subscribe'; targetNodeId: string; childSaveId?: string }
+  | { op: 'child.preview.unsubscribe'; targetNodeId?: string }
+  | { op: 'completion.query'; line: string; col: number }
+  | { op: 'slash.execute'; command: string; args?: string; draft?: string }
+  | { op: 'interaction.ask_reply'; requestId: string; runSeq?: number; payload: string }
+  | { op: 'client_tool.result'; callId: string; ok: boolean; result?: unknown; error?: string }
+
+type ClientFocus = { clientId: string; focused: boolean }
+export type SessionCommand =
+  | ChatAction
+  | ({ op: 'session.subscribe'; lastSeq?: number } & ClientFocus)
+  | ({ op: 'session.focus' } & ClientFocus)
+  | ({ op: 'client_tool.register'; tools: string[] } & ClientFocus)
+  | { op: 'session.unsubscribe' }
+
+export type ChatCommand = SessionCommand & { sessionKey: string }
+
+export type TurnTraceStep =
+  | { kind: 'reasoning' | 'assistant_intermediate'; content: string; createdAt?: number }
+  | {
+      kind: 'tool_call'
+      callId: string
+      name: string
+      summary: string
+      args?: unknown
+      result?: string
+      status: string
+      createdAt?: number
+    }
+export interface TurnTrace {
+  session_key: string
+  cycle: number
+  steps: TurnTraceStep[]
+}

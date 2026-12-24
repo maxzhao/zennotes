@@ -1,3 +1,5 @@
+import { t as tr } from '@shared/i18n'
+import { useI18n as useLiveLocale } from '../lib/i18n'
 import { useServerLinks } from '../lib/server-links'
 import { useEffect, useMemo, useState } from "react";
 import { useStore } from "../store";
@@ -31,6 +33,8 @@ import { requestSettingsTarget } from "../lib/settings-navigation";
  * at render time.
  */
 export function StatusBar({ note }: { note: NoteContent | null }): JSX.Element {
+  useLiveLocale()
+
   const notes = useStore((s) => s.notes);
   const cursorPosition = useStore((s) => s.editorCursorPosition);
 
@@ -71,8 +75,7 @@ export function StatusBar({ note }: { note: NoteContent | null }): JSX.Element {
   return (
     <div
       data-editor-status
-      className="flex h-8 shrink-0 items-center justify-between gap-2 px-3 text-xs text-ink-500 sm:gap-5 sm:px-6"
-      style={{ borderTop: "1px solid var(--glass-stroke)" }}
+      className="zn-status-bar justify-between"
     >
       <span
         data-hovered-link
@@ -92,16 +95,16 @@ export function StatusBar({ note }: { note: NoteContent | null }): JSX.Element {
               {words.toLocaleString()} {words === 1 ? "word" : "words"}
             </Stat>
             <Stat className="hidden lg:inline">
-              {characters.toLocaleString()} characters
+              {characters.toLocaleString()} {tr('editor.characters')}
             </Stat>
-            <Stat className="hidden lg:inline">{minutes} min read</Stat>
+            <Stat className="hidden lg:inline">{minutes} {tr('editor.minRead')}</Stat>
             {cursorPosition && (
               <span
                 data-editor-position
                 className="hidden tabular-nums lg:inline"
-                title={`Line ${cursorPosition.line}, column ${cursorPosition.column}`}
+                title={tr('editor.line0Column1', {0: cursorPosition.line, 1: cursorPosition.column})}
               >
-                Ln {cursorPosition.line}, Col {cursorPosition.column}
+                {tr('editor.ln')} {cursorPosition.line}{tr('editor.col')} {cursorPosition.column}
               </span>
             )}
           </>
@@ -116,6 +119,8 @@ function CloudSyncStatus({
 }: {
   separated: boolean;
 }): JSX.Element | null {
+  useLiveLocale()
+
   const phase = useCloudSyncStatusStore((state) => state.phase);
   const vaultName = useCloudSyncStatusStore((state) => state.vaultName);
   const lastSyncedAt = useCloudSyncStatusStore((state) => state.lastSyncedAt);
@@ -156,43 +161,43 @@ function CloudSyncStatus({
     : phase === "disconnected"
       ? error
         ? errorKind === "signed-out"
-          ? "Signed out of Cloud"
-          : "Sign-in didn't start"
-        : "ZenNotes Cloud"
+          ? tr('editor.signedOutOfCloud')
+          : tr('editor.signInDidnTStart')
+        : tr('editor.zennotesCloud')
       : phase === "connecting"
-        ? "Connecting to Cloud…"
+        ? tr('editor.connectingToCloud')
         : phase === "unlinked"
-          ? "Cloud connected"
+          ? tr('editor.cloudConnected')
           : phase === "syncing"
-            ? "Syncing…"
+            ? tr('editor.syncing')
             : phase === "attention"
               ? hasResolvableConflict
                 ? `${resolvableConflictCount} ${resolvableConflictCount === 1 ? "file needs" : "files need"} review`
                 : settingsOnly
-                  ? "Settings need review"
-                  : (cloudSyncAttentionLabel(lastSummary) ?? "Sync incomplete")
+                  ? tr('editor.settingsNeedReview')
+                  : (cloudSyncAttentionLabel(lastSummary) ?? tr('editor.syncIncomplete'))
               : phase === "error"
                 ? errorKind === "offline"
-                  ? "Can't reach Cloud"
-                  : "Sync failed"
+                  ? tr('editor.canTReachCloud')
+                  : tr('editor.syncFailed')
                 : lastSyncedAt === null
-                  ? "Cloud ready"
-                  : `Synced ${formatRelativeSyncTime(lastSyncedAt, now)}`;
+                  ? tr('editor.cloudReady')
+                  : tr('editor.synced0', {0: formatRelativeSyncTime(lastSyncedAt, now)});
   const title = removal
     ? cloudVaultRemovalMessage(removal)
     : phase === "disconnected"
-      ? (error ?? "Connect this vault to ZenNotes Cloud.")
+      ? (error ?? tr('editor.connectThisVaultToZenNotesCloud'))
       : phase === "connecting"
-        ? "Finish signing in in your browser."
+        ? tr('editor.finishSigningInInYourBrowser')
         : phase === "unlinked"
-          ? "Choose the cloud vault this device should use."
+          ? tr('editor.chooseTheCloudVaultThisDeviceShould')
           : phase === "attention"
-            ? (error ?? "Some changes didn't sync. Open Settings → Cloud to see which files.")
+            ? (error ?? tr('editor.someChangesDidnTSyncOpenSettings'))
             : phase === "error"
-              ? `${error ?? "Sync didn't finish."} Click to retry.`
+              ? `${error ?? tr('editor.syncDidnTFinish')} Click to retry.`
               : phase === "syncing"
-                ? `Syncing ${vaultName ?? "this vault"}`
-                : `${vaultName ?? "Cloud vault"} is connected. Click to sync now.`;
+                ? tr('editor.syncing0', {0: vaultName ?? "this vault"})
+                : `${vaultName ?? tr('editor.cloudVault')} is connected. Click to sync now.`;
   const statusTone =
     shownPhase === "error"
       ? "text-danger"
@@ -209,19 +214,19 @@ function CloudSyncStatus({
   const actionLabel =
     phase === "disconnected"
       ? error && errorKind !== "signed-out"
-        ? "Retry"
-        : "Connect"
+        ? tr('editor.retry')
+        : tr('settings.connect')
       : phase === "unlinked"
         ? removal
-          ? "Review"
-          : "Set up"
+          ? tr('editor.review')
+          : tr('editor.setUp')
         : hasResolvableConflict
-          ? "Review now"
+          ? tr('editor.reviewNow')
           : phase === "attention"
-            ? "Review"
+            ? tr('editor.review')
             : phase === "error"
-              ? "Retry"
-              : "Sync now";
+              ? tr('editor.retry')
+              : tr('editor.syncNow');
   const showAction =
     hasResolvableConflict || (phase !== "syncing" && phase !== "connecting");
 

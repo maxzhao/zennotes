@@ -40,6 +40,7 @@ export interface VaultTaskGroups {
 
 interface NoteDefaults {
   due?: string
+  dueTime?: string
   priority?: TaskPriority
   status?: string
   tasksMode: NoteTasksMode
@@ -89,9 +90,27 @@ function isValidIsoDate(s: string): boolean {
 }
 
 function normalizeDueDate(raw: string | undefined): string | undefined {
+  return parseTaskDateTime(raw)?.date
+}
+
+const TASK_DATE_TIME_RE = /^(\d{4}-\d{2}-\d{2})(?:T([01]\d|2[0-3]):([0-5]\d))?$/
+
+/** A task date written as `YYYY-MM-DD` or `YYYY-MM-DDTHH:mm`. `date` keeps the
+ *  day-only encoding every bucket/sort compares on; `time` is the optional
+ *  local wall-clock `HH:mm`, so date-only consumers stay unchanged. */
+export function parseTaskDateTime(raw: string | undefined): { date: string; time?: string } | undefined {
   if (!raw) return undefined
-  const cleaned = unquote(raw.trim())
-  return isValidIsoDate(cleaned) ? cleaned : undefined
+  const match = unquote(raw.trim()).match(TASK_DATE_TIME_RE)
+  if (!match || !isValidIsoDate(match[1])) return undefined
+  return match[2] ? { date: match[1], time: `${match[2]}:${match[3]}` } : { date: match[1] }
+}
+
+/** Recover a timed inline `due:YYYY-MM-DDTHH:mm` for a task scanned by a
+ *  parser that only understands day dates (older servers drop the due). */
+export function withInlineDueTime(task: VaultTask): VaultTask {
+  if (task.due || task.syntax === 'todoseq' || task.kind === 'file') return task
+  const parsed = parseTaskDateTime(task.rawText.match(INLINE_DUE_RE)?.[1])
+  return parsed?.time ? { ...task, due: parsed.date, dueTime: parsed.time } : task
 }
 
 /** Extract just the keys we care about. Unparseable lines are ignored. */
@@ -108,8 +127,11 @@ function parseNoteDefaults(body: string): { defaults: NoteDefaults; fmEndOffset:
     const key = line.slice(0, colon).trim().toLowerCase()
     const value = unquote(line.slice(colon + 1))
     if (key === 'due') {
-      const d = normalizeDueDate(value)
-      if (d) defaults.due = d
+      const d = parseTaskDateTime(value)
+      if (d) {
+        defaults.due = d.date
+        if (d.time) defaults.dueTime = d.time
+      }
     } else if (key === 'priority') {
       const p = normalizePriority(value)
       if (p) defaults.priority = p
@@ -158,6 +180,7 @@ const INLINE_TAG_RE = /(?:^|\s)#([\p{L}\d][\p{L}\d/_-]*)/gu
 
 interface ExtractedTokens {
   due?: string
+  dueTime?: string
   priority?: TaskPriority
   waiting: boolean
   fields: Record<string, string>
@@ -168,6 +191,7 @@ interface ExtractedTokens {
 
 function extractTokens(tail: string, todoseq = false): ExtractedTokens {
   let due: string | undefined
+  let dueTime: string | undefined
   let priority: TaskPriority | undefined
   let waiting = false
   const fields: Record<string, string> = {}
@@ -176,8 +200,9 @@ function extractTokens(tail: string, todoseq = false): ExtractedTokens {
 
   const dueMatch = !todoseq && stripped.match(INLINE_DUE_RE)
   if (dueMatch) {
-    const candidate = dueMatch[1]
-    if (isValidIsoDate(candidate)) due = candidate
+    const parsed = parseTaskDateTime(dueMatch[1])
+    due = parsed?.date
+    dueTime = parsed?.time
     stripped = stripped.replace(INLINE_DUE_RE, ' ')
   }
 
@@ -212,6 +237,7 @@ function extractTokens(tail: string, todoseq = false): ExtractedTokens {
 
   return {
     due,
+    dueTime,
     priority,
     waiting,
     fields,
@@ -307,6 +333,7 @@ export function parseTasksFromBody(
       cancelled,
       inProgress,
       due: tokens.due ?? defaults.due,
+      ...((tokens.due ? tokens.dueTime : defaults.dueTime) ? { dueTime: tokens.due ? tokens.dueTime : defaults.dueTime } : {}),
       priority: tokens.priority ?? defaults.priority,
       waiting: tokens.waiting,
       // Fold the note's frontmatter `status:` default into the fields map so the
@@ -323,7 +350,7 @@ export function parseTasksFromBody(
         forwarded: false, cancelled: todoStatus[scan.match[3]] === 'cancelled',
         inProgress: todoStatus[scan.match[3]] === 'doing', waiting: todoStatus[scan.match[3]] === 'waiting',
         status: todoStatus[scan.match[3]], fields: { ...tokens.fields, status: todoStatus[scan.match[3]] },
-        due: undefined, priority: todoPriority(scan.match[5]), ...todoPlanning(lines, scan)
+        due: undefined, dueTime: undefined, priority: todoPriority(scan.match[5]), ...todoPlanning(lines, scan)
       } : {})
     })
 

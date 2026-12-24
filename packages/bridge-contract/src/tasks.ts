@@ -36,6 +36,9 @@ export interface VaultTask {
   inProgress: boolean
   /** ISO YYYY-MM-DD, validated via Date round-trip. */
   due?: string
+  /** Local `HH:mm` when the due was written as `YYYY-MM-DDTHH:mm`; `due`
+   *  still carries the date part so day-based consumers are unaffected. */
+  dueTime?: string
   /** True when `due` was *derived* from the containing daily note's date
    *  rather than written on the line. Lets UIs tell an implicit due apart
    *  from an explicit `due:` token. See `inferDailyTaskDueDates`. */

@@ -18,8 +18,7 @@ export const INITIAL_VISIBLE_NOTE_PREFETCH_BATCH_SIZE = 24
 export const INITIAL_PREFETCH_FOLDERS: readonly NoteFolder[] = [
   'quick',
   'inbox',
-  'archive',
-  'trash'
+  'archive'
 ]
 
 function noteSortComparator(order: NotePrefetchSortOrder): ((a: NoteMeta, b: NoteMeta) => number) | null {

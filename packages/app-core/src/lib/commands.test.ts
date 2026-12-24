@@ -24,6 +24,7 @@ function installZen(): void {
 
 async function loadCommands() {
   vi.resetModules()
+  ;(await import('@shared/i18n')).setLocale('en-US')
   localStorage.clear()
   return {
     ...(await import('../store')),

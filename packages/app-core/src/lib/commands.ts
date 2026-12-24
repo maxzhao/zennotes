@@ -1,3 +1,4 @@
+import { t as tr } from '@shared/i18n'
 import { copyCurrentContext, toggleGrabMode } from './context-copy'
 import { createCanvas } from './canvas-actions'
 import { useMaxaPanels, translateNote, translationAllowed } from './maxa-panels'
@@ -33,6 +34,7 @@ import { resolveQuickNoteTitle } from './quick-note-title'
 import { forwardTaskWithPicker, taskAtEditorCursor } from './forward-task'
 import { canManageWorkflows } from './workflow-workspace'
 import { toggleCheckbox } from './cm-toggle-checkbox'
+import { isProjectTerminalSupported, useProjectTerminal } from './project-terminal-state'
 import {
   harperAddWordAtCursor,
   harperApplyFirstSuggestion,
@@ -105,7 +107,7 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
   const getState = (): ReturnType<typeof useStore.getState> => useStore.getState()
   const labels = () => resolveSystemFolderLabels(getState().systemFolderLabels)
   const pathLabel = (): string =>
-    getState().workspaceMode === 'remote' ? 'Server Path' : 'Absolute Path'
+    getState().workspaceMode === 'remote' ? tr('editor.serverPath') : tr('editor.absolutePath')
   const shortcut = (id: KeymapId): string => getKeymapDisplay(getState().keymapOverrides, id)
   // A chord with an unbound step cannot be pressed, so the palette shows no
   // key for it rather than half a sequence.
@@ -130,20 +132,20 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     return !!state.activeNote && state.vaultSettings.favorites.includes(state.activeNote.path)
   }
   const cmds: Command[] = [
-    { id: 'context.copy', title: 'Copy Context', category: 'Context', shortcut: formatKeymapBinding('Mod+Alt+C', 'shortcut'), run: copyCurrentContext },
-    { id: 'context.grab', title: 'Toggle Grab Mode', category: 'Context', shortcut: formatKeymapBinding('Mod+Alt+G', 'shortcut'), run: toggleGrabMode },
-    { id: 'canvas.new', title: 'New canvas', category: 'Canvas', when: () => !!window.zen.createCanvas, run: () => createCanvas() },
-    { id: 'view.recent', title: 'Open Recent', category: 'View', shortcut: shortcut('global.openRecent'), keywords: 'recent files quick open', run: () => { useMaxaPanels.setState({ recent: true }) } },
-    { id: 'note.translate', title: 'Translate', category: 'Note', when: () => !!window.zen.translateNote && !!window.zen.translationCacheStatus && translationAllowed(getState().selectedPath ?? ''), run: () => translateNote(getState().selectedPath!) },
-    ...(['group', 'jump-group', 'export'] as const).map((action) => ({ id: 'canvas.' + action, title: action === 'group' ? 'Create group' : action === 'jump-group' ? 'Jump to group' : 'Export as image', category: 'Canvas', when: () => !!getState().selectedPath?.endsWith('.canvas'), run: () => { window.dispatchEvent(new CustomEvent('zen:canvas-command', { detail: action })) } }))
+    { id: 'context.copy', title: tr('editor.copyContext'), category: tr('editor.context'), shortcut: formatKeymapBinding('Mod+Alt+C', 'shortcut'), run: copyCurrentContext },
+    { id: 'context.grab', title: tr('editor.toggleGrabMode'), category: tr('editor.context'), shortcut: formatKeymapBinding('Mod+Alt+G', 'shortcut'), run: toggleGrabMode },
+    { id: 'canvas.new', title: tr('editor.newCanvas'), category: tr('editor.canvas'), when: () => !!window.zen.createCanvas, run: () => createCanvas() },
+    { id: 'view.recent', title: tr('editor.openRecent'), category: tr('editor.view'), shortcut: shortcut('global.openRecent'), keywords: 'recent files quick open', run: () => { useMaxaPanels.setState({ recent: true }) } },
+    { id: 'note.translate', title: tr('editor.translate'), category: tr('editor.note'), when: () => !!window.zen.translateNote && !!window.zen.translationCacheStatus && translationAllowed(getState().selectedPath ?? ''), run: () => translateNote(getState().selectedPath!) },
+    ...(['group', 'jump-group', 'export'] as const).map((action) => ({ id: 'canvas.' + action, title: action === 'group' ? tr('editor.createGroup') : action === 'jump-group' ? tr('editor.jumpToGroup') : tr('editor.exportAsImage'), category: tr('editor.canvas'), when: () => !!getState().selectedPath?.endsWith('.canvas'), run: () => { window.dispatchEvent(new CustomEvent('zen:canvas-command', { detail: action })) } }))
   ]
 
   /* ---------------- Note actions ---------------- */
   cmds.push(
     {
       id: 'note.new.quick',
-      title: 'New Quick Note',
-      category: 'Note',
+      title: tr('editor.newQuickNote'),
+      category: tr('editor.note'),
       shortcut: shortcut('global.newQuickNote'),
       keywords: 'scratch capture jot',
       run: () => {
@@ -160,37 +162,37 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
       id: 'note.new.inbox',
       title:
         getState().vaultSettings.primaryNotesLocation === 'root'
-          ? 'New Note in Vault Root'
-          : `New Note in ${labels().inbox}`,
-      category: 'Note',
+          ? tr('editor.newNoteInVaultRoot')
+          : tr('editor.newNoteIn0', {0: labels().inbox}),
+      category: tr('editor.note'),
       keywords: 'create add write',
       run: () => getState().createAndOpen('inbox', '', { focusTitle: true })
     },
     {
       id: 'database.new',
-      title: 'New Database',
-      category: 'Note',
+      title: tr('editor.newDatabase'),
+      category: tr('editor.note'),
       keywords: 'database table csv records spreadsheet board kanban base',
       run: () => void getState().newDatabase()
     },
     {
       id: 'task.new',
-      title: 'New Task',
-      category: 'Note',
+      title: tr('editor.newTask'),
+      category: tr('editor.note'),
       keywords: 'task todo checkbox tasknotes taskforge new add create file due priority',
       run: () => void getState().newTaskFile()
     },
     {
       id: 'task.new.folder',
-      title: 'New Task in Folder…',
-      category: 'Note',
+      title: tr('editor.newTaskInFolder'),
+      category: tr('editor.note'),
       keywords: 'task todo new create folder project location directory organize where place',
       run: () => void getState().newTaskFileInChosenFolder()
     },
     {
       id: 'note.daily.today',
-      title: "Open Today's Daily Note",
-      category: 'Note',
+      title: tr('editor.openTodaySDailyNote'),
+      category: tr('editor.note'),
       keywords: 'daily journal date today log',
       shortcut: leaderShortcut('vim.leaderDailyNote'),
       when: () => getState().vaultSettings.dailyNotes.enabled,
@@ -198,8 +200,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'note.daily.rollover',
-      title: 'Roll Over Unfinished Tasks to Today',
-      category: 'Note',
+      title: tr('editor.rollOverUnfinishedTasksToToday'),
+      category: tr('editor.note'),
       keywords: 'daily tasks rollover roll over migrate unfinished carry forward today',
       when: () => getState().vaultSettings.dailyNotes.enabled,
       run: () => {
@@ -208,8 +210,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'note.weekly.thisWeek',
-      title: "Open This Week's Note",
-      category: 'Note',
+      title: tr('editor.openThisWeekSNote'),
+      category: tr('editor.note'),
       keywords: 'weekly week review date log',
       shortcut: leaderShortcut('vim.leaderWeeklyNote'),
       when: () => getState().vaultSettings.weeklyNotes.enabled,
@@ -217,8 +219,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'note.monthly.thisMonth',
-      title: "Open This Month's Note",
-      category: 'Note',
+      title: tr('editor.openThisMonthSNote'),
+      category: tr('editor.note'),
       keywords: 'monthly month review reflection date log',
       shortcut: leaderShortcut('vim.leaderMonthlyNote'),
       when: () => getState().vaultSettings.monthlyNotes.enabled,
@@ -226,8 +228,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'template.create',
-      title: 'New Note from Template…',
-      category: 'Note',
+      title: tr('editor.newNoteFromTemplate'),
+      category: tr('editor.note'),
       keywords: 'template scaffold adr rfc meeting daily weekly boilerplate new',
       shortcut:
         shortcut('global.newNoteFromTemplate') ||
@@ -236,8 +238,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'template.insert',
-      title: 'Insert Template into Current Note…',
-      category: 'Note',
+      title: tr('editor.insertTemplateIntoCurrentNote'),
+      category: tr('editor.note'),
       keywords: 'template insert apply into current note scaffold fill',
       shortcut:
         shortcut('global.insertTemplate') ||
@@ -246,32 +248,39 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
       run: () => getState().openTemplatePaletteForInsert()
     },
     {
+      id: 'mermaid.new',
+      title: tr('editor.newMermaidDiagram'),
+      category: tr('editor.canvas'),
+      keywords: 'mermaid mmd flowchart sequence diagram 图表',
+      run: () => getState().createMermaidAndOpen()
+    },
+    {
       id: 'drawing.new',
-      title: 'New Drawing',
-      category: 'Note',
+      title: tr('editor.newDrawing'),
+      category: tr('editor.note'),
       keywords: 'excalidraw drawing diagram sketch create new canvas',
       run: () => void getState().newDrawing()
     },
     {
       id: 'embed.drawing.existing',
-      title: 'Embed Existing Drawing…',
-      category: 'Note',
+      title: tr('editor.embedExistingDrawing'),
+      category: tr('editor.note'),
       keywords: 'excalidraw drawing diagram sketch insert embed image picture canvas',
       when: () => !!getState().activeNote,
       run: () => getState().setEmbedDrawingPaletteOpen(true)
     },
     {
       id: 'embed.drawing.new',
-      title: 'Embed New Drawing',
-      category: 'Note',
+      title: tr('editor.embedNewDrawing'),
+      category: tr('editor.note'),
       keywords: 'excalidraw drawing diagram sketch create new insert embed canvas',
       when: () => !!getState().activeNote,
       run: () => void getState().embedNewDrawing()
     },
     {
       id: 'note.publish',
-      title: 'Publish Note',
-      category: 'Note',
+      title: tr('editor.publishNote2'),
+      category: tr('editor.note'),
       keywords: 'share public link web cloud update',
       when: () => {
         const note = getState().activeNote
@@ -286,16 +295,16 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'template.removeBuiltins',
-      title: 'Remove Built-in Templates',
-      category: 'Note',
+      title: tr('editor.removeBuiltInTemplates'),
+      category: tr('editor.note'),
       keywords: 'template built-in builtin remove hide delete clear shipped default',
       when: () => !getState().hideBuiltinTemplates,
       run: async () => {
         const ok = await confirmApp({
-          title: 'Remove all built-in templates?',
+          title: tr('settings.removeAllBuiltInTemplates'),
           description:
-            'The shipped templates will be hidden from the picker and palette. Your custom templates are unaffected, and you can restore the built-ins anytime.',
-          confirmLabel: 'Remove',
+            tr('settings.theShippedTemplatesWillBeHiddenFrom'),
+          confirmLabel: tr('settings.remove'),
           danger: true
         })
         if (!ok) return
@@ -304,24 +313,24 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'template.restoreBuiltins',
-      title: 'Restore Built-in Templates',
-      category: 'Note',
+      title: tr('editor.restoreBuiltInTemplates'),
+      category: tr('editor.note'),
       keywords: 'template built-in builtin restore bring back show shipped default',
       when: () => getState().hideBuiltinTemplates,
       run: () => getState().setHideBuiltinTemplates(false)
     },
     {
       id: 'template.saveCurrent',
-      title: 'Save Current Note as Template…',
-      category: 'Note',
+      title: tr('editor.saveCurrentNoteAsTemplate'),
+      category: tr('editor.note'),
       keywords: 'template save custom create from note',
       when: () => !!getState().activeNote,
       run: () => getState().saveActiveNoteAsTemplate()
     },
     {
       id: 'note.new.here',
-      title: 'New Note in Current Folder',
-      category: 'Note',
+      title: tr('editor.newNoteInCurrentFolder'),
+      category: tr('editor.note'),
       shortcut: shortcut('global.newNoteHere'),
       keywords: 'create add write',
       when: () => {
@@ -334,8 +343,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'note.save',
-      title: 'Save Note',
-      category: 'Note',
+      title: tr('editor.saveNote'),
+      category: tr('editor.note'),
       shortcut: ':w',
       keywords: 'persist write',
       when: () => !!getState().selectedPath,
@@ -343,8 +352,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'note.format',
-      title: 'Format Markdown',
-      category: 'Note',
+      title: tr('editor.formatMarkdown'),
+      category: tr('editor.note'),
       shortcut: ':format',
       keywords: 'prettier',
       when: () => !!getState().selectedPath,
@@ -352,17 +361,17 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'note.rename',
-      title: 'Rename Note…',
-      category: 'Note',
+      title: tr('editor.renameNote2'),
+      category: tr('editor.note'),
       when: () => !!getState().activeNote,
       run: async () => {
         const isCurrent = captureNavigationContext()
         const active = getState().activeNote
         if (!active) return
         const next = await promptApp({
-          title: 'Rename note',
+          title: tr('editor.renameNote'),
           initialValue: active.title,
-          okLabel: 'Rename'
+          okLabel: tr('editor.rename2')
         })
         if (next && next !== active.title && isCurrent() && getState().selectedPath === active.path)
           await getState().renameActive(next)
@@ -373,8 +382,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
       // The sidebar row's context menu was the only mouse route and the
       // leader chord the only keyboard one; the palette gives every host,
       // phones included, a way to fill the Favorites section on Home. (#810)
-      title: isActiveNoteFavorite() ? 'Remove Note from Favorites' : 'Add Note to Favorites',
-      category: 'Note',
+      title: isActiveNoteFavorite() ? tr('editor.removeNoteFromFavorites') : tr('editor.addNoteToFavorites'),
+      category: tr('editor.note'),
       keywords: 'favourite star bookmark home sidebar',
       shortcut: chord('vim.leaderPrefix', 'vim.leaderNoteActions', 'vim.leaderToggleFavorite'),
       when: () => {
@@ -385,8 +394,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'note.archive',
-      title: `Move Note to ${labels().archive}`,
-      category: 'Note',
+      title: tr('editor.moveNoteTo0', {0: labels().archive}),
+      category: tr('editor.note'),
       when: () => {
         const f = getState().activeNote?.folder
         return f === 'inbox' || f === 'quick'
@@ -395,38 +404,38 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'note.unarchive',
-      title: 'Unarchive Note',
-      category: 'Note',
+      title: tr('editor.unarchiveNote'),
+      category: tr('editor.note'),
       when: () => getState().activeNote?.folder === 'archive',
       run: () => getState().unarchiveActive()
     },
     {
       id: 'note.trash',
-      title: `Move Note to ${labels().trash}`,
-      category: 'Note',
+      title: tr('editor.moveNoteTo0', {0: labels().trash}),
+      category: tr('editor.note'),
       keywords: 'delete',
       when: () => !!getState().activeNote && getState().activeNote?.folder !== 'trash',
       run: () => getState().trashActive()
     },
     {
       id: 'note.restore',
-      title: `Restore Note from ${labels().trash}`,
-      category: 'Note',
+      title: tr('editor.restoreNoteFrom0', {0: labels().trash}),
+      category: tr('editor.note'),
       when: () => getState().activeNote?.folder === 'trash',
       run: () => getState().restoreActive()
     },
     {
       id: 'note.delete-permanently',
-      title: 'Delete Note Permanently',
-      category: 'Note',
+      title: tr('editor.deleteNotePermanently'),
+      category: tr('editor.note'),
       keywords: 'trash purge forever remove',
       when: () => getState().activeNote?.folder === 'trash',
       run: () => getState().deleteActivePermanently()
     },
     {
       id: 'note.copy-wikilink',
-      title: 'Copy Note as Wikilink',
-      category: 'Note',
+      title: tr('editor.copyNoteAsWikilink'),
+      category: tr('editor.note'),
       keywords: 'link clipboard',
       when: () => !!getState().activeNote,
       run: async () => {
@@ -438,8 +447,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'note.copy-markdown',
-      title: 'Copy Note as Markdown',
-      category: 'Note',
+      title: tr('editor.copyNoteAsMarkdown'),
+      category: tr('editor.note'),
       keywords: 'copy clipboard markdown source document whole content text yank',
       when: () => !!getState().activeNote,
       run: async () => {
@@ -448,8 +457,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'note.copy-html',
-      title: 'Copy Note as HTML (for email)',
-      category: 'Note',
+      title: tr('editor.copyNoteAsHTMLForEmail'),
+      category: tr('editor.note'),
       keywords: 'copy clipboard html email rich mail paste share formatted',
       when: () => !!getState().activeNote,
       run: async () => {
@@ -458,8 +467,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'note.export-pdf',
-      title: 'Export Note as PDF…',
-      category: 'Note',
+      title: tr('editor.exportNoteAsPDF'),
+      category: tr('editor.note'),
       shortcut: shortcut('global.exportNotePdf'),
       keywords: 'save print pdf export',
       when: () =>
@@ -472,8 +481,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'note.export-docx',
-      title: 'Export Note as Word Document…',
-      category: 'Note',
+      title: tr('editor.exportNoteAsWordDocument'),
+      category: tr('editor.note'),
       keywords: 'save word docx doc export office editable',
       // Desktop-only: the serializer embeds local images from the main
       // process, which the web app has no access to.
@@ -488,8 +497,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'note.copy-path',
-      title: 'Copy Note Path',
-      category: 'Note',
+      title: tr('editor.copyNotePath'),
+      category: tr('editor.note'),
       keywords: 'clipboard relative vault',
       when: () => !!getState().activeNote,
       run: async () => {
@@ -500,8 +509,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'note.copy-absolute-path',
-      title: `Copy Note ${pathLabel()}`,
-      category: 'Note',
+      title: tr('editor.copyNote0', {0: pathLabel()}),
+      category: tr('editor.note'),
       keywords: 'clipboard full system file server path',
       when: () => !!getState().activeNote && !!getState().vault?.root,
       run: async () => {
@@ -519,8 +528,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'folder.copy-path',
-      title: 'Copy Current Folder Path',
-      category: 'Folder',
+      title: tr('editor.copyCurrentFolderPath'),
+      category: tr('editor.folder'),
       keywords: 'clipboard relative vault',
       when: () => {
         const v = getState().view
@@ -535,8 +544,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'folder.copy-absolute-path',
-      title: `Copy Current Folder ${pathLabel()}`,
-      category: 'Folder',
+      title: tr('editor.copyCurrentFolder0', {0: pathLabel()}),
+      category: tr('editor.folder'),
       keywords: 'clipboard full system file server path',
       when: () => {
         const s = getState()
@@ -554,8 +563,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'note.reveal',
-      title: 'Reveal Note in File Manager',
-      category: 'Note',
+      title: tr('editor.revealNoteInFileManager'),
+      category: tr('editor.note'),
       when: () =>
         !!getState().activeNote &&
         getState().workspaceMode !== 'remote' &&
@@ -567,8 +576,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'note.float',
-      title: 'Open in Floating Window',
-      category: 'Note',
+      title: tr('editor.openInFloatingWindow'),
+      category: tr('editor.note'),
       keywords: 'popout window detach',
       when: () => !!getState().activeNote,
       run: async () => {
@@ -578,8 +587,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'note.move',
-      title: 'Move Note to Folder…',
-      category: 'Note',
+      title: tr('editor.moveNoteToFolder'),
+      category: tr('editor.note'),
       keywords: 'move mv relocate folder archive inbox',
       when: () => !!getState().activeNote,
       run: async () => {
@@ -628,8 +637,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
   cmds.push(
     {
       id: 'tab.close',
-      title: 'Close Tab',
-      category: 'Tabs',
+      title: tr('editor.closeTab'),
+      category: tr('editor.tabs'),
       // In Vim mode the Mod+W binding resolves to Ctrl+W on Linux/Windows, which
       // is the pane-command prefix — not close-tab — so showing it is misleading
       // (#242). Vim closes the tab with `:q` (→ closeActiveNote), matching how
@@ -640,8 +649,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'tab.reopen',
-      title: 'Reopen Closed Tab',
-      category: 'Tabs',
+      title: tr('editor.reopenClosedTab'),
+      category: tr('editor.tabs'),
       keywords: 'restore last undo closed reopen',
       shortcut: shortcut('global.reopenClosedTab'),
       when: () => getState().closedTabStack.length > 0,
@@ -649,8 +658,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'tab.next',
-      title: 'Next Tab',
-      category: 'Tabs',
+      title: tr('editor.nextTab'),
+      category: tr('editor.tabs'),
       shortcut: shortcut('tabs.next'),
       keywords: 'cycle switch right gt ctrl+tab',
       when: () => {
@@ -661,8 +670,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'tab.previous',
-      title: 'Previous Tab',
-      category: 'Tabs',
+      title: tr('editor.previousTab'),
+      category: tr('editor.tabs'),
       shortcut: shortcut('tabs.previous'),
       keywords: 'cycle switch left gT back ctrl+shift+tab',
       when: () => {
@@ -673,8 +682,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'tab.pin',
-      title: isActiveTabPinned() ? 'Unpin Tab' : 'Pin Tab',
-      category: 'Tabs',
+      title: isActiveTabPinned() ? tr('editor.unpinTab') : tr('editor.pinTab'),
+      category: tr('editor.tabs'),
       keywords: 'stick sticky',
       when: () => !!getState().activeNote,
       run: () => {
@@ -684,8 +693,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'tab.close-others',
-      title: 'Close Other Tabs in Pane',
-      category: 'Tabs',
+      title: tr('editor.closeOtherTabsInPane'),
+      category: tr('editor.tabs'),
       keywords: 'only siblings keep current close others',
       when: () => (getActiveTabContext()?.closableOthers.length ?? 0) > 0,
       run: async () => {
@@ -698,8 +707,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'tab.close-right',
-      title: 'Close Tabs to the Right',
-      category: 'Tabs',
+      title: tr('editor.closeTabsToTheRight'),
+      category: tr('editor.tabs'),
       keywords: 'siblings later right side close',
       when: () => (getActiveTabContext()?.closableRight.length ?? 0) > 0,
       run: async () => {
@@ -712,8 +721,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'tab.menu',
-      title: 'Open Active Tab Menu',
-      category: 'Tabs',
+      title: tr('editor.openActiveTabMenu'),
+      category: tr('editor.tabs'),
       shortcut: 'Shift+F10',
       keywords: 'context menu right click active tab',
       when: () => !!getActiveTabMenuTarget(),
@@ -724,8 +733,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'tab.buffers',
-      title: 'Open Buffer Switcher…',
-      category: 'Tabs',
+      title: tr('editor.openBufferSwitcher'),
+      category: tr('editor.tabs'),
       shortcut: getState().vimMode ? leaderShortcut('vim.leaderOpenBuffers') : undefined,
       keywords: 'buffers hidden tabs switch list vim leader',
       when: () => {
@@ -737,8 +746,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'nav.outline',
-      title: 'Open Note Outline…',
-      category: 'Navigation',
+      title: tr('editor.openNoteOutline'),
+      category: tr('editor.navigation'),
       shortcut: getState().vimMode ? leaderShortcut('vim.leaderNoteOutline') : undefined,
       keywords: 'outline headings toc jump toc table of contents leader',
       when: () => !!getState().activeNote,
@@ -746,8 +755,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'view.outline-panel',
-      title: 'Toggle Outline Panel',
-      category: 'View',
+      title: tr('editor.toggleOutlinePanel'),
+      category: tr('editor.view'),
       shortcut: shortcut('global.toggleOutlinePanel'),
       keywords: 'outline panel sidebar right headings',
       when: () => !!getState().activeNote,
@@ -757,8 +766,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'view.comments-panel',
-      title: 'Toggle Comments Panel',
-      category: 'View',
+      title: tr('editor.toggleCommentsPanel'),
+      category: tr('editor.view'),
       shortcut: shortcut('global.toggleCommentsPanel'),
       keywords: 'comments annotations discussion margin review',
       when: () => !!getState().activeNote,
@@ -768,8 +777,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'editor.add-comment',
-      title: 'Add Comment to Selection',
-      category: 'Editor',
+      title: tr('editor.addCommentToSelection'),
+      category: tr('settings.editor'),
       shortcut: shortcut('global.addComment'),
       keywords: 'comment annotate selection note review',
       when: () => !!getState().activeNote,
@@ -779,8 +788,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'view.calendar-panel',
-      title: 'Toggle Calendar Panel',
-      category: 'View',
+      title: tr('editor.toggleCalendarPanel'),
+      category: tr('editor.view'),
       shortcut: getState().vimMode ? leaderShortcut('vim.leaderCalendar') : undefined,
       keywords: 'calendar daily weekly date navigate month week',
       // The calendar attaches to a note in the pane, so it's unavailable in the
@@ -792,8 +801,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'view.close-right-panel',
-      title: 'Close Right Panel',
-      category: 'View',
+      title: tr('editor.closeRightPanel'),
+      category: tr('editor.view'),
       keywords: 'close hide dismiss right panel pane connections comments outline calendar',
       when: () => !!getState().activeNote,
       run: () => {
@@ -802,8 +811,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'view.mode.edit',
-      title: 'Switch to Edit Mode',
-      category: 'View',
+      title: tr('editor.switchToEditMode'),
+      category: tr('editor.view'),
       shortcut: shortcut('global.modeEdit'),
       keywords: 'editor writing raw markdown pane mode toolbar editmode',
       when: () => !!getState().activeNote,
@@ -811,8 +820,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'view.mode.split',
-      title: 'Switch to Split Mode',
-      category: 'View',
+      title: tr('editor.switchToSplitMode'),
+      category: tr('editor.view'),
       shortcut: shortcut('global.modeSplit'),
       keywords: 'editor preview side by side pane mode toolbar splitmode',
       when: () => !!getState().activeNote,
@@ -820,8 +829,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'view.mode.preview',
-      title: 'Switch to Preview Mode',
-      category: 'View',
+      title: tr('editor.switchToPreviewMode'),
+      category: tr('editor.view'),
       shortcut: shortcut('global.modePreview'),
       keywords: 'reading rendered markdown pane mode toolbar previewmode',
       when: () => !!getState().activeNote,
@@ -829,8 +838,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'view.zoom.in',
-      title: 'Zoom In',
-      category: 'View',
+      title: tr('editor.zoomIn'),
+      category: tr('editor.view'),
       shortcut: shortcut('global.zoomIn'),
       keywords: 'bigger larger scale ui app browser',
       run: async () => {
@@ -839,8 +848,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'view.zoom.out',
-      title: 'Zoom Out',
-      category: 'View',
+      title: tr('editor.zoomOut'),
+      category: tr('editor.view'),
       shortcut: shortcut('global.zoomOut'),
       keywords: 'smaller decrease scale ui app browser',
       run: async () => {
@@ -849,8 +858,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'view.zoom.reset',
-      title: 'Reset Zoom',
-      category: 'View',
+      title: tr('editor.resetZoom'),
+      category: tr('editor.view'),
       shortcut: shortcut('global.zoomReset'),
       keywords: 'actual size normal reset scale ui app browser',
       run: async () => {
@@ -859,8 +868,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'app.check-updates',
-      title: 'Check for Updates…',
-      category: 'App',
+      title: tr('editor.checkForUpdates'),
+      category: tr('editor.app'),
       keywords: 'update updates upgrade version release github',
       run: async () => {
         await window.zen.checkForAppUpdatesWithUi()
@@ -868,44 +877,44 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'app.website',
-      title: 'Open ZenNotes Website',
-      category: 'App',
+      title: tr('editor.openZenNotesWebsite'),
+      category: tr('editor.app'),
       keywords: 'homepage website docs learn',
       run: () => openExternal(APP_WEBSITE_URL)
     },
     {
       id: 'app.discord',
-      title: 'Join ZenNotes Discord',
-      category: 'App',
+      title: tr('editor.joinZenNotesDiscord'),
+      category: tr('editor.app'),
       keywords: 'community chat support server discord',
       run: () => openExternal(APP_DISCORD_URL)
     },
     {
       id: 'app.github',
-      title: 'Open GitHub Repository',
-      category: 'App',
+      title: tr('editor.openGitHubRepository'),
+      category: tr('editor.app'),
       keywords: 'github source repository code',
       run: () => openExternal(APP_REPOSITORY_URL)
     },
     {
       id: 'app.release',
-      title: 'View Latest Release',
-      category: 'App',
+      title: tr('editor.viewLatestRelease'),
+      category: tr('editor.app'),
       keywords: 'release download changelog latest',
       run: () => openExternal(APP_RELEASES_URL)
     },
     {
       id: 'app.whatsNew',
-      title: 'What’s New in ZenNotes',
-      category: 'App',
+      title: tr('editor.whatSNewInZenNotes'),
+      category: tr('editor.app'),
       keywords: "whats what's new release notes changelog update announcement",
       when: () => window.zen.getAppInfo().runtime === 'desktop',
       run: () => void getState().openWhatsNew()
     },
     {
       id: 'app.hideToTray',
-      title: 'Hide Window to Tray',
-      category: 'App',
+      title: tr('editor.hideWindowToTray'),
+      category: tr('editor.app'),
       keywords: 'tray menu bar background hide window close minimize keep running',
       shortcut: getState().vimMode ? leaderShortcut('vim.leaderHideToTray') : undefined,
       when: () =>
@@ -914,23 +923,23 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'app.quit',
-      title: 'Quit ZenNotes',
-      category: 'App',
+      title: tr('editor.quitZenNotes'),
+      category: tr('editor.app'),
       keywords: 'quit exit close app tray background stop',
       when: () => window.zen.getAppInfo().runtime === 'desktop' && !!window.zen.quitApp,
       run: () => window.zen.quitApp?.()
     },
     {
       id: 'app.report-issue',
-      title: 'Report an Issue',
-      category: 'App',
+      title: tr('editor.reportAnIssue'),
+      category: tr('editor.app'),
       keywords: 'bug issue github feedback problem',
       run: () => openExternal(APP_ISSUES_URL)
     },
     {
       id: 'fold.heading',
-      title: 'Fold Heading or List Item at Cursor',
-      category: 'Editor',
+      title: tr('editor.foldHeadingOrListItemAtCursor'),
+      category: tr('settings.editor'),
       shortcut: shortcut('vim.foldCurrent'),
       keywords: 'collapse fold heading section list item task bullet children callout',
       when: () => !!getState().editorViewRef && !!getState().activeNote,
@@ -938,8 +947,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'fold.unfold-heading',
-      title: 'Unfold Heading or List Item at Cursor',
-      category: 'Editor',
+      title: tr('editor.unfoldHeadingOrListItemAtCursor'),
+      category: tr('settings.editor'),
       shortcut: shortcut('vim.unfoldCurrent'),
       keywords: 'expand unfold heading section list item task bullet children callout',
       when: () => !!getState().editorViewRef && !!getState().activeNote,
@@ -947,8 +956,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'fold.all',
-      title: 'Fold All Headings and Lists',
-      category: 'Editor',
+      title: tr('editor.foldAllHeadingsAndLists'),
+      category: tr('settings.editor'),
       shortcut: shortcut('vim.foldAll'),
       keywords: 'collapse fold all every heading list item task outline callout',
       when: () => !!getState().editorViewRef && !!getState().activeNote,
@@ -956,8 +965,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'fold.unfold-all',
-      title: 'Unfold All Headings and Lists',
-      category: 'Editor',
+      title: tr('editor.unfoldAllHeadingsAndLists'),
+      category: tr('settings.editor'),
       shortcut: shortcut('vim.unfoldAll'),
       keywords: 'expand unfold all every reset heading list item task outline callout',
       when: () => !!getState().editorViewRef && !!getState().activeNote,
@@ -965,8 +974,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'task.forward',
-      title: 'Forward Task to Note…',
-      category: 'Editor',
+      title: tr('editor.forwardTaskToNote'),
+      category: tr('settings.editor'),
       keywords: 'forward task move migrate rollover bullet journal due',
       when: () => {
         const view = getState().editorViewRef
@@ -977,7 +986,7 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
         if (!view) return
         const task = taskAtEditorCursor(view)
         if (!task) {
-          window.alert('Put the cursor on a task line to forward it.')
+          window.alert(tr('editor.putTheCursorOnATaskLine'))
           return
         }
         await forwardTaskWithPicker(task)
@@ -985,8 +994,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'task.start',
-      title: 'Mark Task In Progress',
-      category: 'Editor',
+      title: tr('editor.markTaskInProgress'),
+      category: tr('settings.editor'),
       keywords: 'start begin task in progress doing wip partial half started',
       when: () => {
         const view = getState().editorViewRef
@@ -997,7 +1006,7 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
         if (!view) return
         const task = taskAtEditorCursor(view)
         if (!task) {
-          window.alert('Put the cursor on a task line to mark it in progress.')
+          window.alert(tr('editor.putTheCursorOnATaskLine'))
           return
         }
         await getState().startTaskFromList(task)
@@ -1005,8 +1014,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'task.cancel',
-      title: 'Cancel Task',
-      category: 'Editor',
+      title: tr('editor.cancelTask'),
+      category: tr('settings.editor'),
       keywords: 'cancel task abandon drop dropped scrap wontfix strike',
       when: () => {
         const view = getState().editorViewRef
@@ -1017,7 +1026,7 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
         if (!view) return
         const task = taskAtEditorCursor(view)
         if (!task) {
-          window.alert('Put the cursor on a task line to cancel it.')
+          window.alert(tr('editor.putTheCursorOnATaskLine'))
           return
         }
         await getState().cancelTaskFromList(task)
@@ -1025,8 +1034,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'editor.link-popover',
-      title: 'Open Link Popover',
-      category: 'Editor',
+      title: tr('editor.openLinkPopover'),
+      category: tr('settings.editor'),
       shortcut: getState().vimMode
         ? [shortcut('vim.linkPopover'), shortcut('editor.linkPopover')].filter(Boolean).join(' / ')
         : shortcut('editor.linkPopover'),
@@ -1038,14 +1047,14 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
         // The palette took focus; the cursor the popover reads is the
         // editor's, which it kept.
         if (!openLinkPopoverAtCursor(view)) {
-          window.alert('Put the cursor on a [[wikilink]] to open its note in the link popover.')
+          window.alert(tr('editor.putTheCursorOnAWikilinkTo'))
         }
       }
     },
     {
       id: 'task.toggle-checkbox',
-      title: 'Toggle Checkbox',
-      category: 'Editor',
+      title: tr('editor.toggleCheckbox'),
+      category: tr('settings.editor'),
       shortcut: shortcut('editor.toggleCheckbox'),
       keywords: 'toggle checkbox task check uncheck line todo checklist convert done',
       when: () => !!getState().editorViewRef && !!getState().activeNote,
@@ -1056,8 +1065,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'editor.reflow-paragraph',
-      title: 'Reflow Paragraph',
-      category: 'Editor',
+      title: tr('editor.reflowParagraph'),
+      category: tr('settings.editor'),
       shortcut: shortcut('editor.reflowParagraph'),
       keywords: 'reflow join lines unwrap hard wrap word wrap format paragraph gq fill',
       when: () => !!getState().editorViewRef && !!getState().activeNote,
@@ -1070,8 +1079,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'database.create-record-pages',
-      title: 'Create Pages for All Records',
-      category: 'Database',
+      title: tr('editor.createPagesForAllRecords'),
+      category: tr('editor.database'),
       shortcut: getState().vimMode ? 'O' : undefined,
       keywords: 'database base records rows pages notes link wikilink bulk all csv',
       when: () => {
@@ -1086,8 +1095,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'table.to-database',
-      title: 'Convert Table to Database…',
-      category: 'Editor',
+      title: tr('editor.convertTableToDatabase'),
+      category: tr('settings.editor'),
       shortcut: getState().vimMode
         ? chord('vim.leaderPrefix', 'vim.leaderNoteActions', 'vim.leaderTableToDatabase')
         : undefined,
@@ -1104,8 +1113,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'editor.copy-link',
-      title: 'Copy Link Under Cursor',
-      category: 'Editor',
+      title: tr('editor.copyLinkUnderCursor'),
+      category: tr('settings.editor'),
       keywords: 'copy link url email address clipboard gy',
       when: () => !!getState().editorViewRef && !!getState().activeNote,
       run: () => {
@@ -1117,8 +1126,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'editor.resize-image',
-      title: 'Resize Image…',
-      category: 'Editor',
+      title: tr('editor.resizeImage'),
+      category: tr('settings.editor'),
       keywords: 'image picture width size resize embed px hint shrink grow',
       when: () => !!getState().editorViewRef && !!getState().activeNote,
       run: async () => {
@@ -1129,24 +1138,24 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'nav.back',
-      title: 'Go Back',
-      category: 'Tabs',
+      title: tr('editor.goBack'),
+      category: tr('editor.tabs'),
       shortcut: shortcut('vim.historyBack'),
       keywords: 'history previous',
       run: () => getState().jumpToPreviousNote()
     },
     {
       id: 'nav.forward',
-      title: 'Go Forward',
-      category: 'Tabs',
+      title: tr('editor.goForward'),
+      category: tr('editor.tabs'),
       shortcut: shortcut('vim.historyForward'),
       keywords: 'history next',
       run: () => getState().jumpToNextNote()
     },
     {
       id: 'nav.toggle-recent',
-      title: 'Switch to Previous Note',
-      category: 'Tabs',
+      title: tr('editor.switchToPreviousNote'),
+      category: tr('editor.tabs'),
       shortcut: shortcut('global.toggleRecentNote'),
       keywords: 'recent last previous alternate toggle switch note',
       run: () => getState().toggleRecentNote()
@@ -1157,8 +1166,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
   cmds.push(
     {
       id: 'split.right',
-      title: 'Split Right',
-      category: 'Panes',
+      title: tr('editor.splitRight'),
+      category: tr('editor.panes'),
       shortcut: ':vsplit',
       keywords: 'vsplit vertical',
       when: () => !!getState().selectedPath,
@@ -1175,8 +1184,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'split.down',
-      title: 'Split Down',
-      category: 'Panes',
+      title: tr('editor.splitDown'),
+      category: tr('editor.panes'),
       shortcut: ':split',
       keywords: 'split horizontal',
       when: () => !!getState().selectedPath,
@@ -1193,8 +1202,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'pane.focus.left',
-      title: 'Focus Pane Left',
-      category: 'Panes',
+      title: tr('editor.focusPaneLeft'),
+      category: tr('editor.panes'),
       shortcut: paneShortcut('vim.paneFocusLeft'),
       run: () => {
         focusPaneInDirection('h')
@@ -1202,8 +1211,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'pane.focus.down',
-      title: 'Focus Pane Below',
-      category: 'Panes',
+      title: tr('editor.focusPaneBelow'),
+      category: tr('editor.panes'),
       shortcut: paneShortcut('vim.paneFocusDown'),
       run: () => {
         focusPaneInDirection('j')
@@ -1211,8 +1220,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'pane.focus.up',
-      title: 'Focus Pane Above',
-      category: 'Panes',
+      title: tr('editor.focusPaneAbove'),
+      category: tr('editor.panes'),
       shortcut: paneShortcut('vim.paneFocusUp'),
       run: () => {
         focusPaneInDirection('k')
@@ -1220,8 +1229,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'pane.focus.right',
-      title: 'Focus Pane Right',
-      category: 'Panes',
+      title: tr('editor.focusPaneRight'),
+      category: tr('editor.panes'),
       shortcut: paneShortcut('vim.paneFocusRight'),
       run: () => {
         focusPaneInDirection('l')
@@ -1233,16 +1242,16 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
   cmds.push(
     {
       id: 'nav.search',
-      title: 'Search Notes…',
-      category: 'Go',
+      title: tr('editor.searchNotes'),
+      category: tr('editor.go'),
       shortcut: searchShortcut(),
       keywords: 'find open cmd+f ctrl+f leader',
       run: () => getState().setSearchOpen(true)
     },
     {
       id: 'nav.search-text',
-      title: 'Search Text in Vault…',
-      category: 'Go',
+      title: tr('editor.searchTextInVault'),
+      category: tr('editor.go'),
       shortcut: getState().vimMode ? leaderShortcut('vim.leaderSearchVaultText') : undefined,
       keywords: 'grep live grep telescope fuzzy content body line text vault',
       run: () => {
@@ -1253,42 +1262,42 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'nav.folder.quick',
-      title: `Go to ${labels().quick}`,
-      category: 'Go',
+      title: tr('editor.goTo0', {0: labels().quick}),
+      category: tr('editor.go'),
       keywords: 'quick scratch',
       run: () => getState().setView({ kind: 'folder', folder: 'quick', subpath: '' })
     },
     {
       id: 'nav.folder.inbox',
-      title: `Go to ${labels().inbox}`,
-      category: 'Go',
+      title: tr('editor.goTo0', {0: labels().inbox}),
+      category: tr('editor.go'),
       run: () => getState().setView({ kind: 'folder', folder: 'inbox', subpath: '' })
     },
     {
       id: 'nav.folder.archive',
-      title: `Go to ${labels().archive}`,
-      category: 'Go',
+      title: tr('editor.goTo0', {0: labels().archive}),
+      category: tr('editor.go'),
       keywords: 'archive archived storage',
       run: () => getState().openArchiveView()
     },
     {
       id: 'nav.folder.trash',
-      title: `Go to ${labels().trash}`,
-      category: 'Go',
+      title: tr('editor.goTo0', {0: labels().trash}),
+      category: tr('editor.go'),
       keywords: 'trash deleted restore bin',
       run: () => getState().openTrashView()
     },
     {
       id: 'nav.assets',
-      title: 'Go to Files',
-      category: 'Go',
+      title: tr('editor.goToFiles'),
+      category: tr('editor.go'),
       keywords: 'assets files images',
       run: () => getState().setView({ kind: 'assets' })
     },
     {
       id: 'nav.focus.sidebar',
-      title: 'Focus Sidebar',
-      category: 'Go',
+      title: tr('editor.focusSidebar'),
+      category: tr('editor.go'),
       run: () => {
         const st = getState()
         if (!st.sidebarOpen) st.toggleSidebar()
@@ -1301,8 +1310,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'nav.focus.editor',
-      title: 'Focus Editor',
-      category: 'Go',
+      title: tr('editor.focusEditor'),
+      category: tr('editor.go'),
       run: () => {
         const st = getState()
         st.setFocusedPanel('editor')
@@ -1315,8 +1324,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
   cmds.push(
     {
       id: 'view.tasks',
-      title: `Open ${labels().tasks}`,
-      category: 'View',
+      title: tr('editor.open0', {0: labels().tasks}),
+      category: tr('editor.view'),
       shortcut: ':tasks',
       keywords: 'tasks todo checklist due waiting done vault',
       when: () => !isTasksViewActive(getState()),
@@ -1324,8 +1333,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'view.workflows',
-      title: 'Open Workflows',
-      category: 'View',
+      title: tr('editor.openWorkflows'),
+      category: tr('editor.view'),
       shortcut: ':workflows',
       keywords: 'workflow automation pipeline graph canvas nodes run dry',
       // Hidden entirely when the feature is switched off in Settings, so the
@@ -1335,8 +1344,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'view.atlas',
-      title: 'Open Atlas',
-      category: 'View',
+      title: tr('editor.openAtlas'),
+      category: tr('editor.view'),
       shortcut: leaderShortcut('vim.leaderAtlas'),
       keywords: 'atlas map graph vault visualize notes links regions sky 3d',
       // Hidden entirely when the feature is switched off in Settings
@@ -1345,8 +1354,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'view.unresolved-links',
-      title: 'Open Unresolved Links',
-      category: 'View',
+      title: tr('editor.openUnresolvedLinks'),
+      category: tr('editor.view'),
       shortcut: getState().vimMode ? leaderShortcut('vim.leaderUnresolvedLinks') : ':unresolved',
       keywords:
         'unresolved links missing broken dangling wikilinks notes to write later create orphan dead',
@@ -1355,8 +1364,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'view.tags',
-      title: 'Open Tags',
-      category: 'View',
+      title: tr('editor.openTags'),
+      category: tr('editor.view'),
       shortcut: ':tag',
       keywords: 'tags browse filter vault',
       when: () => !isTagsViewActive(getState()),
@@ -1364,15 +1373,15 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'view.toggle.sidebar',
-      title: 'Toggle Sidebar',
-      category: 'View',
+      title: tr('editor.toggleSidebar'),
+      category: tr('editor.view'),
       shortcut: shortcut('global.toggleSidebar'),
       run: () => getState().toggleSidebar()
     },
     {
       id: 'view.toggle.connections',
-      title: 'Toggle Connections Panel',
-      category: 'View',
+      title: tr('editor.toggleConnectionsPanel'),
+      category: tr('editor.view'),
       shortcut: shortcut('global.toggleConnections'),
       run: () => {
         window.dispatchEvent(new Event('zen:toggle-connections'))
@@ -1380,8 +1389,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'view.toggle.note-list',
-      title: 'Toggle Note List Column',
-      category: 'View',
+      title: tr('editor.toggleNoteListColumn'),
+      category: tr('editor.view'),
       keywords: 'middle pane list browser',
       when: () => !getState().unifiedSidebar,
       run: () => getState().toggleNoteList()
@@ -1389,9 +1398,9 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     {
       id: 'view.content-align',
       title: getState().contentAlign === 'center'
-        ? 'Align Content Left'
-        : 'Center Content',
-      category: 'View',
+        ? tr('editor.alignContentLeft')
+        : tr('editor.centerContent'),
+      category: tr('editor.view'),
       keywords: 'align center left width reading',
       run: () =>
         getState().setContentAlign(
@@ -1400,56 +1409,56 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'view.sort.name-asc',
-      title: 'Sort Notes: Name (A → Z)',
-      category: 'View',
+      title: tr('editor.sortNotesNameAZ'),
+      category: tr('editor.view'),
       keywords: 'alphabetical order',
       when: () => getState().noteSortOrder !== 'name-asc',
       run: () => getState().setNoteSortOrder('name-asc')
     },
     {
       id: 'view.sort.name-desc',
-      title: 'Sort Notes: Name (Z → A)',
-      category: 'View',
+      title: tr('editor.sortNotesNameZA'),
+      category: tr('editor.view'),
       keywords: 'alphabetical order reverse',
       when: () => getState().noteSortOrder !== 'name-desc',
       run: () => getState().setNoteSortOrder('name-desc')
     },
     {
       id: 'view.sort.updated-desc',
-      title: 'Sort Notes: Updated (Newest First)',
-      category: 'View',
+      title: tr('editor.sortNotesUpdatedNewestFirst'),
+      category: tr('editor.view'),
       keywords: 'date recent time modified',
       when: () => getState().noteSortOrder !== 'updated-desc',
       run: () => getState().setNoteSortOrder('updated-desc')
     },
     {
       id: 'view.sort.updated-asc',
-      title: 'Sort Notes: Updated (Oldest First)',
-      category: 'View',
+      title: tr('editor.sortNotesUpdatedOldestFirst'),
+      category: tr('editor.view'),
       keywords: 'date time modified',
       when: () => getState().noteSortOrder !== 'updated-asc',
       run: () => getState().setNoteSortOrder('updated-asc')
     },
     {
       id: 'view.sort.created-desc',
-      title: 'Sort Notes: Created (Newest First)',
-      category: 'View',
+      title: tr('editor.sortNotesCreatedNewestFirst'),
+      category: tr('editor.view'),
       keywords: 'date added',
       when: () => getState().noteSortOrder !== 'created-desc',
       run: () => getState().setNoteSortOrder('created-desc')
     },
     {
       id: 'view.sort.created-asc',
-      title: 'Sort Notes: Created (Oldest First)',
-      category: 'View',
+      title: tr('editor.sortNotesCreatedOldestFirst'),
+      category: tr('editor.view'),
       keywords: 'date added reverse',
       when: () => getState().noteSortOrder !== 'created-asc',
       run: () => getState().setNoteSortOrder('created-asc')
     },
     {
       id: 'view.sort.manual',
-      title: 'Sort Notes: Manual',
-      category: 'View',
+      title: tr('editor.sortNotesManual'),
+      category: tr('editor.view'),
       keywords: 'none drag order',
       when: () => getState().noteSortOrder !== 'none',
       run: () => getState().setNoteSortOrder('none')
@@ -1457,9 +1466,9 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     {
       id: 'view.group-by-kind',
       title: getState().groupByKind
-        ? 'Ungroup Notes by Kind'
-        : 'Group Notes by Kind',
-      category: 'View',
+        ? tr('editor.ungroupNotesByKind')
+        : tr('editor.groupNotesByKind'),
+      category: tr('editor.view'),
       keywords: 'folders notes split section',
       run: () => getState().setGroupByKind(!getState().groupByKind)
     },
@@ -1467,9 +1476,9 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
       id: 'view.focus-mode',
       title: (() => {
         const st = getState()
-        return st.zenMode ? 'Exit Zen Mode' : 'Enter Zen Mode'
+        return st.zenMode ? tr('editor.exitZenMode') : tr('editor.enterZenMode')
       })(),
-      category: 'View',
+      category: tr('editor.view'),
       shortcut: shortcut('global.toggleZenMode'),
       keywords: 'zn distraction-free focus',
       run: () => {
@@ -1479,28 +1488,28 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'view.dark-sidebar',
-      title: getState().darkSidebar ? 'Light Sidebar' : 'Dark Sidebar',
-      category: 'View',
+      title: getState().darkSidebar ? tr('editor.lightSidebar') : tr('editor.darkSidebar'),
+      category: tr('editor.view'),
       run: () => getState().setDarkSidebar(!getState().darkSidebar)
     },
     {
       id: 'view.line-numbers.off',
-      title: 'Line Numbers: Off',
-      category: 'View',
+      title: tr('editor.lineNumbersOff'),
+      category: tr('editor.view'),
       when: () => getState().lineNumberMode !== 'off',
       run: () => getState().setLineNumberMode('off')
     },
     {
       id: 'view.line-numbers.absolute',
-      title: 'Line Numbers: Absolute',
-      category: 'View',
+      title: tr('editor.lineNumbersAbsolute'),
+      category: tr('editor.view'),
       when: () => getState().lineNumberMode !== 'absolute',
       run: () => getState().setLineNumberMode('absolute')
     },
     {
       id: 'view.line-numbers.relative',
-      title: 'Line Numbers: Relative',
-      category: 'View',
+      title: tr('editor.lineNumbersRelative'),
+      category: tr('editor.view'),
       when: () => getState().lineNumberMode !== 'relative',
       run: () => getState().setLineNumberMode('relative')
     }
@@ -1511,9 +1520,9 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     id: 'view.kanban-card-sort',
     title:
       getState().kanbanCardSort === 'due'
-        ? 'Kanban: Order Cards Manually'
-        : 'Kanban: Order Cards by Due Date',
-    category: 'View',
+        ? tr('editor.kanbanOrderCardsManually')
+        : tr('editor.kanbanOrderCardsByDueDate'),
+    category: tr('editor.view'),
     keywords: 'tasks board sort due date deadline order cards columns manual',
     run: () => getState().setKanbanCardSort(getState().kanbanCardSort === 'due' ? 'manual' : 'due')
   })
@@ -1523,9 +1532,9 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     id: 'view.tasks-list-order',
     title:
       getState().tasksListOrder === 'priority'
-        ? 'Tasks: Order List by Note Order'
-        : 'Tasks: Order List by Priority',
-    category: 'View',
+        ? tr('editor.tasksOrderListByNoteOrder')
+        : tr('editor.tasksOrderListByPriority'),
+    category: tr('editor.view'),
     keywords: 'tasks list sort priority high order note line',
     run: () =>
       getState().setTasksListOrder(getState().tasksListOrder === 'priority' ? 'note' : 'priority')
@@ -1538,7 +1547,7 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     cmds.push({
       id: `tasks.savedFilter.${name}`,
       title: `${labels().tasks}: ${name}`,
-      category: 'View',
+      category: tr('editor.view'),
       keywords: `saved filter tasks ${query}`,
       run: async () => {
         if (!isTasksViewActive(getState())) await getState().openTasksView()
@@ -1551,69 +1560,69 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
   cmds.push(
     {
       id: 'editor.vim.toggle',
-      title: getState().vimMode ? 'Disable Vim Mode' : 'Enable Vim Mode',
-      category: 'Editor',
+      title: getState().vimMode ? tr('editor.disableVimMode') : tr('editor.enableVimMode'),
+      category: tr('settings.editor'),
       run: () => getState().setVimMode(!getState().vimMode)
     },
     {
       id: 'editor.completed-task.none',
-      title: 'Completed Tasks: No Style',
-      category: 'Editor',
+      title: tr('editor.completedTasksNoStyle'),
+      category: tr('settings.editor'),
       when: () => getState().completedTaskStyle !== 'none',
       run: () => getState().setCompletedTaskStyle('none')
     },
     {
       id: 'editor.completed-task.strikethrough',
-      title: 'Completed Tasks: Strikethrough',
-      category: 'Editor',
+      title: tr('editor.completedTasksStrikethrough'),
+      category: tr('settings.editor'),
       when: () => getState().completedTaskStyle !== 'strikethrough',
       run: () => getState().setCompletedTaskStyle('strikethrough')
     },
     {
       id: 'editor.completed-task.gray',
-      title: 'Completed Tasks: Gray',
-      category: 'Editor',
+      title: tr('editor.completedTasksGray'),
+      category: tr('settings.editor'),
       when: () => getState().completedTaskStyle !== 'gray',
       run: () => getState().setCompletedTaskStyle('gray')
     },
     {
       id: 'editor.completed-task.gray-strikethrough',
-      title: 'Completed Tasks: Strikethrough + Gray',
-      category: 'Editor',
+      title: tr('editor.completedTasksStrikethroughGray'),
+      category: tr('settings.editor'),
       when: () => getState().completedTaskStyle !== 'gray-strikethrough',
       run: () => getState().setCompletedTaskStyle('gray-strikethrough')
     },
     {
       id: 'editor.which-key.toggle',
       title: getState().whichKeyHints
-        ? 'Disable Leader Key Hints'
-        : 'Enable Leader Key Hints',
-      category: 'Editor',
+        ? tr('editor.disableLeaderKeyHints')
+        : tr('editor.enableLeaderKeyHints'),
+      category: tr('settings.editor'),
       keywords: 'which-key leader space hints overlay vim',
       when: () => getState().vimMode,
       run: () => getState().setWhichKeyHints(!getState().whichKeyHints)
     },
     {
       id: 'editor.live-preview.toggle',
-      title: getState().livePreview ? 'Disable Live Preview' : 'Enable Live Preview',
-      category: 'Editor',
+      title: getState().livePreview ? tr('editor.disableLivePreview') : tr('editor.enableLivePreview'),
+      category: tr('settings.editor'),
       keywords: 'decoration inline',
       run: () => getState().setLivePreview(!getState().livePreview)
     },
     {
       id: 'editor.harper.toggle',
       title: getState().harperEnabled
-        ? 'Disable Grammar and Spelling with Harper'
-        : 'Enable Grammar and Spelling with Harper',
-      category: 'Editor',
+        ? tr('editor.disableGrammarAndSpellingWithHarper')
+        : tr('editor.enableGrammarAndSpellingWithHarper'),
+      category: tr('settings.editor'),
       keywords: 'harper grammar spelling spell check lint',
       when: () => harperSupported(),
       run: () => getState().setHarperEnabled(!getState().harperEnabled)
     },
     {
       id: 'editor.harper.next',
-      title: 'Harper: Next Suggestion',
-      category: 'Editor',
+      title: tr('editor.harperNextSuggestion'),
+      category: tr('settings.editor'),
       keywords: 'harper grammar spelling',
       when: () => harperSupported() && getState().harperEnabled && !!getState().editorViewRef,
       run: () => {
@@ -1623,8 +1632,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'editor.harper.previous',
-      title: 'Harper: Previous Suggestion',
-      category: 'Editor',
+      title: tr('editor.harperPreviousSuggestion'),
+      category: tr('settings.editor'),
       keywords: 'harper grammar spelling',
       when: () => harperSupported() && getState().harperEnabled && !!getState().editorViewRef,
       run: () => {
@@ -1634,8 +1643,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'editor.harper.suggest',
-      title: 'Harper: Show Suggestions at Cursor',
-      category: 'Editor',
+      title: tr('editor.harperShowSuggestionsAtCursor'),
+      category: tr('settings.editor'),
       keywords: 'harper grammar spelling fix',
       when: () => harperSupported() && getState().harperEnabled && !!getState().editorViewRef,
       run: () => {
@@ -1645,8 +1654,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'editor.harper.apply',
-      title: 'Harper: Apply First Suggestion',
-      category: 'Editor',
+      title: tr('editor.harperApplyFirstSuggestion'),
+      category: tr('settings.editor'),
       keywords: 'harper grammar spelling fix',
       when: () => harperSupported() && getState().harperEnabled && !!getState().editorViewRef,
       run: () => {
@@ -1656,8 +1665,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'editor.harper.addWord',
-      title: 'Harper: Add Word to Dictionary',
-      category: 'Editor',
+      title: tr('editor.harperAddWordToDictionary'),
+      category: tr('settings.editor'),
       keywords: 'harper spelling dictionary',
       when: () => harperSupported() && getState().harperEnabled && !!getState().editorViewRef,
       run: () => {
@@ -1667,8 +1676,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'editor.harper.ignore',
-      title: 'Harper: Ignore Suggestion',
-      category: 'Editor',
+      title: tr('editor.harperIgnoreSuggestion'),
+      category: tr('settings.editor'),
       keywords: 'harper grammar spelling',
       when: () => harperSupported() && getState().harperEnabled && !!getState().editorViewRef,
       run: () => {
@@ -1678,59 +1687,67 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'editor.tabs.toggle',
-      title: getState().tabsEnabled ? 'Disable Tabs' : 'Enable Tabs',
-      category: 'Editor',
+      title: getState().tabsEnabled ? tr('editor.disableTabs') : tr('editor.enableTabs'),
+      category: tr('settings.editor'),
       run: () => getState().setTabsEnabled(!getState().tabsEnabled)
     },
     {
       id: 'editor.keep-panels.toggle',
       title: getState().keepPanelsAcrossNotes
-        ? 'Remember Panels per Note'
-        : 'Keep Panels When Switching Notes',
-      category: 'Editor',
+        ? tr('editor.rememberPanelsPerNote')
+        : tr('editor.keepPanelsWhenSwitchingNotes'),
+      category: tr('settings.editor'),
       keywords: 'panels connections outline comments calendar sticky per note remember switch',
       run: () => getState().setKeepPanelsAcrossNotes(!getState().keepPanelsAcrossNotes)
     },
     {
       id: 'editor.persist-undo-history.toggle',
       title: getState().persistUndoHistory
-        ? 'Stop Keeping Undo History After Quitting'
-        : 'Keep Undo History After Quitting',
-      category: 'Editor',
+        ? tr('editor.stopKeepingUndoHistoryAfterQuitting')
+        : tr('editor.keepUndoHistoryAfterQuitting'),
+      category: tr('settings.editor'),
       keywords: 'undofile undo redo history persistent restart quit vim',
       when: () => !!window.zen?.getCapabilities?.().supportsUndoFile,
       run: () => getState().setPersistUndoHistory(!getState().persistUndoHistory)
     },
     {
       id: 'editor.word-wrap.toggle',
-      title: getState().wordWrap ? 'Disable Word Wrap' : 'Enable Word Wrap',
-      category: 'Editor',
+      title: getState().wordWrap ? tr('editor.disableWordWrap') : tr('editor.enableWordWrap'),
+      category: tr('settings.editor'),
       shortcut: shortcut('global.toggleWordWrap'),
       keywords: 'wrap line soft hard',
       run: () => getState().setWordWrap(!getState().wordWrap)
     },
     {
+      id: 'sidebar.note-label.toggle',
+      title: getState().sidebarNoteLabelMode === 'filename'
+        ? tr('editor.showNoteTitlesInFileLists') : tr('editor.showFilenamesInFileLists'),
+      category: tr('editor.view'),
+      keywords: 'sidebar title filename extension',
+      run: () => getState().setSidebarNoteLabelMode(getState().sidebarNoteLabelMode === 'filename' ? 'title' : 'filename')
+    },
+    {
       id: 'editor.auto-reveal.toggle',
       title: getState().autoReveal
-        ? 'Disable Auto-Reveal Active Note'
-        : 'Enable Auto-Reveal Active Note',
-      category: 'Editor',
+        ? tr('editor.disableAutoRevealActiveNote')
+        : tr('editor.enableAutoRevealActiveNote'),
+      category: tr('settings.editor'),
       run: () => getState().setAutoReveal(!getState().autoReveal)
     },
     {
       id: 'editor.quick-note-date.toggle',
       title: getState().quickNoteDateTitle
-        ? 'Disable Quick Note Date Titles'
-        : 'Enable Quick Note Date Titles'
+        ? tr('editor.disableQuickNoteDateTitles')
+        : tr('editor.enableQuickNoteDateTitles')
       ,
-      category: 'Editor',
+      category: tr('settings.editor'),
       keywords: 'daily date today yyyy-mm-dd',
       run: () => getState().setQuickNoteDateTitle(!getState().quickNoteDateTitle)
     },
     {
       id: 'editor.pdf-embed.compact',
       title: 'PDF Embeds: Compact Card',
-      category: 'Editor',
+      category: tr('settings.editor'),
       keywords: 'pdf embed compact card preview reference',
       when: () => getState().pdfEmbedInEditMode !== 'compact',
       run: () => getState().setPdfEmbedInEditMode('compact')
@@ -1738,7 +1755,7 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     {
       id: 'editor.pdf-embed.full',
       title: 'PDF Embeds: Inline Viewer',
-      category: 'Editor',
+      category: tr('settings.editor'),
       keywords: 'pdf embed full iframe inline',
       when: () => getState().pdfEmbedInEditMode !== 'full',
       run: () => getState().setPdfEmbedInEditMode('full')
@@ -1749,8 +1766,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
   cmds.push(
     {
       id: 'ref.pin',
-      title: 'Pin Active Note as Reference',
-      category: 'Reference',
+      title: tr('editor.pinActiveNoteAsReference'),
+      category: tr('editor.reference'),
       keywords: 'sticky side companion research',
       when: () => !!getState().activeNote,
       run: async () => {
@@ -1760,8 +1777,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'ref.unpin',
-      title: 'Unpin Reference',
-      category: 'Reference',
+      title: tr('editor.unpinReference'),
+      category: tr('editor.reference'),
       when: () => !!getState().pinnedRefPath,
       run: () => {
         getState().unpinReference()
@@ -1770,9 +1787,9 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     {
       id: 'ref.toggle',
       title: getState().pinnedRefVisible
-        ? 'Hide Reference Pane'
-        : 'Show Reference Pane',
-      category: 'Reference',
+        ? tr('editor.hideReferencePane')
+        : tr('editor.showReferencePane'),
+      category: tr('editor.reference'),
       when: () => !!getState().pinnedRefPath,
       run: () => {
         getState().togglePinnedRefVisible()
@@ -1780,8 +1797,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'ref.focus',
-      title: 'Focus Reference Pane',
-      category: 'Reference',
+      title: tr('editor.focusReferencePane'),
+      category: tr('editor.reference'),
       when: () =>
         !!getState().pinnedRefPath && getState().pinnedRefVisible,
       run: () => {
@@ -1799,7 +1816,7 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
   // instead of running anything.
   cmds.push({
     id: 'ui.themes',
-    title: 'Themes…',
+    title: tr('editor.themes'),
     category: 'UI',
     keywords: 'color appearance palette dark light',
     run: () => {
@@ -1808,26 +1825,26 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
   })
   cmds.push({
     id: 'ui.newTheme',
-    title: 'New Custom Theme…',
+    title: tr('editor.newCustomTheme'),
     category: 'UI',
     keywords: 'custom theme create css appearance author new',
     when: () => window.zen.getAppInfo().runtime === 'desktop',
     run: async () => {
       const name = await promptApp({
-        title: 'New theme',
-        description: 'Creates a folder with a manifest.json and theme.css you can edit.',
-        placeholder: 'My Theme',
-        initialValue: 'My Theme',
-        okLabel: 'Create'
+        title: tr('settings.newTheme'),
+        description: tr('settings.createsAFolderWithAManifestJson'),
+        placeholder: tr('settings.myTheme'),
+        initialValue: tr('settings.myTheme'),
+        okLabel: tr('settings.create')
       })
       if (name === null) return
-      const slug = await window.zen.createCustomTheme?.({ name: name.trim() || 'My Theme' })
+      const slug = await window.zen.createCustomTheme?.({ name: name.trim() || tr('settings.myTheme') })
       if (slug) void window.zen.revealCustomThemesDir?.(slug)
     }
   })
   cmds.push({
     id: 'ui.overrides',
-    title: 'Overrides…',
+    title: tr('editor.overrides'),
     category: 'UI',
     keywords: 'css override tweak override theme appearance customize color',
     when: () => window.zen.getAppInfo().runtime === 'desktop',
@@ -1838,18 +1855,18 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
   cmds.push(
     {
       id: 'tag.rename',
-      title: 'Rename Tag…',
-      category: 'Tag',
+      title: tr('editor.renameTag'),
+      category: tr('editor.tag'),
       run: async () => {
         const from = await promptApp({
-          title: 'Rename tag: old name',
+          title: tr('editor.renameTagOldName'),
           placeholder: 'tag'
         })
         if (!from) return
         const cleanFrom = from.replace(/^#/, '').trim()
         if (!cleanFrom) return
         const to = await promptApp({
-          title: `Rename #${cleanFrom} to…`,
+          title: tr('editor.rename0To', {0: cleanFrom}),
           placeholder: 'new-tag'
         })
         if (!to) return
@@ -1860,11 +1877,11 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'tag.delete',
-      title: 'Delete Tag…',
-      category: 'Tag',
+      title: tr('editor.deleteTag'),
+      category: tr('editor.tag'),
       run: async () => {
         const tag = await promptApp({
-          title: 'Delete tag across all notes',
+          title: tr('editor.deleteTagAcrossAllNotes'),
           placeholder: 'tag'
         })
         if (!tag) return
@@ -1880,21 +1897,21 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     {
       id: 'demo.generate',
       title: getState().notes.some((note) => isDemoTourStartPath(note.path))
-        ? 'Regenerate Demo Tour Notes'
-        : 'Generate Demo Tour Notes',
-      category: 'Demo',
+        ? tr('editor.regenerateDemoTourNotes')
+        : tr('editor.generateDemoTourNotes'),
+      category: tr('editor.demo'),
       keywords: 'demo onboarding starter tour sample example seed welcome',
       when: () => !!getState().vault,
       run: async () => {
         const installed = getState().notes.some((note) => isDemoTourStartPath(note.path))
         const ok = await confirmApp({
           title: installed
-            ? 'Regenerate the built-in demo tour in this vault?'
-            : 'Generate the built-in demo tour in this vault?',
+            ? tr('editor.regenerateTheBuiltInDemoTourIn')
+            : tr('editor.generateTheBuiltInDemoTourIn'),
           description: installed
-            ? 'This will overwrite the seeded demo notes under inbox/demo and reset the demo attachment.'
-            : 'This will add starter notes under inbox/demo and a demo attachment file.',
-          confirmLabel: installed ? 'Regenerate' : 'Generate'
+            ? tr('editor.thisWillOverwriteTheSeededDemoNotes')
+            : tr('editor.thisWillAddStarterNotesUnderInbox'),
+          confirmLabel: installed ? tr('editor.regenerate') : tr('editor.generate')
         })
         if (!ok) return
         const result = await window.zen.generateDemoTour()
@@ -1910,16 +1927,16 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'demo.remove',
-      title: 'Remove Demo Tour Notes',
-      category: 'Demo',
+      title: tr('editor.removeDemoTourNotes'),
+      category: tr('editor.demo'),
       keywords: 'demo onboarding starter tour sample example delete clear uninstall',
       when: () => getState().notes.some((note) => isDemoTourStartPath(note.path)),
       run: async () => {
         const ok = await confirmApp({
-          title: 'Remove the built-in demo tour from this vault?',
+          title: tr('editor.removeTheBuiltInDemoTourFrom'),
           description:
-            'This deletes the seeded demo notes under inbox/demo and the demo attachment file.',
-          confirmLabel: 'Remove demo tour',
+            tr('editor.thisDeletesTheSeededDemoNotesUnder'),
+          confirmLabel: tr('editor.removeDemoTour'),
           danger: true
         })
         if (!ok) return
@@ -1932,22 +1949,22 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'app.help',
-      title: 'Open Help',
-      category: 'App',
+      title: tr('editor.openHelp'),
+      category: tr('editor.app'),
       keywords: 'manual docs documentation shortcuts vim onboarding learn',
       run: () => getState().openHelpView()
     },
     {
       id: 'app.onboarding.restart',
-      title: 'Show Onboarding Wizard',
-      category: 'App',
+      title: tr('editor.showOnboardingWizard'),
+      category: tr('editor.app'),
       keywords: 'onboarding welcome wizard setup first-run getting started vim theme vault',
       run: () => getState().restartOnboarding()
     },
     {
       id: 'app.settings',
-      title: 'Open Settings',
-      category: 'App',
+      title: tr('editor.openSettings'),
+      category: tr('editor.app'),
       shortcut: shortcut('global.openSettings'),
       keywords: 'preferences',
       run: () => getState().setSettingsOpen(true)
@@ -1957,17 +1974,17 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
       title:
         window.zen.getCapabilities().supportsRemoteWorkspace &&
         window.zen.getAppInfo().runtime === 'desktop'
-          ? 'Open Local Vault…'
-          : 'Open Vault…',
-      category: 'Vault',
+          ? tr('settings.openLocalVault')
+          : tr('editor.openVault'),
+      category: tr('settings.vault'),
       keywords: 'vault local open folder workspace',
       when: () => window.zen.getAppInfo().runtime !== 'web',
       run: () => getState().openVaultPicker()
     },
     {
       id: 'app.vault.openWindow',
-      title: 'Open Local Vault in New Window…',
-      category: 'Vault',
+      title: tr('editor.openLocalVaultInNewWindow'),
+      category: tr('settings.vault'),
       keywords: 'vault local open folder workspace window tab multiple',
       when: () =>
         window.zen.getAppInfo().runtime === 'desktop' &&
@@ -1978,8 +1995,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'app.file.open',
-      title: 'Open File…',
-      category: 'Vault',
+      title: tr('editor.openFile'),
+      category: tr('settings.vault'),
       keywords: 'open file markdown external outside vault one-off document proofread standalone',
       shortcut: shortcut('global.openFile'),
       when: () =>
@@ -1991,8 +2008,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'app.vault.close',
-      title: 'Close Current Vault',
-      category: 'Vault',
+      title: tr('editor.closeCurrentVault'),
+      category: tr('settings.vault'),
       keywords: 'vault local close remove forget workspace',
       when: () =>
         window.zen.getAppInfo().runtime === 'desktop' &&
@@ -2002,8 +2019,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'app.cloud.reviewConflicts',
-      title: 'Review Cloud Sync Conflicts',
-      category: 'Vault',
+      title: tr('editor.reviewCloudSyncConflicts'),
+      category: tr('settings.vault'),
       keywords: 'cloud sync conflict merge review resolve queue two devices differ settings',
       shortcut: getState().vimMode ? leaderShortcut('vim.leaderCloudConflicts') : undefined,
       // Hidden while nothing waits: the same dialogs the status bar's Review
@@ -2021,8 +2038,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
       .map(
         (summary): Command => ({
           id: `app.agentEdits.review:${summary.notePath}`,
-          title: `Review Agent Changes: ${(summary.notePath.split('/').pop() ?? summary.notePath).replace(/\.md$/i, '')}`,
-          category: 'Note',
+          title: tr('editor.reviewAgentChanges0', {0: (summary.notePath.split('/').pop() ?? summary.notePath).replace(/\.md$/i, '')}),
+          category: tr('editor.note'),
           keywords: `assistant agent mcp ai changes diff review accept reject ${summary.agent} ${summary.notePath}`,
           run: async () => {
             await getState().selectNote(summary.notePath)
@@ -2032,8 +2049,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
       ),
     {
       id: 'app.cloud.reviewVaultRemoval',
-      title: 'Review Cloud Vault',
-      category: 'Vault',
+      title: tr('editor.reviewCloudVault'),
+      category: tr('settings.vault'),
       keywords: 'cloud sync vault deleted unavailable gone stopped syncing link choose new',
       shortcut: getState().vimMode ? leaderShortcut('vim.leaderCloudConflicts') : undefined,
       // While this vault's Cloud vault is gone the key opens Settings → Cloud,
@@ -2046,8 +2063,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'app.vault.switch',
-      title: 'Switch Vault…',
-      category: 'Vault',
+      title: tr('editor.switchVault'),
+      category: tr('settings.vault'),
       keywords: 'vault local remote switch workspace recent picker server',
       when: () =>
         window.zen.getAppInfo().runtime === 'desktop' &&
@@ -2059,8 +2076,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'vault.rename',
-      title: 'Rename Vault…',
-      category: 'Vault',
+      title: tr('editor.renameVault'),
+      category: tr('settings.vault'),
       keywords: 'vault name display name rename label switcher sidebar header folder',
       // Local vaults only (#692): a temporary folder session writes nothing
       // into its folder, and a remote workspace's settings belong to its server.
@@ -2071,8 +2088,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'app.workspace.remote',
-      title: 'Connect to Remote Vault…',
-      category: 'Vault',
+      title: tr('editor.connectToRemoteVault'),
+      category: tr('settings.vault'),
       keywords: 'vault remote server workspace self-hosted',
       when: () =>
         window.zen.getAppInfo().runtime === 'desktop' &&
@@ -2081,8 +2098,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'app.workspace.local',
-      title: 'Switch to Local Vault',
-      category: 'Vault',
+      title: tr('editor.switchToLocalVault'),
+      category: tr('settings.vault'),
       keywords: 'vault local workspace disconnect return',
       when: () =>
         window.zen.getAppInfo().runtime === 'desktop' &&
@@ -2091,8 +2108,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'app.assets.reveal',
-      title: 'Reveal Vault Root',
-      category: 'App',
+      title: tr('editor.revealVaultRoot'),
+      category: tr('editor.app'),
       when: () =>
         getState().workspaceMode !== 'remote' &&
         window.zen.getAppInfo().runtime === 'desktop',
@@ -2100,7 +2117,7 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'cli.check-updates',
-      title: 'Check for zn Updates…',
+      title: tr('editor.checkForZnUpdates'),
       category: 'CLI',
       keywords: 'cli zn terminal command line update upgrade version release',
       when: () =>
@@ -2115,10 +2132,10 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
           await confirmApp({
             title: 'zn is not managed by ZenNotes',
             description: install.installedAt
-              ? `The zn at ${install.installedAt} came from another installer. Update it with that installer (\`zn update\` tells you how).`
-              : 'Install zn from Settings → CLI first; ZenNotes then keeps it up to date.',
+              ? tr('editor.theZnAt0CameFromAnother', {0: install.installedAt})
+              : tr('editor.installZnFromSettingsCLIFirstZenNotes'),
             confirmLabel: 'OK',
-            cancelLabel: 'Close'
+            cancelLabel: tr('editor.close')
           })
           return
         }
@@ -2127,24 +2144,24 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
           const proceed = await confirmApp({
             title: `zn ${state.availableVersion ?? ''} is available`,
             description:
-              'Install it now? The zn you have keeps working until the new one passes its checks.',
-            confirmLabel: 'Install',
-            cancelLabel: 'Later'
+              tr('editor.installItNowTheZnYouHave'),
+            confirmLabel: tr('settings.install'),
+            cancelLabel: tr('editor.later')
           })
           if (!proceed) return
           state = await window.zen.cliUpdateCheck?.({ install: true })
         }
         await confirmApp({
           title: 'zn updates',
-          description: state?.message ?? 'Checked for zn updates.',
+          description: state?.message ?? tr('editor.checkedForZnUpdates'),
           confirmLabel: 'OK',
-          cancelLabel: 'Close'
+          cancelLabel: tr('editor.close')
         })
       }
     },
     {
       id: 'cli.install',
-      title: 'Install Command-Line Tool (zn)',
+      title: tr('editor.installCommandLineToolZn'),
       category: 'CLI',
       keywords: 'cli zn terminal shell command line install symlink path bin',
       when: () =>
@@ -2157,7 +2174,7 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
             title: 'CLI not supported on this platform',
             description: status.reason ?? 'CLI install is currently macOS- and Linux-only.',
             confirmLabel: 'OK',
-            cancelLabel: 'Close'
+            cancelLabel: tr('editor.close')
           })
           return
         }
@@ -2165,27 +2182,27 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
           await confirmApp({
             title: 'CLI wrapper not bundled',
             description:
-              status.reason ?? 'The CLI wrapper has not been built yet. Run `npm run build` or open Settings → CLI for details.',
+              status.reason ?? tr('editor.theCLIWrapperHasNotBeenBuilt'),
             confirmLabel: 'OK',
-            cancelLabel: 'Close'
+            cancelLabel: tr('editor.close')
           })
           return
         }
         if (status.installedAt && status.installedByThisApp) {
           await confirmApp({
             title: 'zn is already installed',
-            description: `Installed at ${status.installedAt}. Run \`zn --help\` from any terminal.`,
+            description: tr('editor.installedAt0RunZnHelpFrom', {0: status.installedAt}),
             confirmLabel: 'OK',
-            cancelLabel: 'Close'
+            cancelLabel: tr('editor.close')
           })
           return
         }
         if (status.installedAt && !status.installedByThisApp) {
           await confirmApp({
-            title: 'A different `zn` already exists',
+            title: tr('editor.aDifferentZnAlreadyExists'),
             description: `${status.installedAt} is not managed by ZenNotes. Remove it manually if you want ZenNotes to take over.`,
             confirmLabel: 'OK',
-            cancelLabel: 'Close'
+            cancelLabel: tr('editor.close')
           })
           return
         }
@@ -2197,13 +2214,13 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
         }
         if (status.pathHint) {
           lines.push(
-            `Heads up: ${status.defaultTarget.replace(/\/[^/]+$/, '')} is not on your PATH yet. Settings → CLI shows the one-line shell override you'll need to add after install.`
+            tr('editor.headsUp0IsNotOnYour', {0: status.defaultTarget.replace(/\/[^/]+$/, '')})
           )
         }
         const ok = await confirmApp({
-          title: `Install zn to ${status.defaultTarget}?`,
+          title: tr('editor.installZnTo0', {0: status.defaultTarget}),
           description: lines.join('\n\n') || undefined,
-          confirmLabel: 'Install'
+          confirmLabel: tr('settings.install')
         })
         if (!ok) return
         try {
@@ -2213,18 +2230,18 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
             : ''
           await confirmApp({
             title: 'zn installed',
-            description: `Symlink created at ${next.installedAt ?? next.defaultTarget}. Open a fresh terminal and run \`zn --help\` to start.${followUp}`,
+            description: tr('editor.symlinkCreatedAt0OpenAFresh', {0: next.installedAt ?? next.defaultTarget, 1: followUp}),
             confirmLabel: 'OK',
-            cancelLabel: 'Close'
+            cancelLabel: tr('editor.close')
           })
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err)
           if (/canceled/i.test(message)) return
           await confirmApp({
-            title: 'Install failed',
+            title: tr('editor.installFailed'),
             description: message,
             confirmLabel: 'OK',
-            cancelLabel: 'Close',
+            cancelLabel: tr('editor.close'),
             danger: true
           })
         }
@@ -2232,7 +2249,7 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'cli.uninstall',
-      title: 'Uninstall Command-Line Tool (zn)',
+      title: tr('editor.uninstallCommandLineToolZn'),
       category: 'CLI',
       keywords: 'cli zn terminal shell command line uninstall remove symlink',
       when: () =>
@@ -2243,26 +2260,26 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
         if (!status.installedAt) {
           await confirmApp({
             title: 'zn is not installed',
-            description: 'There is nothing to uninstall.',
+            description: tr('editor.thereIsNothingToUninstall'),
             confirmLabel: 'OK',
-            cancelLabel: 'Close'
+            cancelLabel: tr('editor.close')
           })
           return
         }
         if (!status.installedByThisApp) {
           await confirmApp({
-            title: 'Not managed by ZenNotes',
+            title: tr('editor.notManagedByZenNotes'),
             description: `${status.installedAt} was not installed by this app. Remove it manually if you really want it gone.`,
             confirmLabel: 'OK',
-            cancelLabel: 'Close'
+            cancelLabel: tr('editor.close')
           })
           return
         }
         const ok = await confirmApp({
-          title: `Remove zn from ${status.installedAt}?`,
+          title: tr('editor.removeZnFrom0', {0: status.installedAt}),
           description:
             'macOS may prompt for an admin password to remove the symlink. The CLI binary inside the app stays bundled, so you can reinstall any time.',
-          confirmLabel: 'Uninstall',
+          confirmLabel: tr('settings.uninstall'),
           danger: true
         })
         if (!ok) return
@@ -2272,10 +2289,10 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
           const message = err instanceof Error ? err.message : String(err)
           if (/canceled/i.test(message)) return
           await confirmApp({
-            title: 'Uninstall failed',
+            title: tr('editor.uninstallFailed'),
             description: message,
             confirmLabel: 'OK',
-            cancelLabel: 'Close',
+            cancelLabel: tr('editor.close'),
             danger: true
           })
         }
@@ -2283,7 +2300,7 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     },
     {
       id: 'cli.openSettings',
-      title: 'Open CLI Settings',
+      title: tr('editor.openCLISettings'),
       category: 'CLI',
       keywords: 'cli zn terminal settings command line preferences',
       when: () =>
@@ -2306,8 +2323,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
       const isCurrent = getState().remoteWorkspaceInfo?.profileId === profile.id
       cmds.push({
         id: `app.workspace.remote.profile.${profile.id}`,
-        title: `${isCurrent ? 'Remote Vault (Connected):' : 'Remote Vault:'} ${profile.name}`,
-        category: 'Vault',
+        title: `${isCurrent ? tr('editor.remoteVaultConnected') : tr('editor.remoteVault')} ${profile.name}`,
+        category: tr('settings.vault'),
         keywords: `${profile.name} ${profile.baseUrl} ${profile.vaultPath ?? ''} vault remote server workspace saved profile`,
         run: () => {
           if (isCurrent) return
@@ -2341,8 +2358,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     if (workflowsPossibleHere) {
       cmds.push({
         id: 'workflow.tutorial',
-        title: 'Start Workflows Tutorial',
-        category: 'Workflow',
+        title: tr('editor.startWorkflowsTutorial'),
+        category: tr('editor.workflow'),
         keywords: 'workflow tutorial learn guide walkthrough practice lesson automation onboarding',
         when: () => getState().workspaceMode !== 'remote',
         run: () => {
@@ -2363,8 +2380,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
       // The browsable list, in the same drill-down shape as `Switch Vault…`.
       cmds.push({
         id: 'workflow.runPicker',
-        title: 'Run Workflow…',
-        category: 'Workflow',
+        title: tr('editor.runWorkflow'),
+        category: tr('editor.workflow'),
         keywords: 'workflow run list pick choose automation trigger pipeline',
         when: stillOn,
         run: () => {
@@ -2375,8 +2392,8 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
         if (entry.status !== 'active') continue
         cmds.push({
           id: `workflow.run.${entry.id}`,
-          title: `Run: ${entry.name}`,
-          category: 'Workflow',
+          title: tr('editor.run0', {0: entry.name}),
+          category: tr('editor.workflow'),
           keywords: `${entry.name} ${entry.description} ${entry.id} workflow run automation trigger pipeline`,
           when: stillOn,
           run: () => runWorkflowById(entry.id)
@@ -2385,7 +2402,57 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     }
   }
 
+  cmds.push({
+    id: 'app.webFullscreen',
+    title: tr('editor.toggleFullScreen'),
+    category: tr('editor.view'),
+    keywords: 'fullscreen full screen 全屏 退出全屏 web view',
+    when: () => {
+      try {
+        return (
+          window.zen?.getAppInfo?.().runtime === 'web' &&
+          Boolean(document.fullscreenEnabled)
+        )
+      } catch {
+        return false
+      }
+    },
+    run: () => {
+      void import('./web-fullscreen').then((m) => m.toggleWebFullscreen())
+    },
+  })
+
+  cmds.push({
+    id: 'app.projectTerminal',
+    title: tr('editor.toggleNeovimInstances'),
+    category: tr('editor.view'),
+    keywords: 'terminal nvim neovim 终端 项目终端 保活',
+    when: isProjectTerminalSupported,
+    run: () => useProjectTerminal.getState().toggleOpen(),
+  })
+
   // Filter out commands whose `when` guard rejects them.
   if (options?.includeUnavailable) return cmds
   return cmds.filter((c) => !c.when || c.when())
+}
+
+// Keep workspace-only commands out of desktop and the static keymap catalog.
+const workbenchGroups = {
+  会话: { get chat() { return tr('editor.newSingleRoleChat') }, get meeting() { return tr('editor.newMultiRoleMeeting') }, get auto() { return tr('editor.chooseMeetingAutomatically') }, get sessions() { return tr('editor.switchSession') }, get stop() { return tr('editor.stopGeneration') }, get fork() { return tr('editor.forkSession') } },
+  工作树: { get trees() { return tr('sessions.switchWorktree') }, get occupant() { return tr('sessions.viewActiveSession') }, get diff() { return tr('editor.viewWorktreeGitDiff') }, get terminal() { return tr('supervisor.manageNeovimInstances') } },
+  工作台: { get dock() { return tr('editor.dockChatOnTheRight') }, get main() { return tr('editor.moveChatToMainEditor') }, get overlay() { return tr('editor.openChatOverlay') }, get roster() { return tr('editor.toggleMeetingMembers') }, get settings() { return tr('editor.openSettings') } },
+  拍板与项目: { get approvals() { return tr('editor.openApprovals') }, get next() { return tr('editor.nextPendingApproval') }, get projects() { return tr('editor.switchProject') }, get governance() { return tr('editor.openProjectGovernance') } },
+} as const
+
+type Keys<T> = T extends unknown ? keyof T : never
+type WorkbenchAction = Keys<(typeof workbenchGroups)[keyof typeof workbenchGroups]>
+export function buildWorkbenchCommands(actions: Partial<Record<WorkbenchAction, Command['run'] | false>>): Command[] {
+  const result: Command[] = []
+  for (const [category, group] of Object.entries(workbenchGroups)) {
+    for (const [id, title] of Object.entries(group)) {
+      const run = actions[id as WorkbenchAction]
+      if (run) result.push({ id: `workbench.${id}`, category, title, run })
+    }
+  }
+  return result
 }

@@ -482,7 +482,7 @@ describe('folder board (#730)', () => {
     expect(folderColumns(tasks, false, layout()).map((c) => c.id)).toEqual(['inbox'])
     expect(folderColumns(tasks, true, layout()).map((c) => [c.id, c.label])).toEqual([
       ['inbox', 'Inbox'],
-      ['archive/old', 'Archive / old']
+      ['archive/old', '归档 / old']
     ])
   })
 })

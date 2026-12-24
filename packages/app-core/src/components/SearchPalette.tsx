@@ -1,3 +1,9 @@
+import { quickQuery, projectTab, parseProjectTab } from '@shared/workbench'
+import type { ProjectFileIndex } from '@zennotes/bridge-contract/supervisor'
+import { useWorktree, useWorkbench } from './sessions/workbench'
+import { enc, query as endpoint, useRead } from './supervisor/feed'
+import { allLeaves } from '../lib/pane-layout'
+import { scoreMatch } from '../lib/fuzzy-score'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from '../store'
 import type { NoteMeta } from '@shared/ipc'
@@ -25,6 +31,8 @@ import { Modal } from './ui/Modal'
 import { SearchCreateForm, type SearchCreateTarget } from './SearchCreateForm'
 import { TaggedBlockText } from './TaggedBlockText'
 
+type FileRow = { kind: 'project'; key: string; path: string }
+const segments = ['全部','项目文件','知识库','已打开'] as const
 const NO_NOTES: NoteMeta[] = []
 const RESULT_LIMIT = 20
 // The cursor's key for the create row, which no note path can equal.
@@ -41,7 +49,23 @@ export function SearchPalette(): JSX.Element {
   const systemFolderLabels = useStore((s) => s.systemFolderLabels)
   const searchTaggedBlocks = useStore((s) => s.searchTaggedBlocks)
   const openTagViewFor = useStore((s) => s.openTagViewFor)
-  const [query, setQuery] = useState('')
+  const [value, setValue] = useState('')
+  const { text: query, line } = quickQuery(value)
+  const [segment, setSegment] = useState<typeof segments[number]>('全部')
+  const { project, tree, base } = useWorktree()
+  const layout = useStore((s) => s.paneLayout)
+  const history = useStore((s) => s.noteBackstack)
+  const closed = useStore((s) => s.closedTabStack)
+  const selected = useStore((s) => s.selectedPath)
+  const [term, setTerm] = useState('')
+  useEffect(() => {
+    const timer = setTimeout(() => setTerm(query), 100)
+    return () => clearTimeout(timer)
+  }, [query])
+  const files = useRead<ProjectFileIndex>(project && tree && segment !== '知识库' && segment !== '已打开'
+    ? endpoint(base + '/projects/' + enc(project.project_id) + '/files', {checkout: tree.path, q: term, limit:'60'}) : '')
+  const opened = useMemo(() => new Set(allLeaves(layout).flatMap((leaf) => leaf.tabs)), [layout])
+  const recent = useMemo(() => [...new Set([...(selected ? [selected] : []), ...[...history].reverse().map((entry) => entry.path), ...opened, ...[...closed].reverse().map((entry) => entry.path)])], [selected, history, opened, closed])
   // The cursor follows a row's key: tagged blocks fill in under their notes
   // after the notes list, and the highlighted row must not drift while they
   // do. `index` is the fallback when the key leaves the list.
@@ -63,8 +87,19 @@ export function SearchPalette(): JSX.Element {
   const { freeText, tagTokens } = useMemo(() => parseNoteSearchQuery(query), [query])
 
   const results = useMemo(() => {
-    return searchNoteIndex(searchIndex, query, { limit: RESULT_LIMIT })
-  }, [query, searchIndex])
+    if (!tree) return searchNoteIndex(searchIndex, query, {limit: RESULT_LIMIT})
+    if (segment === '项目文件') return []
+    const available = notes.filter((n) => n.folder !== 'trash' && (segment !== '已打开' || opened.has(n.path)))
+    if (!query) {
+      const byPath = new Map(available.map((n) => [n.path, n]))
+      const prior = recent.flatMap((path) => byPath.get(path) ?? [])
+      return [...new Set([...prior, ...available])].slice(0,RESULT_LIMIT)
+    }
+    const matches = searchNoteIndex(segment === '已打开' ? buildNoteSearchIndex(available) : searchIndex, query, {limit: RESULT_LIMIT})
+    if (tagTokens.length) return matches
+    const paths = available.map((n) => ({n,score:scoreMatch(query,n.path)})).filter((x) => x.score>0).sort((a,b) => b.score-a.score)
+    return [...new Set([...matches, ...paths.map((x) => x.n)])].slice(0,RESULT_LIMIT)
+  }, [query, searchIndex, value, tree, notes, segment, opened, recent, tagTokens])
 
   // Tagged blocks under the notes (#837), only for a query with a #tag and
   // the setting on. Free text can match a block anywhere in a tagged note, so
@@ -80,7 +115,7 @@ export function SearchPalette(): JSX.Element {
     )
   }, [showBlocks, notes, tagTokens])
   const tagBlocks = useTagBlockIndex(showBlocks ? (freeText ? taggedNotes : results) : NO_NOTES)
-  const rows = useMemo(
+  const noteRows = useMemo(
     () =>
       buildSearchPaletteRows({
         results,
@@ -94,12 +129,30 @@ export function SearchPalette(): JSX.Element {
     [results, taggedNotes, tagBlocks.blocksByPath, tagTokens, freeText, searchTaggedBlocks]
   )
 
+  const rows = useMemo<(SearchPaletteRow | FileRow)[]>(() => {
+    if (!project || !tree || segment === '知识库') return noteRows
+    if (segment !== '项目文件' && tagTokens.length) return noteRows
+    const previous = (segment === '已打开' || query ? [...opened] : recent).flatMap((path) => {
+      const file = parseProjectTab(path)
+      return file && file.checkout === tree.path && file.project_id === project.project_id ? [file.path] : []
+    })
+    const remote = segment === '已打开' ? [] : (files.data?.items ?? []).map((item) => typeof item === 'string' ? item : item.path)
+    const projectRows = [...new Set([...previous, ...remote])]
+      .filter((path) => !query || scoreMatch(query,path)>0)
+      .map((path): FileRow => ({kind:'project',path,key: projectTab({project_id:project.project_id, checkout:tree.path,path,line})}))
+    if (!query) return [...projectRows.filter((row) => previous.includes(row.path)), ...noteRows, ...projectRows.filter((row) => !previous.includes(row.path))]
+    return [...projectRows, ...noteRows].sort((a,b) => {
+      const score = (row: FileRow | SearchPaletteRow) => scoreMatch(query, row.kind === 'project' ? row.path : row.note.path)
+      return score(b) - score(a)
+    })
+  }, [project, tree, segment, tagTokens, noteRows, opened, recent, files.data, line, query])
+
   // A search that finds nothing is often the moment the note should start
   // existing (#826). The free text drafts the note to create (its `#tags`
   // become the note's tags); the create row sits after the result rows, at
   // index rows.length, and leads to a form where the name, folder and tags can
   // still change, so it shows even when the name is taken or not yet valid.
-  const createRow = useMemo(() => searchCreateDraft(freeText, tagTokens), [freeText, tagTokens])
+  const createRow = useMemo(() => segment === '已打开' || segment === '项目文件' || line ? null : searchCreateDraft(freeText, tagTokens), [freeText, tagTokens, segment, line])
   const rowKeys = useMemo(
     () => [...rows.map((row) => row.key), ...(createRow ? [CREATE_ROW_KEY] : [])],
     [rows, createRow]
@@ -132,9 +185,9 @@ export function SearchPalette(): JSX.Element {
   // hands back (and on open, when there is no form yet).
   useEffect(() => {
     if (!draft) inputRef.current?.focus()
-  }, [draft])
+  }, [draft, segment])
 
-  useEffect(() => setCursor({ key: null, index: 0 }), [query])
+  useEffect(() => setCursor({ key: null, index: 0 }), [query, segment])
 
   useEffect(() => {
     const el = listRef.current?.querySelector<HTMLElement>(`[data-search-idx="${active}"]`)
@@ -150,8 +203,20 @@ export function SearchPalette(): JSX.Element {
   // A block opens its note at the block's line, highlighted, and records the
   // jump (Ctrl+O comes back); "+N more" opens the rest in the Tags view with
   // the free text still filtering.
-  const openRow = async (row: SearchPaletteRow): Promise<void> => {
-    if (row.kind === 'note') return open(row.note)
+  const openRow = async (row: SearchPaletteRow | FileRow, split = false): Promise<void> => {
+    if (row.kind === 'project' || row.kind === 'note') {
+      if (row.kind === 'note' && !split && !line) return open(row.note)
+      const state = useStore.getState()
+      const path = row.kind === 'project' ? row.key : row.note.path
+      setSearchOpen(false)
+      if (split) await state.splitPaneWithTab({targetPaneId:state.activePaneId, edge:'right',path})
+      else await state.openNoteInPane(state.activePaneId,path)
+      if (row.kind === 'note') {
+        if (line) await openTaggedBlock(path, line - 1)
+        focusEditorNormalMode()
+      }
+      return
+    }
     setSearchOpen(false)
     if (row.kind === 'block') {
       await openTaggedBlock(row.note.path, row.block.startLine)
@@ -210,11 +275,21 @@ export function SearchPalette(): JSX.Element {
   return (
     <Modal size="md" layer="palette" onClose={close} closeOnEsc={false}>
       <div className="border-b border-paper-300/70 px-4 py-3">
+          {tree && <div className="mb-2 flex gap-1 text-xs">{segments.map((label) => <button key={label} aria-pressed={label===segment}
+            className="rounded px-2 py-1 aria-pressed:bg-accent/10 aria-pressed:text-accent" onClick={() => {setSegment(label);inputRef.current?.focus()}}>{label}</button>)}</div>}
+          {files.error && <p role="alert" className="text-xs text-red-500">{files.error}</p>}
           <input
             ref={inputRef}
-            value={query}
-            placeholder="Search notes…  ·  use #tag to filter"
-            onChange={(e) => setQuery(e.target.value)}
+            value={value}
+            placeholder={tree ? '快速打开文件 · 路径:行号 · > 指令' : 'Search notes…  ·  use #tag to filter'}
+            onChange={(e) => {
+              const parsed = quickQuery(e.target.value)
+              if (parsed.mode === 'command' && !(e.nativeEvent as InputEvent).isComposing) {
+                useWorkbench.setState({ commandQuery: parsed.text })
+                setSearchOpen(false)
+                useStore.getState().setCommandPaletteOpen(true)
+              } else setValue(e.target.value)
+            }}
             onKeyDown={(e) => {
               // While composing (IME), let the input own Enter/Arrows. (#183)
               if (isImeComposing(e)) return
@@ -233,7 +308,7 @@ export function SearchPalette(): JSX.Element {
               } else if (e.key === 'Enter') {
                 e.preventDefault()
                 const row = rows[active]
-                if (row) void openRow(row)
+                if (row) void openRow(row,e.ctrlKey || e.metaKey)
                 else if (createRow && active === createRowIndex) setDraft(createRow)
               } else if (
                 e.ctrlKey &&
@@ -275,6 +350,11 @@ export function SearchPalette(): JSX.Element {
           ) : (
             rows.map((row, i) => {
               const isActive = i === active
+              if (row.kind === 'project') return <button key={row.key} data-search-idx={i}
+                onClick={(e) => void openRow(row,e.ctrlKey || e.metaKey)} onMouseMove={() => setActive(i)}
+                className={`flex w-full gap-3 px-4 py-2 text-left text-sm ${isActive ? 'bg-paper-200' : 'hover:bg-paper-200/70'}`}>
+                <span className="min-w-0 flex-1 truncate">{row.path}{line && ':' + line}</span><small>项目文件 · 只读</small>
+              </button>
               if (row.kind === 'block') {
                 return (
                   <button
@@ -328,7 +408,7 @@ export function SearchPalette(): JSX.Element {
                 <button
                   key={row.key}
                   data-search-idx={i}
-                  onClick={() => open(n)}
+                  onClick={(e) => void openRow(row,e.ctrlKey || e.metaKey)}
                   onMouseMove={() => setActive(i)}
                   className={[
                     'flex w-full min-w-0 items-center gap-3 px-4 py-2 text-left',

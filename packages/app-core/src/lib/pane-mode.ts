@@ -1,3 +1,5 @@
+import { isWorkspaceVirtualTabPath } from './workspace-tabs'
+
 export type PaneMode = 'edit' | 'preview' | 'split'
 
 export const ZEN_SET_PANE_MODE_EVENT = 'zen:set-pane-mode'
@@ -25,6 +27,7 @@ export function paneModeForPath(
   fallback: PaneMode = DEFAULT_PANE_MODE,
   preferred: PaneMode | null = null
 ): PaneMode {
+  if (path && isWorkspaceVirtualTabPath(path)) return DEFAULT_PANE_MODE
   return preferred ?? (path ? modesByPath[path] ?? fallback : fallback)
 }
 
@@ -33,7 +36,7 @@ export function paneModesWithPathMode(
   path: string | null,
   mode: PaneMode
 ): PaneModesByPath {
-  if (!path || modesByPath[path] === mode) return modesByPath
+  if (!path || isWorkspaceVirtualTabPath(path) || modesByPath[path] === mode) return modesByPath
   return { ...modesByPath, [path]: mode }
 }
 
