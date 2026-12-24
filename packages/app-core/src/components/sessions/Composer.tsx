@@ -13,7 +13,7 @@ import { roleToken } from './summary'
 import { useComposerFocus } from './navigation'
 import { useEffect, useRef } from 'react'
 import { useStore } from 'zustand'
-import { EditorView, keymap, placeholder } from '@codemirror/view'
+import { EditorView, keymap, placeholder, tooltips } from '@codemirror/view'
 import { history, historyKeymap, insertNewline } from '@codemirror/commands'
 import {
   acceptCompletion,
@@ -204,6 +204,7 @@ export function Composer({
         EditorView.updateListener.of((update) => {
           if (update.docChanged) c.draft = update.state.doc.toString()
         }),
+        tooltips({ parent: document.body, position: 'fixed' }),
         autocompletion({
           override: [completion(c, () => input.current?.click())],
           addToOptions: [

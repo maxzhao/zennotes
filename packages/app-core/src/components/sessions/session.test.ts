@@ -2193,3 +2193,42 @@ it('renders all live ChildPreview tools flattened in order without icon duplicat
     expect(preview.textContent).not.toContain('hide me')
     expect(preview.textContent).not.toContain('hidden member')
   }))
+
+it('portals chat composer @/#/ completion tooltips to document.body with fixed positioning so the dock never clips them', () =>
+  withChat('completion-portal', async (host, channel) => {
+    const css = readFileSync(new NodeURL('./sessions.css', import.meta.url), 'utf8')
+    expect(css).toContain('.cm-tooltip.cm-tooltip-autocomplete.zn-chat-completions')
+    expect(css).not.toContain('.zn-composer .cm-tooltip')
+    const { EditorView } = await import('@codemirror/view')
+    const { startCompletion } = await import('@codemirror/autocomplete')
+    const content = host.querySelector<HTMLElement>('.zn-composer .cm-content')!
+    const editor = EditorView.findFromDOM(content)!
+    channel.state.setState({ network: 'online' })
+    const rpc = vi.spyOn(channel, 'rpc').mockResolvedValue({
+      trigger: '@',
+      replaceFrom: 0,
+      replaceTo: 1,
+      items: [{ label: '@frontend-engineer', insertText: '@frontend-engineer ', detail: '前端工程师' }],
+    })
+    try {
+      act(() => {
+        editor.focus()
+        editor.dispatch({ changes: { from: 0, insert: '@' }, selection: { anchor: 1 }, userEvent: 'input.type' })
+        startCompletion(editor)
+      })
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 160))
+      })
+      expect(rpc).toHaveBeenCalled()
+      const tooltip = document.body.querySelector<HTMLElement>('.cm-tooltip.cm-tooltip-autocomplete.zn-chat-completions')
+      expect(tooltip).not.toBeNull()
+      expect(tooltip!.closest('.zn-composer-dock')).toBeNull()
+      expect(document.body.contains(tooltip!)).toBe(true)
+    } finally {
+      rpc.mockRestore()
+      tooltipCleanup()
+    }
+    function tooltipCleanup() {
+      document.querySelectorAll('.zn-chat-completions').forEach((el) => el.remove())
+    }
+  }))

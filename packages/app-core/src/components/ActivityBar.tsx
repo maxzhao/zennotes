@@ -87,6 +87,7 @@ export function ActivityItem({
   active,
   accessibleName = title,
   disabled,
+  badge,
   children,
   onClick,
   onContextMenu,
@@ -99,6 +100,7 @@ export function ActivityItem({
   active?: boolean
   accessibleName?: string
   disabled?: boolean
+  badge?: ReactNode
   children: ReactNode
   onClick?: (event: MouseEvent<HTMLButtonElement>) => void
   dragging?: boolean
@@ -132,6 +134,7 @@ export function ActivityItem({
       >
         {children}
       </span>
+      {badge}
       {!iconOnly && <span className="w-full truncate whitespace-nowrap text-center leading-tight">{label}</span>}
     </button>
   )
@@ -189,8 +192,52 @@ const calendarIcon = (
 )
 
 const QuickApprovals = lazy(() => import('./supervisor/QuickApprovals'))
+import type { SupervisorOverview } from '@zennotes/bridge-contract/supervisor'
+import type { SessionSummary } from '@shared/web-chat'
 import { useWorkspaceNotices } from './sessions/desktop'
-import { askKey, useSettled } from './sessions/summary'
+import { askKey, useSettled, useSummaries } from './sessions/summary'
+
+const EXECUTING_MANDATE_STATUSES = new Set(['queued', 'running', 'repairing'])
+
+export function formatActivityBadge(count: number): string {
+  if (!Number.isFinite(count) || count <= 0) return ''
+  return count > 99 ? '99+' : String(Math.floor(count))
+}
+
+export function activeSessionCount(
+  overview?: Pick<SupervisorOverview, 'active_mandates' | 'fleet'>,
+  summaries?: Record<string, SessionSummary>,
+): number {
+  const active = new Set<string>()
+  for (const [key, summary] of Object.entries(summaries ?? {})) {
+    if (key && (summary.execution_state === 'running' || summary.execution_state === 'queued')) {
+      active.add(key)
+    }
+  }
+  for (const project of overview?.fleet ?? []) {
+    for (const checkout of project.checkouts ?? []) {
+      const occ = checkout.occupancy
+      if (occ?.session_key && (occ.execution_state === 'running' || occ.execution_state === 'queued')) {
+        active.add(occ.session_key)
+      }
+    }
+  }
+  for (const mandate of overview?.active_mandates ?? []) {
+    if (!EXECUTING_MANDATE_STATUSES.has(mandate.status)) continue
+    active.add(mandate.value?.thread_key || `mandate:${mandate.id}`)
+  }
+  return active.size
+}
+
+function SessionsCountTracker({ onCount }: { onCount: (count: number) => void }) {
+  const { overview } = useSupervisor()
+  const summaries = useSummaries()
+  const count = activeSessionCount(overview, summaries)
+  useEffect(() => {
+    onCount(count)
+  }, [count, onCount])
+  return null
+}
 export function Notifications({
   controller,
   onOpen,
@@ -363,6 +410,10 @@ export function ActivityBar({
   const multiProject = webWorkspace.mode === 'multi-project'
   const global = multiProject && webWorkspace.scope === 'global'
   const { locale, t } = useI18n()
+  const isWeb = window.zen?.getAppInfo().runtime === 'web'
+  const [runningSessions, setRunningSessions] = useState(0)
+  const sessionsActive = isWeb ? runningSessions : 0
+  const sessionBadgeLabel = formatActivityBadge(sessionsActive)
   const available = usePipelineDiscovery()
   const terminalConnected = useProjectTerminal((s) => s.connected)
   const extensions = useExtensions((s) => s.extensions)
@@ -378,6 +429,8 @@ export function ActivityBar({
     action: string
     label: string
     title?: string
+    accessibleName?: string
+    badge?: ReactNode
     icon: ReactNode
     order: number
   }[] = []
@@ -405,11 +458,23 @@ export function ActivityBar({
         </svg>
       ),
     })
-  if (window.zen?.getAppInfo().runtime === 'web')
+  if (isWeb)
     all.push({
       canonicalId: 'builtin:sessions',
       action: 'sessions',
       label: tr('nav.sessions'),
+      title: sessionsActive > 0 ? `${tr('nav.sessions')} · ${sessionsActive} 个会话执行中` : tr('nav.sessions'),
+      accessibleName:
+        sessionsActive > 0 ? `${tr('nav.sessions')}（${sessionsActive} 个执行中）` : tr('nav.sessions'),
+      badge: sessionBadgeLabel ? (
+        <span
+          aria-hidden="true"
+          data-session-activity-badge=""
+          className="pointer-events-none absolute right-0.5 top-0.5 inline-flex h-4 min-w-4 max-w-[calc(100%-4px)] items-center justify-center rounded-full bg-emerald-600 px-1 text-[10px] font-semibold leading-none tabular-nums text-white ring-2 ring-paper-100"
+        >
+          {sessionBadgeLabel}
+        </span>
+      ) : undefined,
       order: 20,
       icon: <Glyph name="chat" size={iconPx} />,
     })
@@ -595,6 +660,8 @@ export function ActivityBar({
         <ActivityItem
           label={item.label}
           title={item.title}
+          accessibleName={item.accessibleName}
+          badge={item.badge}
           active={item.action === controller.activeActivityId}
           dragging={dragging}
           onClick={() => choose(item)}
@@ -632,7 +699,8 @@ export function ActivityBar({
           size={BADGE_PIXEL_SIZE[barSize]}
         />
       </ActivityItem>
-      {window.zen?.getAppInfo().runtime === 'web' && <Notifications controller={controller} />}
+      {isWeb && <SessionsCountTracker onCount={setRunningSessions} />}
+      {isWeb && <Notifications controller={controller} />}
       {pinned.length > 0 && <div aria-hidden="true" className="mx-2 h-px shrink-0 bg-paper-300" />}
       <div data-zone="pinned" data-activity-scroll className="zn-activity-extensions relative min-h-0 overflow-y-auto">
         {pinned.map(row)}
@@ -699,14 +767,16 @@ export function ActivityBar({
                 data-dragging={drag.active === item.canonicalId || undefined}
                 type="button"
                 title={item.title ?? item.label}
+                aria-label={item.accessibleName ?? item.title ?? item.label}
                 aria-current={item.action === controller.activeActivityId ? 'page' : undefined}
                 onClick={() => choose(item)}
                 onContextMenu={(e) => e.preventDefault()}
-                className={`flex min-w-0 flex-col items-center gap-1 rounded-lg px-1 py-2 hover:bg-paper-200 aria-[current=page]:bg-paper-200 aria-[current=page]:text-accent ${drag.active === item.canonicalId ? pickup : ''}`}
+                className={`relative flex min-w-0 flex-col items-center gap-1 rounded-lg px-1 py-2 hover:bg-paper-200 aria-[current=page]:bg-paper-200 aria-[current=page]:text-accent ${drag.active === item.canonicalId ? pickup : ''}`}
               >
                 <span aria-hidden="true" className="zn-activity-icon relative flex h-6 w-6 items-center justify-center">
                   {item.icon}
                 </span>
+                {item.badge}
                 <span className="w-full truncate text-center text-xs">{item.label}</span>
               </button>
             ))}

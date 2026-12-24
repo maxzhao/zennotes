@@ -581,22 +581,25 @@
 .zn-composer .cm-cursor {
   border-left-color: currentColor;
 }
-.zn-composer .cm-tooltip.cm-tooltip-autocomplete {
-  max-width: min(80vw, 460px);
+.cm-tooltip.cm-tooltip-autocomplete.zn-chat-completions {
+  max-width: min(calc(100vw - 16px), 460px);
   overflow: hidden;
   @apply rounded-lg border border-paper-300 bg-paper-50 text-ink-900 shadow-panel;
 }
-.zn-composer .cm-tooltip-autocomplete > ul {
-  max-height: 30vh;
+.cm-tooltip.cm-tooltip-autocomplete.zn-chat-completions > ul {
+  max-height: min(30vh, 280px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   font: inherit;
   font-size: 13px;
 }
-.zn-composer .cm-tooltip-autocomplete > ul > li {
+.cm-tooltip.cm-tooltip-autocomplete.zn-chat-completions > ul > li {
   padding: 6px 10px;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.zn-composer .cm-tooltip-autocomplete > ul > li[aria-selected] {
+.cm-tooltip.cm-tooltip-autocomplete.zn-chat-completions > ul > li[aria-selected] {
   @apply bg-accent text-paper-50;
 }
 @media (pointer: coarse) {

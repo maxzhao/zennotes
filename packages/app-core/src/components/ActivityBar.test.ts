@@ -12,7 +12,8 @@ import { APPROVALS_TAB_PATH,PIPELINE_TAB_PATH } from '@shared/workspace-tools'
 import { findLeaf, makeLeaf } from '../lib/pane-layout'
 import { navigateWorkspace, webWorkspace } from '../lib/web-workspace'
 import { useStore } from '../store'
-import { ActivityBar } from './ActivityBar'
+import { ActivityBar, activeSessionCount, formatActivityBadge } from './ActivityBar'
+import { useSummaries } from './sessions/summary'
 import { useApprovalSelection } from './sessions/navigation'
 import { GlobalWorkspace } from './GlobalWorkspace'
 import { ProjectDirectoryView } from './ProjectDirectory'
@@ -781,5 +782,54 @@ it('scales rail width, icons, labels, bell, badge, and ResizeObserver threshold 
     expect(button('更多')).not.toBeNull()
     act(() => resize(spec.showAt))
     expect(button('更多')).toBeNull()
+  }
+})
+
+it('shows deduplicated executing session badge on the Sessions activity icon and caps overflow counts at 99+', async () => {
+  expect(formatActivityBadge(0)).toBe('')
+  expect(formatActivityBadge(1)).toBe('1')
+  expect(formatActivityBadge(99)).toBe('99')
+  expect(formatActivityBadge(100)).toBe('99+')
+  expect(formatActivityBadge(240)).toBe('99+')
+  expect(
+    activeSessionCount(
+      {
+        fleet: [
+          {
+            project_id: 'p1',
+            checkouts: [
+              { path: '/a', occupancy: { session_key: 's1', execution_state: 'running', title: 'A', origin_kind: 'manual' } },
+              { path: '/b', occupancy: { session_key: 's2', execution_state: 'waiting_ask', title: 'B', origin_kind: 'manual' } },
+            ],
+          } as never,
+        ],
+        active_mandates: [
+          { id: 'm1', project_id: 'p1', checkout: '/a', status: 'running', updated_at: '', value: { thread_key: 's1' } },
+          { id: 'm2', project_id: 'p1', checkout: '/c', status: 'queued', updated_at: '', value: { thread_key: 's3' } },
+          { id: 'm3', project_id: 'p1', checkout: '/d', status: 'waiting_human', updated_at: '', value: { thread_key: 's4' } },
+        ],
+      },
+      {
+        s1: { execution_state: 'running' },
+        s5: { execution_state: 'queued' },
+        s6: { execution_state: 'idle' },
+      },
+    ),
+  ).toBe(3)
+
+  await act(async () => root.render(bar()))
+  expect(host.querySelector('[data-session-activity-badge]')).toBeNull()
+
+  const many: Record<string, { execution_state: 'running' }> = {}
+  for (let i = 0; i < 105; i++) many[`run:${i}`] = { execution_state: 'running' }
+  try {
+    act(() => useSummaries.setState(many, true))
+    const badge = host.querySelector<HTMLElement>('[data-session-activity-badge]')!
+    expect(badge.textContent).toBe('99+')
+    const sessionsBtn = host.querySelector<HTMLButtonElement>('[data-activity-id="builtin:sessions"] button')!
+    expect(sessionsBtn.getAttribute('aria-label')).toContain('105')
+    expect(sessionsBtn.getAttribute('title')).toContain('105')
+  } finally {
+    act(() => useSummaries.setState({}, true))
   }
 })
