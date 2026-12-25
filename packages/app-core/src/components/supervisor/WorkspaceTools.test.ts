@@ -1417,17 +1417,22 @@ it('filters scheduled and direct meetings as one source and displays the meeting
   expect(writes).toHaveLength(0)
 })
 
-it('sends WeCom tests through the bridge without opening a WebSocket', async () => {
+it('sends WeCom tests through the bridge even when ice_broken is false and renders last_error prominently', async () => {
   data.channel_health.wecom = {
     configured: true,
     ws_connected: true,
-    ice_broken: true,
+    ice_broken: false,
+    notify_enabled: true,
+    ask_enabled: false,
     owner_count: 1,
     last_ping_at: null,
-    last_error: null,
+    last_error: 'wecom errcode=40001 invalid credential',
   }
   await show('channels', true)
   expect(writes).toHaveLength(0)
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('wecom errcode=40001 invalid credential')
+  const testBtn = button('发送测试回执')
+  expect(testBtn.disabled).toBe(false)
   await click('发送测试回执')
   expect(writes).toEqual([{ url: base + '/channels/test-receipt', body: { channel: 'wecom' } }])
   expect(sockets).toHaveLength(0)
@@ -1483,6 +1488,24 @@ it('saves and clears Telegram and WeCom display names through PUT /channels/sett
   expect(button('解除绑定')).toBeUndefined()
   expect(button('关联新话题')).toBeUndefined()
   expect(button('创建并关联专属话题')).toBeUndefined()
+  const tgNotify = host.querySelector<HTMLInputElement>('input[aria-label="Telegram 接收通知"]')!
+  const tgAsk = host.querySelector<HTMLInputElement>('input[aria-label="Telegram 接收提问/拍板"]')!
+  const wcNotify = host.querySelector<HTMLInputElement>('input[aria-label="企业微信 接收通知"]')!
+  const wcAsk = host.querySelector<HTMLInputElement>('input[aria-label="企业微信 接收提问/拍板"]')!
+  expect(tgNotify.checked).toBe(true)
+  expect(tgAsk.checked).toBe(true)
+  expect(wcNotify.checked).toBe(true)
+  expect(wcAsk.checked).toBe(true)
+  await act(async () => tgNotify.click())
+  expect(writes[3]).toEqual({
+    url: base + '/channels/settings',
+    body: { channel: 'telegram', notify_enabled: false },
+  })
+  await act(async () => wcAsk.click())
+  expect(writes[4]).toEqual({
+    url: base + '/channels/settings',
+    body: { channel: 'wecom', ask_enabled: false },
+  })
 })
 
 const page = (items: object[], next_cursor: string | null = null, total_count = items.length) => ({

@@ -5,7 +5,7 @@ import { expect, it, vi, afterEach } from 'vitest'
 import { chatTabPath, chatKey, readOnlyReason } from '@shared/web-chat'
 import { makeLeaf } from '../../lib/pane-layout'
 import { useStore } from '../../store'
-import { acquire, SessionChannel, projectEvent } from './channel'
+import { acquire, CHAT_DRAFTS_KEY, clearChatDrafts, flushChatDrafts, SessionChannel, projectEvent } from './channel'
 import { observeNotices, useSettled } from './summary'
 import { utf16Offset } from './Composer'
 import { trackChatScroll, type ChatScrollAnchor } from './chat-scroll'
@@ -2262,3 +2262,44 @@ it('portals chat composer @/#/ completion tooltips to document.body with fixed p
       document.querySelectorAll('.zn-chat-completions').forEach((el) => el.remove())
     }
   }))
+
+it('persists per-session composer drafts across refresh, clears on empty/send and logout, and caps storage', () => {
+  clearChatDrafts()
+  try {
+    const first = new SessionChannel('draft-refresh-a', '/api')
+    const second = new SessionChannel('draft-refresh-b', '/api')
+    first.draft = '未发送草稿 A'
+    second.draft = '草稿 B'
+    // Flushing (e.g. on pagehide/beforeunload or after debounce) writes to localStorage.
+    flushChatDrafts()
+    const raw = JSON.parse(localStorage.getItem(CHAT_DRAFTS_KEY)!) as Record<string, { text: string }>
+    expect(Object.values(raw).map((entry) => entry.text).sort()).toEqual(['未发送草稿 A', '草稿 B'])
+
+    // Recreating the channel simulates a full browser refresh.
+    const reloadedA = new SessionChannel('draft-refresh-a', '/api')
+    const reloadedB = new SessionChannel('draft-refresh-b', '/api')
+    expect(reloadedA.draft).toBe('未发送草稿 A')
+    expect(reloadedB.draft).toBe('草稿 B')
+
+    // Clearing draft (e.g. after successful send) removes only that session's entry immediately.
+    reloadedA.draft = ''
+    expect(new SessionChannel('draft-refresh-a', '/api').draft).toBe('')
+    expect(new SessionChannel('draft-refresh-b', '/api').draft).toBe('草稿 B')
+
+    // Workspace logout clears all persisted drafts.
+    window.dispatchEvent(new Event('zn:workspace-logout'))
+    expect(localStorage.getItem(CHAT_DRAFTS_KEY)).toBeNull()
+    expect(new SessionChannel('draft-refresh-b', '/api').draft).toBe('')
+
+    // Capacity cap keeps only the most recent 100 entries.
+    for (let i = 0; i < 120; i++) {
+      const ch = new SessionChannel(`cap-${i}`, '/api')
+      ch.draft = `msg-${i}`
+    }
+    flushChatDrafts()
+    const capped = JSON.parse(localStorage.getItem(CHAT_DRAFTS_KEY)!) as Record<string, unknown>
+    expect(Object.keys(capped).length).toBeLessThanOrEqual(100)
+  } finally {
+    clearChatDrafts()
+  }
+})

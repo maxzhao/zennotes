@@ -582,6 +582,8 @@ export interface ChannelHealth {
     polling_healthy: boolean
     bot_username: string | null
     display_name?: string | null
+    notify_enabled?: boolean
+    ask_enabled?: boolean
     private_topics_enabled: boolean
     bound_topics_count: number
     last_poll_ok_at: string | null
@@ -592,21 +594,32 @@ export interface ChannelHealth {
     ws_connected: boolean
     ice_broken: boolean
     display_name?: string | null
+    notify_enabled?: boolean
+    ask_enabled?: boolean
     owner_count: number
     last_ping_at: string | null
     last_error: string | null
   }
 }
 export type ChannelId = 'telegram' | 'wecom'
+export interface ChannelSettingsEntry {
+  display_name?: string | null
+  notify_enabled?: boolean
+  ask_enabled?: boolean
+}
 export interface ChannelSettingsUpdate {
   channel: ChannelId
-  display_name: string | null
+  display_name?: string | null
+  notify_enabled?: boolean
+  ask_enabled?: boolean
 }
 export interface ChannelSettingsResponse {
   ok: true
   channel: ChannelId
-  display_name: string | null
-  settings: Partial<Record<ChannelId, { display_name?: string | null }>>
+  display_name?: string | null
+  notify_enabled?: boolean
+  ask_enabled?: boolean
+  settings: Partial<Record<ChannelId, ChannelSettingsEntry>>
 }
 export interface TelegramTopic {
   thread_id: number

@@ -136,7 +136,17 @@ export function Access({ p }: { p: SupervisorProject }) {
     </form>
   )
 }
-export function Topics({ displayName }: { displayName?: string | null } = {}) {
+export function Topics({
+  displayName,
+  notifyEnabled,
+  askEnabled,
+  lastError,
+}: {
+  displayName?: string | null
+  notifyEnabled?: boolean
+  askEnabled?: boolean
+  lastError?: string | null
+} = {}) {
   useLiveLocale()
 
   const { data, project, filter } = usePlane()
@@ -145,6 +155,9 @@ export function Topics({ displayName }: { displayName?: string | null } = {}) {
   const visible = bound.filter((t) => matches(filter, ...projectSearchTerms(data, t.project_id), t.topic_name))
   const tg = data.channel_health?.telegram
   const tgDisplayName = displayName !== undefined ? displayName : tg?.display_name
+  const tgNotifyEnabled = notifyEnabled !== undefined ? notifyEnabled : tg?.notify_enabled
+  const tgAskEnabled = askEnabled !== undefined ? askEnabled : tg?.ask_enabled
+  const tgLastError = lastError !== undefined ? lastError : tg?.last_error
   return (
     <section className="sv-card">
       <h2>{tr('supervisor.telegramPrivateTopics')}</h2>
@@ -154,7 +167,6 @@ export function Topics({ displayName }: { displayName?: string | null } = {}) {
           tg?.bot_username,
           tg?.polling_healthy ? tr('supervisor.pollingNormally') : tr('supervisor.onlineUnconfirmed'),
           tg?.last_poll_ok_at && when(tg.last_poll_ok_at),
-          tg?.last_error,
         )}
       </small>
       <ChannelDisplayNameForm
@@ -163,6 +175,17 @@ export function Topics({ displayName }: { displayName?: string | null } = {}) {
         value={tgDisplayName}
         placeholder={tg?.bot_username || 'Telegram Bot'}
       />
+      <ChannelDeliveryToggles
+        channel="telegram"
+        label="Telegram"
+        notifyEnabled={tgNotifyEnabled}
+        askEnabled={tgAskEnabled}
+      />
+      {tgLastError && (
+        <p role="alert" className="sv-warn">
+          Telegram 通道错误：{tgLastError}
+        </p>
+      )}
       <small>项目主题由后端按项目别名自动创建与同步，无需手动绑定。</small>
       <Empty
         error={topics.error}
@@ -619,6 +642,56 @@ function ChannelDisplayNameForm({
     </form>
   )
 }
+function ChannelDeliveryToggles({
+  channel,
+  label,
+  notifyEnabled,
+  askEnabled,
+}: {
+  channel: ChannelId
+  label: string
+  notifyEnabled?: boolean
+  askEnabled?: boolean
+}) {
+  const { base, busy, run } = usePlane()
+  const notifyOn = notifyEnabled !== false
+  const askOn = askEnabled !== false
+  const toggle = (field: 'notify_enabled' | 'ask_enabled', next: boolean, fieldLabel: string) => {
+    if (busy) return
+    run(async () => {
+      await api(base).updateChannelSettings({
+        channel,
+        [field]: next,
+      })
+      refreshOverview()
+      return `${label}${fieldLabel}已${next ? '开启' : '禁用'}`
+    })
+  }
+  return (
+    <div className="sv-row" role="group" aria-label={`${label} 投递开关`}>
+      <label className="sv-row">
+        <input
+          type="checkbox"
+          aria-label={`${label} 接收通知`}
+          checked={notifyOn}
+          disabled={busy}
+          onChange={(e) => toggle('notify_enabled', e.target.checked, '接收通知')}
+        />
+        接收通知 (notify)
+      </label>
+      <label className="sv-row">
+        <input
+          type="checkbox"
+          aria-label={`${label} 接收提问/拍板`}
+          checked={askOn}
+          disabled={busy}
+          onChange={(e) => toggle('ask_enabled', e.target.checked, '接收提问/拍板')}
+        />
+        接收提问/拍板 (ask)
+      </label>
+    </div>
+  )
+}
 export function Channels() {
   useLiveLocale()
 
@@ -629,7 +702,12 @@ export function Channels() {
   const tg = health?.telegram
   return (
     <div className="sv-grid sv-wide">
-      <Topics displayName={tg?.display_name} />
+      <Topics
+        displayName={tg?.display_name}
+        notifyEnabled={tg?.notify_enabled}
+        askEnabled={tg?.ask_enabled}
+        lastError={tg?.last_error}
+      />
       <section className="sv-card">
         <h2>{tr('supervisor.wecomConnection')}</h2>
         <small>
@@ -641,19 +719,28 @@ export function Channels() {
           value={w?.display_name}
           placeholder="企业微信 Bot"
         />
+        <ChannelDeliveryToggles
+          channel="wecom"
+          label="企业微信"
+          notifyEnabled={w?.notify_enabled}
+          askEnabled={w?.ask_enabled}
+        />
         <p>
           {health?.bridge_stale
             ? tr('supervisor.bridgeHeartbeatExpired')
             : w?.ws_connected
               ? tr('supervisor.connected')
               : tr('supervisor.disconnected')}{' '}
-          · {w?.ice_broken ? tr('supervisor.introduced') : tr('supervisor.notIntroduced')} ·{' '}
-          {w?.owner_count ?? '—'} {tr('supervisor.owners')}
+          · {w?.owner_count ?? '—'} {tr('supervisor.owners')}
         </p>
-        {status.error && <p role="alert">{status.error}</p>}
-        {w?.last_error}
+        {status.error && <p role="alert" className="sv-warn">{status.error}</p>}
+        {w?.last_error && (
+          <p role="alert" className="sv-warn">
+            企业微信通道错误：{w.last_error}
+          </p>
+        )}
         <button
-          disabled={busy || health?.bridge_stale || !w?.ws_connected || !w.ice_broken}
+          disabled={busy || health?.bridge_stale || !w?.ws_connected}
           onClick={() =>
             run(async () => {
               await post(base + '/channels/test-receipt', { channel: 'wecom' })

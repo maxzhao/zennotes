@@ -35,8 +35,158 @@ import type {
 } from '@zennotes/bridge-contract/web-chat'
 import { chatRefs, currentChat, useChatLayout } from './layout'
 import { allLeaves } from '../../lib/pane-layout'
+import { webWorkspace } from '../../lib/web-workspace'
 import { idleTransportMs, observeForeground, resumeCooldownMs, staleAfterHiddenMs } from '../../lib/foreground-resume'
 import { useStore } from '../../store'
+
+export const CHAT_DRAFTS_KEY = 'zen:chat-drafts:v1'
+const MAX_DRAFT_ENTRIES = 100
+const MAX_DRAFT_CHARS = 50_000
+const MAX_TOTAL_DRAFT_CHARS = 500_000
+const DRAFT_DEBOUNCE_MS = 150
+
+interface PersistedDraftEntry {
+  text: string
+  updatedAt: number
+}
+
+const pendingDrafts = new Map<string, string>()
+let draftSaveTimer: ReturnType<typeof setTimeout> | undefined
+
+function draftStorageKey(sessionKey: string): string {
+  const scope = webWorkspace?.key ?? webWorkspace?.workspaceBase ?? 'default'
+  return `${scope}::${sessionKey}`
+}
+
+function readDraftStore(): Record<string, PersistedDraftEntry> {
+  const result: Record<string, PersistedDraftEntry> = Object.create(null)
+  try {
+    const raw = JSON.parse(localStorage.getItem(CHAT_DRAFTS_KEY) ?? 'null')
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result
+    for (const [k, value] of Object.entries(raw)) {
+      if (!k || k === '__proto__' || k === 'constructor' || k === 'prototype') continue
+      if (
+        value &&
+        typeof value === 'object' &&
+        !Array.isArray(value) &&
+        typeof (value as PersistedDraftEntry).text === 'string' &&
+        (value as PersistedDraftEntry).text.length > 0
+      ) {
+        result[k] = {
+          text: (value as PersistedDraftEntry).text.slice(0, MAX_DRAFT_CHARS),
+          updatedAt:
+            typeof (value as PersistedDraftEntry).updatedAt === 'number' &&
+            Number.isFinite((value as PersistedDraftEntry).updatedAt)
+              ? (value as PersistedDraftEntry).updatedAt
+              : 0,
+        }
+      }
+    }
+  } catch {
+    /* Storage may be unavailable or corrupted. */
+  }
+  return result
+}
+
+function pruneDraftEntries(store: Record<string, PersistedDraftEntry>) {
+  const entries = Object.entries(store).sort((a, b) => b[1].updatedAt - a[1].updatedAt)
+  let total = 0
+  const kept: Record<string, PersistedDraftEntry> = Object.create(null)
+  for (const [k, entry] of entries) {
+    if (Object.keys(kept).length >= MAX_DRAFT_ENTRIES) break
+    if (total + entry.text.length > MAX_TOTAL_DRAFT_CHARS && Object.keys(kept).length > 0) break
+    kept[k] = entry
+    total += entry.text.length
+  }
+  return kept
+}
+
+function writeDraftStore(store: Record<string, PersistedDraftEntry>) {
+  const pruned = pruneDraftEntries(store)
+  const keys = Object.keys(pruned)
+  try {
+    if (!keys.length) {
+      localStorage.removeItem(CHAT_DRAFTS_KEY)
+      return
+    }
+    localStorage.setItem(CHAT_DRAFTS_KEY, JSON.stringify(pruned))
+  } catch {
+    try {
+      const entries = Object.entries(pruned).sort((a, b) => b[1].updatedAt - a[1].updatedAt)
+      const trimmed = Object.fromEntries(entries.slice(0, Math.max(1, Math.floor(entries.length / 2))))
+      localStorage.setItem(CHAT_DRAFTS_KEY, JSON.stringify(trimmed))
+    } catch {
+      /* Ignore quota or private-browsing failures so chatting keeps working. */
+    }
+  }
+}
+
+export function loadChatDraft(sessionKey: string): string {
+  const id = draftStorageKey(sessionKey)
+  if (pendingDrafts.has(id)) return pendingDrafts.get(id)!
+  return readDraftStore()[id]?.text ?? ''
+}
+
+export function flushChatDrafts(): void {
+  if (draftSaveTimer !== undefined) {
+    clearTimeout(draftSaveTimer)
+    draftSaveTimer = undefined
+  }
+  if (!pendingDrafts.size) return
+  const store = readDraftStore()
+  const now = Date.now()
+  for (const [id, text] of pendingDrafts) {
+    if (!text) delete store[id]
+    else store[id] = { text: text.slice(0, MAX_DRAFT_CHARS), updatedAt: now }
+  }
+  pendingDrafts.clear()
+  writeDraftStore(store)
+}
+
+function scheduleChatDraftSave(sessionKey: string, value: string): void {
+  const id = draftStorageKey(sessionKey)
+  if (!value) {
+    pendingDrafts.delete(id)
+    const store = readDraftStore()
+    if (Object.hasOwn(store, id)) {
+      delete store[id]
+      writeDraftStore(store)
+    }
+    if (!pendingDrafts.size && draftSaveTimer !== undefined) {
+      clearTimeout(draftSaveTimer)
+      draftSaveTimer = undefined
+    }
+    return
+  }
+  pendingDrafts.set(id, value)
+  if (draftSaveTimer !== undefined) clearTimeout(draftSaveTimer)
+  draftSaveTimer = setTimeout(() => {
+    draftSaveTimer = undefined
+    flushChatDrafts()
+  }, DRAFT_DEBOUNCE_MS)
+}
+
+export function clearChatDrafts(): void {
+  if (draftSaveTimer !== undefined) {
+    clearTimeout(draftSaveTimer)
+    draftSaveTimer = undefined
+  }
+  pendingDrafts.clear()
+  try {
+    localStorage.removeItem(CHAT_DRAFTS_KEY)
+  } catch {
+    /* Storage may be unavailable. */
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', flushChatDrafts)
+  window.addEventListener('beforeunload', flushChatDrafts)
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) flushChatDrafts()
+  })
+  window.addEventListener('zn:workspace-logout', clearChatDrafts)
+}
 import {
   post,
   request,
@@ -392,7 +542,15 @@ interface Pending {
 export class SessionChannel {
   readonly state = createStore<View>(() => ({ ...initial }))
   readonly url: string
-  draft = ''
+  private _draft = ''
+  get draft(): string {
+    return this._draft
+  }
+  set draft(value: string) {
+    if (this._draft === value) return
+    this._draft = value
+    scheduleChatDraftSave(this.key, value)
+  }
   scrollAnchor?: ChatScrollAnchor
   private readonly bottomListeners = new Set<() => void>()
   onScrollToBottom(listener: () => void) {
@@ -422,6 +580,7 @@ export class SessionChannel {
     base: string,
   ) {
     this.url = base + '/sessions/' + enc(key)
+    this._draft = loadChatDraft(key)
     this.actions = clientActions(
       key,
       (preview) => {
