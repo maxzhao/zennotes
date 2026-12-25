@@ -74,6 +74,8 @@ function updatedSummary(old: SessionSummary, patch: SessionMeta | Partial<Sessio
   if (generation) next.handoff_generation = generation
   const role = meta.roleId || meta.role_id || meta.role || meta.default_role
   if (role) next.role = role
+  const projectId = (patch as { project_id?: string | null }).project_id ?? meta.project_id
+  if (projectId) next.project_id = projectId
   return Object.keys(next).some((k) => next[k as keyof SessionSummary] !== old[k as keyof SessionSummary])
     ? next
     : undefined

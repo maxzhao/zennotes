@@ -11,7 +11,7 @@ export const ChatVim = createContext({
   mode: (_mode: string) => {},
   delivery: (_delivery: Delivery) => {},
   read: (_target: ReadTarget) => {},
-  compose: (_paste?: boolean) => {},
+  compose: (_paste?: boolean, _insert?: boolean) => {},
 })
 export function insertMode(view: EditorView) {
   const cm = getCM(view)
@@ -109,6 +109,11 @@ export function composerKeys(
       return
     }
     if (insert || visual) return
+    if (ctrlKey && !metaKey && !e.altKey && !e.shiftKey && key === 'k' && completionStatus(view.state) !== 'active') {
+      consume()
+      actions.chat.read('last-line')
+      return
+    }
     if (ctrlKey && key === 'r') {
       consume()
       Vim.handleKey(cm, '<C-r>', 'user')
@@ -132,7 +137,7 @@ export function composerKeys(
       if (actions.running()) actions.chat.delivery(key === 'A' ? 'queue' : 'interrupt')
       return
     }
-    if (!first && line.number === 1 && (key === 'k' || key === 'ArrowUp') && !cm.state.vim?.inputState?.operator) {
+    if (!first && line.number === 1 && key === 'ArrowUp' && !cm.state.vim?.inputState?.operator) {
       consume()
       actions.chat.read('last-line')
       return

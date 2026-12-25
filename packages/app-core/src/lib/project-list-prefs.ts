@@ -2,9 +2,11 @@ import { create } from 'zustand'
 
 export const PROJECT_RECENT_KEY = 'zen:project-recent:v1'
 export const PROJECT_CARD_SIZE_KEY = 'zen:project-card-size:v1'
+export const TERMINAL_CARD_SIZE_KEY = 'zen:terminal-card-size:v1'
 export const PROJECT_CARD_MIN = 200
 export const PROJECT_CARD_MAX = 480
 export const PROJECT_CARD_DEFAULT = 280
+export const TERMINAL_CARD_DEFAULT = 300
 
 function isSafeProjectId(projectId: string) {
   return !!projectId && projectId !== '__proto__' && projectId !== 'constructor' && projectId !== 'prototype'
@@ -40,18 +42,30 @@ export function readProjectCardSize(): number {
   }
 }
 
+export function readTerminalCardSize(): number {
+  try {
+    const raw = Number(localStorage.getItem(TERMINAL_CARD_SIZE_KEY))
+    return Number.isFinite(raw) && raw > 0 ? clampProjectCardSize(raw) : TERMINAL_CARD_DEFAULT
+  } catch {
+    return TERMINAL_CARD_DEFAULT
+  }
+}
+
 export const useProjectListPrefs = create<{
   recent: Record<string, number>
   cardSize: number
+  terminalCardSize: number
 }>(() => ({
   recent: readRecentProjects(),
   cardSize: readProjectCardSize(),
+  terminalCardSize: readTerminalCardSize(),
 }))
 
 export function syncProjectListPrefsFromStorage() {
   useProjectListPrefs.setState({
     recent: readRecentProjects(),
     cardSize: readProjectCardSize(),
+    terminalCardSize: readTerminalCardSize(),
   })
 }
 
@@ -75,6 +89,16 @@ export function setProjectCardSize(size: number) {
     // Storage may be disabled or full. Keep in-memory state updated.
   }
   useProjectListPrefs.setState({ cardSize: clamped })
+}
+
+export function setTerminalCardSize(size: number) {
+  const clamped = clampProjectCardSize(size)
+  try {
+    localStorage.setItem(TERMINAL_CARD_SIZE_KEY, String(clamped))
+  } catch {
+    // Storage may be disabled or full. Keep in-memory state updated.
+  }
+  useProjectListPrefs.setState({ terminalCardSize: clamped })
 }
 
 export function sortProjectsByRecent<T extends { project_id: string }>(

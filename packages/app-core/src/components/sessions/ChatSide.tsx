@@ -3,6 +3,7 @@ import { useI18n as useLiveLocale } from '../../lib/i18n'
 import { Generation, SessionIcon } from './SessionIndicator'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { useSessionTitles } from './summary'
+import { useStore } from '../../store'
 import { hideSide, moveMain, moveSide, showSide, useChatLayout } from './layout'
 
 const SessionTab = lazy(() => import('./SessionTab'))
@@ -44,6 +45,7 @@ export function ChatSide() {
   if (!visible) return null
   const focus = () => {
     if (!useChatLayout.getState().sideFocused) useChatLayout.setState({ sideFocused: true })
+    if (useStore.getState().focusedPanel !== 'chatside') useStore.getState().setFocusedPanel('chatside')
   }
   return (
     <>

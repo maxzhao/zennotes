@@ -1433,6 +1433,58 @@ it('sends WeCom tests through the bridge without opening a WebSocket', async () 
   expect(sockets).toHaveLength(0)
 })
 
+it('saves and clears Telegram and WeCom display names through PUT /channels/settings', async () => {
+  data.channel_health = {
+    bridge_stale: false,
+    received_at: card.created_at,
+    telegram: {
+      configured: true,
+      polling_healthy: true,
+      bot_username: 'maxa_bot',
+      display_name: '原 TG',
+      private_topics_enabled: true,
+      bound_topics_count: 1,
+      last_poll_ok_at: card.created_at,
+      last_error: null,
+    },
+    wecom: {
+      configured: true,
+      ws_connected: true,
+      ice_broken: true,
+      display_name: null,
+      owner_count: 1,
+      last_ping_at: card.created_at,
+      last_error: null,
+    },
+  }
+  await show('channels', true)
+  input('[aria-label="Telegram 显示名称"]', 'Maxa 助手')
+  const tgForm = host.querySelector('[aria-label="Telegram 显示名称"]')!.closest('form')!
+  await act(async () => tgForm.querySelector<HTMLButtonElement>('button[type="submit"]')!.click())
+  expect(writes[0]).toEqual({
+    url: base + '/channels/settings',
+    body: { channel: 'telegram', display_name: 'Maxa 助手' },
+  })
+  input('[aria-label="Telegram 显示名称"]', '   ')
+  await act(async () => tgForm.querySelector<HTMLButtonElement>('button[type="submit"]')!.click())
+  expect(writes[1]).toEqual({
+    url: base + '/channels/settings',
+    body: { channel: 'telegram', display_name: null },
+  })
+  input('[aria-label="企业微信显示名称"]', '企微助理')
+  const wecomForm = host.querySelector('[aria-label="企业微信显示名称"]')!.closest('form')!
+  await act(async () => wecomForm.querySelector<HTMLButtonElement>('button[type="submit"]')!.click())
+  expect(writes[2]).toEqual({
+    url: base + '/channels/settings',
+    body: { channel: 'wecom', display_name: '企微助理' },
+  })
+  expect(host.textContent).toContain('项目主题由后端按项目别名自动创建与同步')
+  expect(host.querySelector('input[aria-label="话题名称"]')).toBeNull()
+  expect(button('解除绑定')).toBeUndefined()
+  expect(button('关联新话题')).toBeUndefined()
+  expect(button('创建并关联专属话题')).toBeUndefined()
+})
+
 const page = (items: object[], next_cursor: string | null = null, total_count = items.length) => ({
   items,
   next_cursor,
@@ -2174,9 +2226,12 @@ it('groups all origins, keeps cron management separate and opens live channel se
   expect(open).toHaveBeenCalledWith(expect.any(String), 'zen://chat/q')
   const exactTab = (label: string) =>
     Array.from(host.querySelectorAll('button')).find((el) => el.textContent === label)
-  expect(exactTab('渠道')).toBeUndefined()
+  expect(exactTab('渠道')).toBeTruthy()
   await click('全部工作树')
   expect(button('开发对话')).toBeTruthy()
+  await act(async () => exactTab('渠道')!.click())
+  expect(button('手动对话')).toBeUndefined()
+  expect(button('渠道提问')).toBeTruthy()
   expect(button('定时规则')).toBeTruthy()
   act(() => {
     streams[0].onmessage!({data:JSON.stringify({type:'session_meta_updated', session_key:'q',title:'自动标题'})})
@@ -2186,24 +2241,22 @@ it('groups all origins, keeps cron management separate and opens live channel se
   expect(useSummaries.getState().q.execution_state).toBe('failed')
 })
 
-it('shows the channel origin filter in global scope and hides/resets it in project scope', async () => {
+it('shows the channel origin filter in both project and global scopes', async () => {
   fixture = ({pathname}) => pathname.endsWith('/sessions') ? page([
     { ...session, session_key: 'q', title: 'TG 消息', origin_kind: 'channel', channel: 'telegram', execution_state: 'idle' },
     { ...session, session_key: 'm', title: '手动对话' },
   ]) : undefined
   const exactTab = (label: string) =>
     Array.from(host.querySelectorAll('button')).find((el) => el.textContent === label)
-  await showPanel(true)
-  expect(exactTab('渠道')).toBeTruthy()
-  await act(async () => exactTab('渠道')!.click())
-  expect(button('手动对话')).toBeUndefined()
-  expect(button('TG 消息')).toBeTruthy()
-  // Unmount and remount in project scope (workspace change uses full page reload in production).
-  act(() => root.unmount())
-  root = createRoot(host)
-  await showPanel(false)
-  expect(exactTab('渠道')).toBeUndefined()
-  expect(button('手动对话')).toBeTruthy()
+  for (const global of [false, true]) {
+    act(() => root.unmount())
+    root = createRoot(host)
+    await showPanel(global)
+    expect(exactTab('渠道')).toBeTruthy()
+    await act(async () => exactTab('渠道')!.click())
+    expect(button('手动对话')).toBeUndefined()
+    expect(button('TG 消息')).toBeTruthy()
+  }
 })
 
 it('submits one ordered batch and hides an externally settled ask without waiting for refresh', async () => {

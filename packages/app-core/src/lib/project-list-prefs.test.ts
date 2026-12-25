@@ -6,11 +6,15 @@ import {
   PROJECT_CARD_MIN,
   PROJECT_CARD_SIZE_KEY,
   PROJECT_RECENT_KEY,
+  TERMINAL_CARD_DEFAULT,
+  TERMINAL_CARD_SIZE_KEY,
   clampProjectCardSize,
   readProjectCardSize,
   readRecentProjects,
+  readTerminalCardSize,
   recordProjectVisit,
   setProjectCardSize,
+  setTerminalCardSize,
   sortProjectsByRecent,
   useProjectListPrefs,
 } from './project-list-prefs'
@@ -56,4 +60,9 @@ it('clamps and persists card size within supported bounds', () => {
   expect(localStorage.getItem(PROJECT_CARD_SIZE_KEY)).toBe('360')
   expect(readProjectCardSize()).toBe(360)
   expect(useProjectListPrefs.getState().cardSize).toBe(360)
+  expect(readTerminalCardSize()).toBe(TERMINAL_CARD_DEFAULT)
+  setTerminalCardSize(380)
+  expect(localStorage.getItem(TERMINAL_CARD_SIZE_KEY)).toBe('380')
+  expect(readTerminalCardSize()).toBe(380)
+  expect(useProjectListPrefs.getState().terminalCardSize).toBe(380)
 })

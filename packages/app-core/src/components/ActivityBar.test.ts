@@ -833,3 +833,132 @@ it('shows deduplicated executing session badge on the Sessions activity icon and
     act(() => useSummaries.setState({}, true))
   }
 })
+
+it('isolates executing session counts per project and clears settled sessions immediately over stale overview', () => {
+  const overview = {
+    fleet: [
+      {
+        project_id: 'p1',
+        checkouts: [
+          { path: '/p1', occupancy: { session_key: 's-stale', execution_state: 'running', title: 'Stale', origin_kind: 'manual' } },
+          { path: '/p1b', occupancy: { session_key: 's-live', execution_state: 'running', title: 'Live', origin_kind: 'manual' } },
+        ],
+      } as never,
+      {
+        project_id: 'p2',
+        checkouts: [
+          { path: '/p2', occupancy: { session_key: 's-p2', execution_state: 'running', title: 'Other', origin_kind: 'manual' } },
+        ],
+      } as never,
+    ],
+    active_mandates: [
+      { id: 'm1', project_id: 'p1', checkout: '/p1', status: 'running', updated_at: '', value: { thread_key: 's-stale' } },
+      { id: 'm2', project_id: 'p2', checkout: '/p2', status: 'queued', updated_at: '', value: { thread_key: 's-p2-m' } },
+    ],
+  }
+  const summaries = {
+    's-stale': { execution_state: 'idle' as const, project_id: 'p1' },
+    's-p2-summary': { execution_state: 'running' as const, project_id: 'p2' },
+  }
+  expect(activeSessionCount(overview, summaries, { global: false, projectId: 'p1' })).toBe(1)
+  expect(activeSessionCount(overview, summaries, { global: true })).toBe(4)
+})
+
+it('shows project-scoped 4-state tab title and favicon badge, flashes in background, and stays quiet on active foreground session', async () => {
+  vi.useFakeTimers()
+  const { WorkspaceIdentity, computeTabActivity, formatTabTitle } = await import('./WorkspaceIdentity')
+  const { useSummaries, resetSummaries } = await import('./sessions/summary')
+  const { TAB_FLASH_PREF, TAB_STATUS_PREF, getNotificationPrefs, useNotificationPrefs } = await import('./sessions/desktop')
+  const feed = await import('./supervisor/feed')
+  const { makeLeaf } = await import('../lib/pane-layout')
+  const { chatTabPath } = await import('@shared/web-chat')
+  const supervisor = vi.spyOn(feed, 'useSupervisor').mockReturnValue({ global: false, base: '/api', overview: undefined })
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+  const link = document.head.appendChild(document.createElement('link'))
+  link.rel = 'icon'
+  link.href = '/favicon.png'
+  const origCreate = document.createElement.bind(document)
+  const fillStyles: string[] = []
+  const fakeCtx = {
+    clearRect: vi.fn(),
+    drawImage: vi.fn(),
+    beginPath: vi.fn(),
+    arc: vi.fn(),
+    fill: vi.fn(() => { fillStyles.push(fakeCtx.fillStyle) }),
+    fillText: vi.fn(),
+    fillStyle: '',
+    font: '',
+    textAlign: 'center',
+    textBaseline: 'middle',
+  }
+  const createEl = vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+    if (tag === 'canvas') {
+      return {
+        width: 64,
+        height: 64,
+        getContext: () => fakeCtx,
+        toDataURL: () => `data:image/png;base64,badge-${fillStyles.join(',')}`,
+      } as unknown as HTMLCanvasElement
+    }
+    return origCreate(tag)
+  }) as typeof document.createElement)
+  try {
+    expect(
+      computeTabActivity(
+        {
+          fleet: [],
+          active_mandates: [],
+          needs_you: [{ request_id: 'r1', project_id: 'p2', status: 'pending' } as never],
+        },
+        { 's-p2': { execution_state: 'running', project_id: 'p2' } },
+        new Set(),
+        { global: false, projectIds: ['p1'] },
+      ).status,
+    ).toBe('idle')
+    expect(formatTabTitle('Demo', 'waiting_ask', 0)).toBe('[待拍板] Demo')
+    expect(formatTabTitle('Demo', 'running', 2)).toBe('(运行中 2) Demo')
+    expect(formatTabTitle('Demo', 'failed', 0)).toBe('[失败] Demo')
+    expect(formatTabTitle('Demo', 'completed_unread', 0)).toBe('[已完成] Demo')
+
+    const leaf = makeLeaf([chatTabPath('fg')], chatTabPath('fg'))
+    useStore.setState({ paneLayout: leaf, activePaneId: leaf.id, projectDirectoryOpen: false })
+    await act(async () => root.render(createElement(WorkspaceIdentity, { title: 'Proj1', projectIds: ['p1'] })))
+    expect(document.title).toBe('Proj1')
+
+    // Other project activity must not leak into Proj1's tab.
+    act(() => useSummaries.setState({ 's-p2': { execution_state: 'running', project_id: 'p2' } }))
+    expect(document.title).toBe('Proj1')
+
+    // Background completion triggers [已完成] prefix, blue favicon badge, and 8s 1s-interval flash.
+    act(() => useSummaries.setState({ 's-p1': { execution_state: 'idle', completed_unread: true, project_id: 'p1' } }))
+    expect(document.title).toBe('[已完成] Proj1')
+    expect(link.href).toContain('data:image/png;base64,badge-')
+    act(() => { vi.advanceTimersByTime(1000) })
+    expect(document.title).toBe('Proj1')
+    act(() => { vi.advanceTimersByTime(1000) })
+    expect(document.title).toBe('[已完成] Proj1')
+
+    // Returning focus stops flashing and clears the tab alarm.
+    focus.mockReturnValue(true)
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    expect(document.title).toBe('Proj1')
+    expect(link.href).toMatch(/favicon\.png$/)
+
+    // Completion on the currently viewed foreground session is completely silent.
+    act(() => useSummaries.setState({ fg: { execution_state: 'running', project_id: 'p1' } }))
+    expect(document.title).toBe('(运行中 1) Proj1')
+    act(() => useSummaries.setState({ fg: { execution_state: 'idle', completed_unread: true, project_id: 'p1' } }))
+    expect(document.title).toBe('Proj1')
+  } finally {
+    act(() => root.render(null))
+    createEl.mockRestore()
+    supervisor.mockRestore()
+    focus.mockRestore()
+    resetSummaries()
+    localStorage.removeItem(TAB_STATUS_PREF)
+    localStorage.removeItem(TAB_FLASH_PREF)
+    useNotificationPrefs.setState(getNotificationPrefs())
+    link.remove()
+    vi.useRealTimers()
+  }
+})

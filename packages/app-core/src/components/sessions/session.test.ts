@@ -570,16 +570,36 @@ it.each([false, true])('collapses on dispatch only when enabled (%s) and refocus
       expect(channel.draft).toBe('')
       expect(region.hidden).toBe(enabled)
       if (enabled) {
-        expect(toggle.getAttribute('aria-label')).toBe('展开输入框')
-        act(() => { toggle.focus(); toggle.click() })
-        expect(region.hidden).toBe(false)
-        expect(document.activeElement).toBe(content)
-        act(() => editor.dispatch({ changes: { from: 0, insert: 'retry me' } }))
-        act(() => Array.from(host.querySelectorAll('button')).find((b) => b.textContent === '发送')!.click())
-        expect(region.hidden).toBe(true)
-        await act(async () => channel.receive({ type: 'error', reqId: sockets[0].frames.at(-1)!.reqId, error: 'offline' }))
-        expect(region.hidden).toBe(false)
-        expect(channel.draft).toBe('retry me')
+        // Switching tabs (unmount + remount on a fresh tab host) must keep an auto-collapsed composer collapsed.
+        const { default: SessionTab } = await import('./SessionTab')
+        const tabHost = document.body.appendChild(document.createElement('div'))
+        const switcher = createRoot(tabHost)
+        try {
+          await act(async () => switcher.render(createElement(SessionTab, { sessionKey: channel.key, paneId: 'one' })))
+          const remountedToggle = tabHost.querySelector<HTMLButtonElement>('button[aria-label="展开输入框"]')!
+          const remountedRegion = document.getElementById(remountedToggle.getAttribute('aria-controls')!)!
+          expect(remountedRegion.hidden).toBe(true)
+          expect(remountedToggle.getAttribute('aria-expanded')).toBe('false')
+          // Manual expand must persist across tab switch as well.
+          act(() => { remountedToggle.focus(); remountedToggle.click() })
+          expect(remountedRegion.hidden).toBe(false)
+          const remountedContent = tabHost.querySelector<HTMLElement>('.zn-composer .cm-content')!
+          expect(document.activeElement).toBe(remountedContent)
+          const remountedEditor = EditorView.findFromDOM(remountedContent)!
+          act(() => remountedEditor.dispatch({ changes: { from: 0, insert: 'retry me' } }))
+          act(() => Array.from(tabHost.querySelectorAll('button')).find((b) => b.textContent === '发送')!.click())
+          expect(remountedRegion.hidden).toBe(true)
+          // A send failure clearing sentMessageId while unmounted must auto-expand on return.
+          act(() => switcher.render(createElement('div', null, 'other tab')))
+          await act(async () => channel.receive({ type: 'error', reqId: sockets[0].frames.at(-1)!.reqId, error: 'offline' }))
+          await act(async () => switcher.render(createElement(SessionTab, { sessionKey: channel.key, paneId: 'one' })))
+          const failedToggle = tabHost.querySelector<HTMLButtonElement>('button[aria-label="收起输入框"]')!
+          expect(document.getElementById(failedToggle.getAttribute('aria-controls')!)!.hidden).toBe(false)
+          expect(channel.draft).toBe('retry me')
+        } finally {
+          act(() => switcher.unmount())
+          tabHost.remove()
+        }
       }
     } finally {
       act(() => useChatDisplayPrefs.getState().setPref('autoCollapseComposer', false))
@@ -1335,18 +1355,26 @@ it('temporarily hides only the Vim input on reader focus and restores focus for 
     const view = EditorView.findFromDOM(content)!
     const toggle = host.querySelector<HTMLButtonElement>('[aria-label="收起输入框"]')!
     act(() => view.focus())
-    for (const [enter, leave] of [['k', 'i'], ['[[', 'a'], ['[u', 'o'], ['k', 'gi'], ['k', 'button']]) {
-      for (const key of enter) pressChatKey(key)
+    for (const [enter, leave] of [
+      [[['k', true]], 'i'],
+      [[['[', false], ['[', false]], 'a'],
+      [[['[', false], ['u', false]], 'o'],
+      [[['k', true]], 'gi'],
+      [[['k', true]], 'ctrl-j'],
+      [[['k', true]], 'button'],
+    ] as const) {
+      for (const [key, ctrl] of enter) pressChatKey(key, ctrl)
       expect(document.activeElement).toBe(messages)
       expect(content.closest('[hidden]')).not.toBeNull()
       expect(toggle.getAttribute('aria-label')).toBe('展开输入框')
       expect(host.querySelector('.zn-chat-status')!.closest('[hidden]')).toBeNull()
       expect(localStorage.getItem(`zen:chat:composer:${channel.key}:collapsed`)).toBeNull()
       if (leave === 'button') act(() => { toggle.focus(); toggle.click() })
+      else if (leave === 'ctrl-j') pressChatKey('j', true)
       else for (const key of leave) pressChatKey(key)
       expect(document.activeElement).toBe(content)
       expect(content.closest('[hidden]')).toBeNull()
-      expect(!!getCM(view)?.state.vim?.insertMode).toBe(leave !== 'button')
+      expect(!!getCM(view)?.state.vim?.insertMode).toBe(leave !== 'button' && leave !== 'ctrl-j')
       pressChatKey('Escape')
     }
     act(() => messages.focus())
@@ -1358,7 +1386,7 @@ it('temporarily hides only the Vim input on reader focus and restores focus for 
     } finally { act(() => useStore.setState({ vimMode: true })) }
   }))
 
-it('crosses the first composer line into the last rendered line with k/Up and navigates by message', () =>
+it('uses Ctrl+k (not line-1 k) to enter messages, Ctrl+j to return in Normal mode, and navigates by message', () =>
   withChat('vim-entry', async (host, c) => {
     const { EditorView } = await import('@codemirror/view')
     const { getCM, Vim } = await import('@replit/codemirror-vim')
@@ -1374,7 +1402,9 @@ it('crosses the first composer line into the last rendered line with k/Up and na
     pressChatKey('k')
     expect(document.activeElement).toBe(content)
     expect(view.state.doc.lineAt(view.state.selection.main.head).number).toBe(1)
-    expect(pressChatKey('k')).toBe(true)
+    pressChatKey('k')
+    expect(document.activeElement).toBe(content)
+    expect(pressChatKey('k', true)).toBe(true)
     expect(document.activeElement).toBe(messages)
     pressChatKey('y'); pressChatKey('y')
     expect(Vim.getRegisterController().unnamedRegister.toString()).toBe('omega\n')
@@ -1688,7 +1718,7 @@ it('discards preview text on reset, null streams and plural committed messages',
     expect(text().match(/one copy/g)).toHaveLength(1)
   }))
 
-it('preserves both Composer cursor offset and ReadonlyVimSurface position across k/ArrowUp/[[/[u and i/a/o/gi', () =>
+it('preserves both Composer cursor offset and ReadonlyVimSurface position across Ctrl+k/ArrowUp/[[/[u and Ctrl+j/i/a/o/gi', () =>
   withChat('vim-roundtrip', async (host, c) => {
     const { EditorView } = await import('@codemirror/view')
     const { getCM } = await import('@replit/codemirror-vim')
@@ -1706,8 +1736,8 @@ it('preserves both Composer cursor offset and ReadonlyVimSurface position across
       view.dispatch({ changes: { from: 0, insert: 'abcdef' }, selection: { anchor: 3, head: 3 } })
       view.focus()
     })
-    // First visit via k lands on last line ('l' of 'last line').
-    pressChatKey('k')
+    // First visit via Ctrl+k lands on last line ('l' of 'last line').
+    pressChatKey('k', true)
     expect(document.activeElement).toBe(messages)
     // Move up to 'first line' and right to 'i' (index 1).
     pressChatKey('k'); pressChatKey('l'); pressChatKey('v')

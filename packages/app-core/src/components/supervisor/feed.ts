@@ -231,6 +231,55 @@ export async function refreshQuota(base: string) {
 
 // Apply settlements to both the live snapshot and late GETs. A fresh response
 // only needs adjusting for cards it still includes, never for an already-pruned ID.
+function isExecutingState(state?: string | null) {
+  return state === 'running' || state === 'queued'
+}
+function withoutActiveSession(overview: SupervisorOverview, key: string): SupervisorOverview {
+  let changed = false
+  const active_mandates = overview.active_mandates.filter((m) => {
+    const match = m.value?.thread_key === key
+    if (match) changed = true
+    return !match
+  })
+  const fleet = overview.fleet.map((project) => {
+    let projectChanged = false
+    const checkouts = project.checkouts.map((checkout) => {
+      if (checkout.occupancy?.session_key !== key) return checkout
+      projectChanged = true
+      return { ...checkout, occupancy: null }
+    })
+    if (!projectChanged) return project
+    changed = true
+    return { ...project, checkouts }
+  })
+  return changed ? { ...overview, active_mandates, fleet } : overview
+}
+function reconcileStaleSummaries(
+  overview: SupervisorOverview,
+  before: Record<string, ReturnType<typeof useSummaries.getState>[string]>,
+  global: boolean,
+) {
+  const allowedProjects = global ? null : new Set(overview.fleet.map((p) => p.project_id))
+  const liveKeys = new Set<string>()
+  for (const project of overview.fleet) {
+    for (const checkout of project.checkouts ?? []) {
+      const occ = checkout.occupancy
+      if (occ?.session_key && isExecutingState(occ.execution_state)) liveKeys.add(occ.session_key)
+    }
+  }
+  for (const mandate of overview.active_mandates ?? []) {
+    if (['queued', 'running', 'repairing'].includes(mandate.status) && mandate.value?.thread_key) {
+      liveKeys.add(mandate.value.thread_key)
+    }
+  }
+  const current = useSummaries.getState()
+  for (const [key, prev] of Object.entries(before)) {
+    if (!isExecutingState(prev?.execution_state)) continue
+    if (current[key] !== prev) continue
+    if (allowedProjects && prev.project_id && !allowedProjects.has(prev.project_id)) continue
+    if (!liveKeys.has(key)) summarize(key, { execution_state: 'idle' })
+  }
+}
 function withoutSettled(overview: SupervisorOverview, global: boolean, justSettled = false) {
   const settled = useSettled.getState()
   const pending = overview.needs_you.filter((card) => !settled.has(askKey(card.request_id)))
@@ -357,6 +406,7 @@ function observe(scope: Snapshot) {
           ? '?project_id=' + encodeURIComponent(webWorkspace.projectId)
           : ''
       const version = runtimeVersion
+      const beforeSummaries = useSummaries.getState()
       const overview = await request<SupervisorOverview>(scope.base + '/overview' + query, { signal })
       if (signal.aborted) return
       // The service can return an unfiltered overview for an unregistered slug.
@@ -396,7 +446,9 @@ function observe(scope: Snapshot) {
       stopTitles ??= observeTabTitles(scope.base, signal)
       lastOverview = Date.now()
       if (overview.agy_quota) overview.agy_quota = latestQuota(snapshot.overview?.agy_quota, overview.agy_quota)
-      publish({ ...scope, overview: withoutSettled(overview, scope.global) })
+      const nextOverview = withoutSettled(overview, scope.global)
+      reconcileStaleSummaries(nextOverview, beforeSummaries, scope.global)
+      publish({ ...scope, overview: nextOverview })
       if (!source && typeof EventSource !== 'undefined') {
         const stream = (source = new EventSource(`${scope.base}/events/stream`))
         const heartbeat = () => {
@@ -448,11 +500,16 @@ function observe(scope: Snapshot) {
                 ['approval_created', 'approval_settled', 'human_notify', 'turn_done'].includes(update.type)
               ) {
                 const id = update.request_id ?? update.card?.request_id
-                if (update.type === 'turn_done' && key)
+                if (update.type === 'turn_done' && key) {
                   summarize(key, {
                     execution_state: update.status === 'failed' ? 'failed' : 'idle',
                     completed_unread: update.status !== 'failed',
+                    ...(update.project_id ? { project_id: update.project_id } : {}),
                   })
+                  if (snapshot.overview) {
+                    publish({ ...snapshot, overview: withoutActiveSession(snapshot.overview, key) })
+                  }
+                }
                 if (id)
                   workspaceNotice({
                     type: update.type,
@@ -465,6 +522,12 @@ function observe(scope: Snapshot) {
               if (isSessionRuntimeChanged(update)) {
                 setSessionTitle(update.session_key, update.title ?? undefined)
                 summarize(update.session_key, update)
+                if (snapshot.overview && !isExecutingState(update.execution_state)) {
+                  publish({
+                    ...snapshot,
+                    overview: withoutActiveSession(snapshot.overview, update.session_key),
+                  })
+                }
                 runtimeVersion++
                 for (const listener of runtimeListeners) listener(update)
               }

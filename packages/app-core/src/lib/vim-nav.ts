@@ -50,6 +50,7 @@ export type Panel =
   | 'comments'
   | 'outline'
   | 'calendar'
+  | 'chatside'
   | 'hoverpreview'
   | 'tasks'
   | 'tags'
@@ -63,6 +64,7 @@ export interface PanelVisibility {
   commentsOpen: boolean
   outlineOpen: boolean
   calendarOpen: boolean
+  chatsideOpen?: boolean
   tasksViewOpen: boolean
   atlasViewOpen?: boolean
   tagsViewOpen?: boolean
@@ -88,6 +90,7 @@ export function getVisiblePanels(visibility: PanelVisibility): Panel[] {
   if (visibility.commentsOpen) panels.push('comments')
   if (visibility.outlineOpen) panels.push('outline')
   if (visibility.calendarOpen) panels.push('calendar')
+  if (visibility.chatsideOpen) panels.push('chatside')
   return panels
 }
 
@@ -98,7 +101,8 @@ const PANEL_MARKERS = {
   connections: '[data-connections-panel]',
   comments: '[data-comments-panel]',
   outline: '[data-outline-panel]',
-  calendar: '[data-calendar-panel]'
+  calendar: '[data-calendar-panel]',
+  chatside: '[data-chat-side]'
 } as const
 
 /**
@@ -128,8 +132,26 @@ export function getVisiblePanelsNow(state: {
     connectionsOpen: onScreen(PANEL_MARKERS.connections),
     commentsOpen: onScreen(PANEL_MARKERS.comments),
     outlineOpen: onScreen(PANEL_MARKERS.outline),
-    calendarOpen: onScreen(PANEL_MARKERS.calendar)
+    calendarOpen: onScreen(PANEL_MARKERS.calendar),
+    chatsideOpen: onScreen(PANEL_MARKERS.chatside)
   })
+}
+
+export function parseCtrlPaneDirection(
+  e: Pick<KeyboardEvent, 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'key'>
+): 'h' | 'j' | 'k' | 'l' | null {
+  if (!e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return null
+  if (e.key === 'h' || e.key === 'j' || e.key === 'k' || e.key === 'l') return e.key
+  return null
+}
+
+export function parseShiftTabStep(
+  e: Pick<KeyboardEvent, 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'key'>
+): -1 | 1 | null {
+  if (e.ctrlKey || e.metaKey || e.altKey || !e.shiftKey) return null
+  if (e.key === 'H') return -1
+  if (e.key === 'L') return 1
+  return null
 }
 
 /** Move left (h/k) or right (l/j) through the visible panel list. */

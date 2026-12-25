@@ -1,9 +1,35 @@
 import { t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react'
+import { create } from 'zustand'
+import { useStore as useZustandStore } from 'zustand'
 import { useChatDisplayPrefs } from './chat-display-prefs'
 import { Composer, StopControls, type ComposerHandle } from './Composer'
 import type { SessionChannel } from './channel'
+
+// Track the dispatched sentMessageId that auto-collapsed each session's composer so
+// switching tabs (unmount/remount) keeps it collapsed while a failed send (which
+// clears sentMessageId on the live channel even when unmounted) auto-expands it.
+export const useAutoCollapsedComposers = create<Record<string, string | undefined>>(() => ({}))
+
+function setAutoCollapsedComposer(key: string, sentMessageId?: string) {
+  useAutoCollapsedComposers.setState((prev) => {
+    if (prev[key] === sentMessageId) return prev
+    if (!sentMessageId) {
+      if (!(key in prev)) return prev
+      const next = { ...prev }
+      delete next[key]
+      return next
+    }
+    return { ...prev, [key]: sentMessageId }
+  }, true)
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('zn:workspace-logout', () => {
+    useAutoCollapsedComposers.setState({}, true)
+  })
+}
 
 function loadSize(key: string) {
   try {
@@ -35,21 +61,25 @@ export function ComposerDock({
   const pref = 'zen:chat:composer:' + channel.key
   const inputId = useId()
   const [manual, setManual] = useState(() => loadSize(pref + ':collapsed') === 1)
-  const [automatic, setAutomatic] = useState(false)
   const autoCollapse = useChatDisplayPrefs((s) => s.autoCollapseComposer)
+  const sentMessageId = useZustandStore(channel.state, (s) => s.sentMessageId)
+  const autoCollapsedId = useAutoCollapsedComposers((s) => s[channel.key])
+  const automatic = autoCollapse && !!sentMessageId && autoCollapsedId === sentMessageId
   const [reading, setReading] = useState(false)
   const collapsed = manual || automatic || (vimMode && reading)
   const insertOnExpand = useRef(false)
   const focusOnExpand = useRef(false)
-  // Automatic collapse lasts only for this view. Don't overwrite the user's
-  // manual preference or hide a failed send and its still-editable draft.
+  // Keep auto-collapse separate from manual preference so turning the setting off
+  // or a failed send clearing sentMessageId never hides an editable draft.
   useEffect(() => {
     if (!autoCollapse) {
-      setAutomatic(false)
+      setAutoCollapsedComposer(channel.key, undefined)
       return
     }
     return channel.state.subscribe((next, previous) => {
-      if (next.sentMessageId !== previous.sentMessageId) setAutomatic(!!next.sentMessageId)
+      if (next.sentMessageId !== previous.sentMessageId) {
+        setAutoCollapsedComposer(channel.key, next.sentMessageId)
+      }
     })
   }, [channel, autoCollapse])
   useLayoutEffect(() => {
@@ -80,11 +110,17 @@ export function ComposerDock({
   }, [vimMode])
   useLayoutEffect(() => {
     const root = container.current?.closest('.zn-chat')
-    const expand = () => {
-      if (!collapsed) { handle.current?.focus(true); return }
-      insertOnExpand.current = focusOnExpand.current = true
+    const expand = (event: Event) => {
+      event.preventDefault()
+      const insert =
+        event instanceof CustomEvent && event.detail && typeof event.detail.insert === 'boolean'
+          ? event.detail.insert
+          : true
+      if (!collapsed) { handle.current?.focus(insert); return }
+      insertOnExpand.current = insert
+      focusOnExpand.current = true
       setReading(false)
-      setAutomatic(false)
+      setAutoCollapsedComposer(channel.key, undefined)
       setManual(false)
     }
     root?.addEventListener('chat-compose', expand)
@@ -97,11 +133,19 @@ export function ComposerDock({
     return next
   }
   function toggle() {
-    save(pref + ':collapsed', collapsed ? undefined : 1)
-    focusOnExpand.current = collapsed
-    setReading(false)
-    setAutomatic(false)
-    setManual(!collapsed)
+    if (collapsed) {
+      save(pref + ':collapsed', undefined)
+      focusOnExpand.current = true
+      setReading(false)
+      setAutoCollapsedComposer(channel.key, undefined)
+      setManual(false)
+    } else {
+      save(pref + ':collapsed', 1)
+      focusOnExpand.current = false
+      setReading(false)
+      setAutoCollapsedComposer(channel.key, undefined)
+      setManual(true)
+    }
   }
   return (
     <footer className="zn-chat-width zn-composer-dock pb-2">

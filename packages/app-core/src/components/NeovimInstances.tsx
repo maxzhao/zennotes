@@ -1,5 +1,10 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState, type CSSProperties } from 'react'
-import { useProjectListPrefs } from '../lib/project-list-prefs'
+import {
+  PROJECT_CARD_MAX,
+  PROJECT_CARD_MIN,
+  setTerminalCardSize,
+  useProjectListPrefs,
+} from '../lib/project-list-prefs'
 import { projectTerminalApiBase, useProjectTerminal } from '../lib/project-terminal-state'
 import { webWorkspace } from '../lib/web-workspace'
 import { useWorktree } from './sessions/workbench'
@@ -67,15 +72,35 @@ export function useInstanceInventory(open: boolean) {
 type Inventory = ReturnType<typeof useInstanceInventory>
 
 function Status({ value }: { value: string }) {
-  const color =
+  const tone =
     value === 'failed'
-      ? 'bg-danger/10 text-danger'
+      ? { pill: 'bg-rose-500/20 text-rose-300 ring-rose-400/30', dot: 'bg-rose-400' }
       : value === 'running'
-        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+        ? { pill: 'bg-emerald-500/20 text-emerald-300 ring-emerald-400/30', dot: 'bg-emerald-400' }
         : value === 'waiting_ask' || value === 'restarting'
-          ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-          : 'bg-paper-200 text-ink-700'
-  return <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${color}`}>{value}</span>
+          ? { pill: 'bg-amber-500/20 text-amber-300 ring-amber-400/30', dot: 'bg-amber-400' }
+          : { pill: 'bg-zinc-700/70 text-zinc-300 ring-zinc-500/30', dot: 'bg-zinc-400' }
+  return (
+    <span
+      title={`状态：${value}`}
+      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 font-mono text-[11px] font-medium ring-1 ring-inset ${tone.pill}`}
+    >
+      <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${tone.dot}`} />
+      {value}
+    </span>
+  )
+}
+
+function WindowDots({ state }: { state: string }) {
+  const active = state === 'running' || state === 'waiting_ask' || state === 'restarting'
+  const failed = state === 'failed'
+  return (
+    <span aria-hidden="true" className="flex shrink-0 items-center gap-1.5">
+      <span className={`h-2.5 w-2.5 rounded-full ${failed ? 'bg-[#ff5f57]' : active ? 'bg-[#ff5f57]/80' : 'bg-zinc-600/80'}`} />
+      <span className={`h-2.5 w-2.5 rounded-full ${active ? 'bg-[#febc2e]/80' : 'bg-zinc-600/60'}`} />
+      <span className={`h-2.5 w-2.5 rounded-full ${state === 'running' ? 'bg-[#28c840]' : active ? 'bg-[#28c840]/60' : 'bg-zinc-600/40'}`} />
+    </span>
+  )
 }
 
 function HostDetails({ host }: { host: WorktreeHost }) {
@@ -84,29 +109,35 @@ function HostDetails({ host }: { host: WorktreeHost }) {
     `${hostURL(host)}/logs?lines=100`,
     revision,
   )
+  const identityLine = `宿主 ${host.host_id} · 项目 ${host.project_id} · ${host.unit} · 启动于 ${host.started_at || '—'}`
+  const stateLine = `宿主状态 ${host.host_state} · 执行状态 ${host.execution_state} · 执行键 ${host.active_exec_key || '—'} · 存档 ${host.occupying_save_id || '—'}`
   return (
-    <div className="mt-3 space-y-2 border-t border-paper-300 pt-3 text-xs text-ink-700">
-      <p>
-        宿主 {host.host_id} · 项目 {host.project_id} · {host.unit} · 启动于 {host.started_at || '—'}
+    <div className="space-y-2.5 border-t border-paper-300 bg-paper-50 px-4 py-3 text-xs text-ink-700">
+      <p className="truncate font-mono text-[11px] text-ink-600" title={identityLine}>
+        {identityLine}
       </p>
-      <p>
-        宿主状态 {host.host_state} · 执行状态 {host.execution_state} · 执行键 {host.active_exec_key || '—'} ·
-        存档 {host.occupying_save_id || '—'}
+      <p className="truncate" title={stateLine}>
+        {stateLine}
       </p>
-      <h4 className="font-semibold">常驻 slots</h4>
-      <ul className="space-y-1 font-mono">
+      <h4 className="font-semibold text-ink-800">常驻 slots</h4>
+      <ul className="space-y-1 font-mono text-[11px]">
         {host.slots?.length ? (
-          host.slots.map((slot) => (
-            <li key={slot.session_key}>
-              {[slot.title, slot.session_key, slot.save_id, slot.execution_state].filter(Boolean).join(' · ')}
-            </li>
-          ))
+          host.slots.map((slot) => {
+            const line = [slot.title, slot.session_key, slot.save_id, slot.execution_state]
+              .filter(Boolean)
+              .join(' · ')
+            return (
+              <li key={slot.session_key} className="truncate" title={line}>
+                {line}
+              </li>
+            )
+          })
         ) : (
-          <li>暂无常驻会话</li>
+          <li className="text-ink-500">暂无常驻会话</li>
         )}
       </ul>
-      <div className="flex items-center justify-between">
-        <h4 className="font-semibold">日志 · 最近 100 行</h4>
+      <div className="flex items-center justify-between pt-1">
+        <h4 className="font-semibold text-ink-800">日志 · 最近 100 行</h4>
         <Button onClick={refresh}>刷新日志</Button>
       </div>
       {error && (
@@ -116,7 +147,7 @@ function HostDetails({ host }: { host: WorktreeHost }) {
       )}
       <pre
         tabIndex={0}
-        className="max-h-56 overflow-auto overscroll-contain whitespace-pre-wrap rounded-lg bg-paper-200 p-3 font-mono leading-relaxed [overflow-wrap:anywhere]"
+        className="max-h-56 overflow-auto overscroll-contain whitespace-pre-wrap rounded-lg border border-zinc-800 bg-[#12141a] p-3 font-mono text-[11px] leading-relaxed text-zinc-200 [overflow-wrap:anywhere]"
       >
         {data?.logs || (data ? '暂无日志' : error ? '' : '读取中…')}
       </pre>
@@ -129,41 +160,50 @@ function HostRow({ host, close }: { host: WorktreeHost; close: () => void }) {
   const state = ['restarting', 'failed'].includes(host.host_state)
     ? host.host_state
     : host.execution_state || host.host_state
+  const title = host.project_name || host.project_id
+  const hostMetrics = `PID ${host.pid ?? '—'} · ${host.rss_kb == null ? '—' : `${(host.rss_kb / 1024).toFixed(1)} MB`} · ${host.slot_count} slots · ${host.active_async_tasks} 个异步任务`
   return (
     <article
-      className={`flex min-w-0 flex-col gap-3 rounded-xl border border-paper-300 bg-paper-50 p-4${expanded ? ' col-span-full' : ''}`}
+      data-terminal-card="host"
+      className={`flex min-w-0 flex-col overflow-hidden rounded-xl border border-paper-300 bg-paper-50 shadow-sm transition-colors hover:border-accent/50${expanded ? ' col-span-full' : ''}`}
     >
-      <div className="min-w-0 space-y-1.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <h3 className="min-w-0 truncate font-semibold" title={host.project_name || host.project_id}>
-            {host.project_name || host.project_id}
-          </h3>
-          <Status value={state} />
-        </div>
+      <header className="flex items-center gap-2.5 border-b border-zinc-800/90 bg-[#1e2028] px-3 py-2">
+        <WindowDots state={state} />
+        <h3 className="min-w-0 flex-1 truncate font-mono text-xs font-semibold text-zinc-100" title={title}>
+          {title}
+        </h3>
+        <Status value={state} />
+      </header>
+      <div className="flex-1 space-y-1.5 bg-[#12141a] px-3.5 py-3 font-mono text-xs leading-relaxed text-zinc-200">
+        <p className="truncate" title={host.checkout}>
+          <span aria-hidden="true" className={state === 'failed' ? 'text-rose-400' : 'text-emerald-400'}>
+            ❯{' '}
+          </span>
+          <span className="text-sky-300">{host.checkout}</span>
+        </p>
         {host.occupying_title && (
-          <p className="truncate text-xs text-ink-700" title={host.occupying_title}>
-            占用：{host.occupying_title}
+          <p className="truncate text-[11px] text-amber-300/90" title={`占用：${host.occupying_title}`}>
+            <span className="text-zinc-500">active </span>占用：{host.occupying_title}
           </p>
         )}
-        <p className="truncate font-mono text-xs text-ink-700" title={host.checkout}>
-          {host.checkout}
-        </p>
-        <p className="text-xs tabular-nums text-ink-600">
-          PID {host.pid ?? '—'} · {host.rss_kb == null ? '—' : `${(host.rss_kb / 1024).toFixed(1)} MB`} ·{' '}
-          {host.slot_count} slots · {host.active_async_tasks} 个异步任务
+        <p className="truncate text-[11px] tabular-nums text-zinc-400" title={hostMetrics}>
+          {hostMetrics}
         </p>
         {host.last_error && (
-          <p className="line-clamp-2 text-xs text-danger" title={host.last_error}>
+          <p
+            className="line-clamp-2 rounded border border-rose-500/25 bg-rose-500/10 px-2 py-1 text-[11px] text-rose-300"
+            title={host.last_error}
+          >
             {host.last_error}
           </p>
         )}
       </div>
-      <div className="mt-auto flex flex-wrap gap-2 pt-1">
+      <footer className="flex flex-wrap items-center gap-2 border-t border-paper-300 bg-paper-50 px-3 py-2">
         <Button aria-expanded={expanded} onClick={() => expand(!expanded)}>
           详情 / 日志
         </Button>
         <Button onClick={close}>关闭</Button>
-      </div>
+      </footer>
       {expanded && <HostDetails host={host} />}
     </article>
   )
@@ -395,8 +435,8 @@ export function InstanceList({ hosts, instances, refresh }: Inventory) {
   const [error, setError] = useState('')
   const connect = useProjectTerminal((s) => s.connect)
   const connectedId = useProjectTerminal((s) => s.connected && s.target?.id)
-  const cardSize = useProjectListPrefs((s) => s.cardSize)
-  const gridStyle = { '--zn-card-min': `${Math.max(cardSize, 240)}px` } as CSSProperties
+  const terminalCardSize = useProjectListPrefs((s) => s.terminalCardSize)
+  const gridStyle = { '--zn-card-min': `${terminalCardSize}px` } as CSSProperties
   async function start(id: string) {
     setStarting(id)
     setError('')
@@ -419,6 +459,20 @@ export function InstanceList({ hosts, instances, refresh }: Inventory) {
         <div className="flex flex-wrap items-center gap-2 px-1">
           <h2 className="font-semibold">工作树会话宿主</h2>
           <span className="text-xs text-ink-600">{trees.length} · 只读监控，不提供终端连接</span>
+          <label className="ml-auto flex items-center gap-2 rounded-lg border border-paper-300 px-3 py-1 text-xs text-ink-600">
+            <span className="shrink-0">卡片尺寸</span>
+            <input
+              type="range"
+              aria-label="终端卡片尺寸"
+              min={PROJECT_CARD_MIN}
+              max={PROJECT_CARD_MAX}
+              step={20}
+              value={terminalCardSize}
+              onChange={(event) => setTerminalCardSize(Number(event.target.value))}
+              className="w-20 accent-accent"
+            />
+            <span className="w-10 text-right tabular-nums text-ink-500">{terminalCardSize}px</span>
+          </label>
         </div>
         {hosts.error && (
           <p className="px-1 text-danger" role="alert">
@@ -465,30 +519,49 @@ export function InstanceList({ hosts, instances, refresh }: Inventory) {
               return (
                 <article
                   key={id}
-                  className="flex min-w-0 flex-col gap-3 rounded-xl border border-paper-300 bg-paper-50 p-4"
+                  data-terminal-card="instance"
+                  className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-paper-300 bg-paper-50 shadow-sm transition-colors hover:border-accent/50"
                 >
-                  <div className="min-w-0 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="min-w-0 truncate font-semibold" title={name}>
-                        {name}
-                      </h3>
-                      <Status value={status} />
-                      {pid && <span className="text-xs text-ink-600">PID {pid}</span>}
+                  <header className="flex items-center gap-2.5 border-b border-zinc-800/90 bg-[#1e2028] px-3 py-2">
+                    <WindowDots state={status} />
+                    <h3 className="min-w-0 flex-1 truncate font-mono text-xs font-semibold text-zinc-100" title={name}>
+                      {name}
+                    </h3>
+                    <Status value={status} />
+                  </header>
+                  <div className="flex-1 space-y-1.5 bg-[#12141a] px-3.5 py-3 font-mono text-xs leading-relaxed text-zinc-200">
+                    <p className="truncate" title={`nvim ${cwd}`}>
+                      <span aria-hidden="true" className={status === 'running' ? 'text-emerald-400' : 'text-zinc-500'}>
+                        ❯{' '}
+                      </span>
+                      <span className="text-zinc-400">nvim </span>
+                      <span className="text-sky-300">{cwd}</span>
+                    </p>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] tabular-nums text-zinc-400">
+                      {pid && <span title={`进程 PID ${pid}`}>PID {pid}</span>}
                       {attached && (
-                        <span className="text-xs text-accent">{connectedId === id ? '当前连接' : '已连接'}</span>
+                        <span
+                          title={connectedId === id ? '当前窗口已连接到该实例' : '已有客户端连接到该实例'}
+                          className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300"
+                        >
+                          {connectedId === id ? '当前连接' : '已连接'}
+                        </span>
                       )}
                     </div>
-                    <p className="truncate font-mono text-xs text-ink-700" title={cwd}>
-                      {cwd}
-                    </p>
-                    <p className="text-xs text-ink-600">
-                      {instance.project_id || '自定义目录'} ·{' '}
-                      {instance.started_at
-                        ? `启动于 ${instance.started_at}`
-                        : `创建于 ${instance.created_at || '—'}`}
-                    </p>
+                    {(() => {
+                      const meta = `${instance.project_id || '自定义目录'} · ${
+                        instance.started_at
+                          ? `启动于 ${instance.started_at}`
+                          : `创建于 ${instance.created_at || '—'}`
+                      }`
+                      return (
+                        <p className="truncate text-[11px] text-zinc-400" title={meta}>
+                          {meta}
+                        </p>
+                      )
+                    })()}
                   </div>
-                  <div className="mt-auto flex flex-wrap items-center gap-2 pt-1">
+                  <footer className="flex flex-wrap items-center gap-2 border-t border-paper-300 bg-paper-50 px-3 py-2">
                     <Button variant="primary" onClick={() => connect(id, name)}>
                       {connectedId === id ? '返回终端' : '连接'}
                     </Button>
@@ -507,7 +580,7 @@ export function InstanceList({ hosts, instances, refresh }: Inventory) {
                     >
                       删除
                     </Button>
-                  </div>
+                  </footer>
                 </article>
               )
             })}

@@ -3,7 +3,7 @@ import { useI18n as useLiveLocale } from '../../lib/i18n'
 import { Compartment } from '@codemirror/state'
 import { onLocaleChange, t } from '@shared/i18n'
 import { useContext, useState } from 'react'
-import { vim, getCM } from '@replit/codemirror-vim'
+import { vim, getCM, Vim } from '@replit/codemirror-vim'
 import { vimClipboardPasteExtension } from '../../lib/cm-vim-clipboard'
 import { useStore as useAppStore } from '../../store'
 import { ChatVim, composerKeys, insertMode } from './chat-vim'
@@ -284,7 +284,13 @@ export function Composer({
           }
         }
         view.focus()
-        if (insert && vimMode) insertMode(view)
+        if (vimMode) {
+          if (insert) insertMode(view)
+          else {
+            const cm = getCM(view)
+            if (cm?.state.vim?.insertMode || cm?.state.vim?.visualMode) Vim.handleKey(cm, '<Esc>', 'user')
+          }
+        }
       },
       insert(text) {
         if (!view.composing) {

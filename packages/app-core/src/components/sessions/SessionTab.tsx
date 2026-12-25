@@ -328,11 +328,11 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
       composer.current?.saveSelection()
       reader.current?.enter(target, readerPosRef.current)
     },
-    compose: paste => {
+    compose: (paste, insert = true) => {
       const pos = reader.current?.getPosition()
       if (pos != null) readerPosRef.current = pos
       const root = scrollRef.current?.closest('.zn-chat')
-      root?.dispatchEvent(new Event('chat-compose'))
+      root?.dispatchEvent(new CustomEvent('chat-compose', { cancelable: true, detail: { insert } }))
       if (paste) root?.querySelector('.zn-composer .cm-editor')?.dispatchEvent(new Event('chat-yank-ready'))
     },
   }), [])
@@ -341,7 +341,14 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
     const surface = new ReadonlyVimSurface(scrollRef.current, chat, on => freeze(on ? c.state.getState() : undefined))
     if (readerPosRef.current != null) surface.setPosition(readerPosRef.current)
     reader.current = surface
+    const root = scrollRef.current.closest('.zn-chat')
+    const onChatRead = (event: Event) => {
+      composer.current?.saveSelection()
+      if (surface.enter('last-line', readerPosRef.current)) event.preventDefault()
+    }
+    root?.addEventListener('chat-read', onChatRead)
     return () => {
+      root?.removeEventListener('chat-read', onChatRead)
       const pos = surface.getPosition()
       if (pos != null) readerPosRef.current = pos
       surface.destroy()

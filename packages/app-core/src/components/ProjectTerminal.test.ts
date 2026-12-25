@@ -211,6 +211,18 @@ it.each([false, true])(
     expect(
       document.querySelector('[data-terminal-grid="instances"]')?.classList.contains('zn-project-grid'),
     ).toBe(true)
+    expect(host.querySelector('[data-terminal-card="host"] header')).not.toBeNull()
+    expect(document.querySelector('[data-terminal-card="instance"] header')).not.toBeNull()
+    expect(host.querySelector('[data-terminal-card="host"] [title*="PID 24"]')).not.toBeNull()
+    expect(document.querySelector('[data-terminal-card="instance"] [title="nvim /demo"]')).not.toBeNull()
+    const slider = document.querySelector<HTMLInputElement>('input[aria-label="终端卡片尺寸"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(slider, '360')
+      slider.dispatchEvent(new Event('input', { bubbles: true }))
+      slider.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(host.querySelector<HTMLElement>('[data-terminal-grid="hosts"]')?.style.getPropertyValue('--zn-card-min')).toBe('360px')
+    expect(localStorage.getItem('zen:terminal-card-size:v1')).toBe('360')
     await click('详情 / 日志')
     expect(host.querySelector('article')?.classList.contains('col-span-full')).toBe(true)
     expect(host.textContent).toContain('常驻会话')

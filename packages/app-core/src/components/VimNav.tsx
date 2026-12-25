@@ -1,6 +1,8 @@
 import { closeKnowledgeDrawer } from '../lib/knowledge-panel'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { completionStatus } from '@codemirror/autocomplete'
+import { EditorView } from '@codemirror/view'
+import { isChatTabPath } from '@shared/web-chat'
 import {
   isAtlasViewActive,
   isTagsViewActive,
@@ -19,11 +21,14 @@ import {
   isEditorVisualMode,
   jumplistKeepsChord,
   isVimAwaitingArgument,
+  parseCtrlPaneDirection,
+  parseShiftTabStep,
   resolveNextPanel,
   shouldYieldToHomeNav
 } from '../lib/vim-nav'
 import { isCalendarToggleAvailable } from '../lib/vault-layout'
-import { focusPanel, focusPaneInDirection } from '../lib/pane-nav'
+import { focusChatSurface, focusPanel, focusPaneInDirection, focusPaneOrEdgePanel } from '../lib/pane-nav'
+import { showSide, useChatLayout } from './sessions/layout'
 import {
   findPositionByIndex,
   getIndexedElementByIndex,
@@ -208,6 +213,31 @@ export function VimNav(): JSX.Element | null {
     if (target.kind === 'create-quick') {
       void state.createAndOpen('quick', '', { focusTitle: true })
     }
+  }, [])
+  const stepPaneLocalTab = useCallback((delta: -1 | 1): void => {
+    const state = useStore.getState()
+    const leaf = findLeaf(state.paneLayout, state.activePaneId)
+    if (!leaf || leaf.tabs.length < 2) return
+    const currentIdx = Math.max(0, leaf.activeTab ? leaf.tabs.indexOf(leaf.activeTab) : 0)
+    const nextIdx = (currentIdx + delta + leaf.tabs.length) % leaf.tabs.length
+    const nextPath = leaf.tabs[nextIdx]
+    if (!nextPath || nextPath === leaf.activeTab) return
+    void state.focusTabInPane(leaf.id, nextPath).then(() => {
+      const latest = useStore.getState()
+      const latestLeaf = findLeaf(latest.paneLayout, leaf.id)
+      if (latest.activePaneId !== leaf.id || latestLeaf?.activeTab !== nextPath) return
+      if (isChatTabPath(nextPath)) {
+        requestAnimationFrame(() => {
+          const paneEl = document.querySelector<HTMLElement>(`[data-pane-id="${escapeForAttr(leaf.id)}"]`)
+          focusChatSurface(paneEl)
+        })
+        return
+      }
+      if (isWorkspaceVirtualTabPath(nextPath)) return
+      if (isExcalidrawPath(nextPath) || isObsidianExcalidrawPath(nextPath)) return
+      if (isObsidianExcalidrawMarkdown(latest.noteContents[nextPath]?.body)) return
+      focusEditorNormalMode()
+    })
   }, [])
   const cancelHints = useCallback(() => {
     setHint(false)
@@ -438,8 +468,9 @@ export function VimNav(): JSX.Element | null {
   useEffect(() => {
     if (!vimMode) return
     const handler = (e: KeyboardEvent): void => {
-      if (e.target instanceof Element && e.target.closest('.zn-chat, .zn-composer, .session-messages')) return
-      if (e.target instanceof Element && e.target.closest('[data-mermaid-editor], .mw-popover, .mw-popover-panel, [data-asset-lightbox]')) return
+      const rawTarget = e.target instanceof HTMLElement ? e.target : null
+      if (rawTarget?.closest('.xterm')) return
+      if (rawTarget?.closest('[data-mermaid-editor], .mw-popover, .mw-popover-panel, [data-asset-lightbox]')) return
       const state = useStore.getState()
       const overrides = state.keymapOverrides
       // An unbound prefix has no token. The empty string never equals a token
@@ -486,14 +517,17 @@ export function VimNav(): JSX.Element | null {
       // Synthetic events fired at `window`/`document` (e.g. programmatic
       // shortcuts) have a non-Element target, so narrow with `instanceof`
       // before touching Element-only methods like `.closest()`.
-      const target = e.target instanceof HTMLElement ? e.target : null
+      const target = rawTarget
       const tag = target?.tagName
       // Never steal keys from normal text-entry fields such as the
       // inline note title, prompt inputs, or textarea-based controls.
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
       // The selection format toolbar handles its own keyboard navigation
       // (arrows / Enter / Esc) once focused — yield to it entirely.
       if (target?.closest('[data-selection-toolbar]')) return
+
+      if (tryHandleNormalChords(e, target, state)) return
+      if (target?.closest('.zn-chat, .zn-composer, .session-messages')) return
       // The home view owns its own roving-focus navigation (↑/↓/j/k/Enter), but
       // it does not handle the leader key — so the leader (and any pending leader
       // sequence) must fall through to VimNav, or Space-as-leader is swallowed
@@ -605,7 +639,12 @@ export function VimNav(): JSX.Element | null {
       // inline-format shortcuts to the completion handler so they can't hijack
       // the open menu. (#337)
       const fmtView = state.editorViewRef
-      if (fmtView && isEditorFocused(fmtView) && completionStatus(fmtView.state) !== 'active') {
+      if (
+        fmtView &&
+        isEditorFocused(fmtView) &&
+        completionStatus(fmtView.state) !== 'active' &&
+        !document.querySelector('.cm-tooltip-autocomplete, .zn-chat-completions')
+      ) {
         // Focus the selection toolbar (when shown) for keyboard navigation.
         if (matchesShortcutBinding(e, 'Mod+/')) {
           const firstItem = document.querySelector<HTMLElement>(
@@ -1447,12 +1486,156 @@ export function VimNav(): JSX.Element | null {
     jumpNoteHistory,
     resetLeader,
     setHint,
+    stepPaneLocalTab,
     stickyWhichKeyHints,
     vimMode,
     whichKeyHintTimeoutMs
   ]) // ← stable dep, handler never re-registers unnecessarily
 
   // ---- Key handlers (called from the single persistent handler) --------
+
+  function syncChatFocusPanel(chatRoot: HTMLElement | null, state: ReturnType<typeof useStore.getState>): void {
+    if (chatRoot?.closest('[data-chat-side]')) {
+      state.setFocusedPanel('chatside')
+      return
+    }
+    const paneId = chatRoot?.closest<HTMLElement>('[data-pane-id]')?.dataset.paneId
+    if (paneId) state.setActivePane(paneId)
+    state.setFocusedPanel('editor')
+  }
+
+  function tryHandleNormalChords(
+    e: KeyboardEvent,
+    target: HTMLElement | null,
+    state: ReturnType<typeof useStore.getState>
+  ): boolean {
+    if (e.isComposing || e.keyCode === 229) return false
+    if (document.querySelector('.cm-tooltip-autocomplete, .zn-chat-completions')) return false
+    if (target?.closest('.cm-table-cell')?.getAttribute('contenteditable') === 'true') return false
+    if (target?.closest(SELF_KEYED_SURFACES)) return false
+
+    const chatRoot = target?.closest<HTMLElement>('.zn-chat') ?? null
+    const composerEl = target?.closest<HTMLElement>('.zn-composer .cm-editor') ?? null
+    const rawSourceEl = target?.closest<HTMLElement>('.zn-chat-raw-source .cm-editor') ?? null
+    const messagesEl = target?.closest<HTMLElement>('.session-messages') ?? null
+    const otherContentEditable =
+      !!target?.isContentEditable && (!state.editorViewRef || !state.editorViewRef.dom.contains(target))
+
+    const ctrlDir = !ctrlWPending.current ? parseCtrlPaneDirection(e) : null
+    if (ctrlDir) {
+      if (composerEl) {
+        const view = EditorView.findFromDOM(composerEl)
+        if (
+          isEditorInsertMode(view, true) ||
+          isEditorVisualMode(view, true) ||
+          (view && completionStatus(view.state) === 'active')
+        ) return false
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        if (ctrlDir === 'k' && chatRoot) {
+          const ev = new CustomEvent('chat-read', { cancelable: true })
+          chatRoot.dispatchEvent(ev)
+          if (ev.defaultPrevented) return true
+        }
+        syncChatFocusPanel(chatRoot, state)
+        focusPaneOrEdgePanel(ctrlDir)
+        return true
+      }
+      if (messagesEl || rawSourceEl) {
+        const view = rawSourceEl ? EditorView.findFromDOM(rawSourceEl) : null
+        const visual = view ? isEditorVisualMode(view, true) : messagesEl?.dataset.visual === 'true'
+        if (visual) return false
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        if (ctrlDir === 'j' && chatRoot) {
+          const ev = new CustomEvent('chat-compose', { cancelable: true, detail: { insert: false } })
+          chatRoot.dispatchEvent(ev)
+          if (ev.defaultPrevented) return true
+        }
+        syncChatFocusPanel(chatRoot, state)
+        focusPaneOrEdgePanel(ctrlDir)
+        return true
+      }
+      if (chatRoot) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        syncChatFocusPanel(chatRoot, state)
+        focusPaneOrEdgePanel(ctrlDir)
+        return true
+      }
+      if (otherContentEditable) return false
+      const editorView = state.editorViewRef
+      if (
+        isEditorFocused(editorView) &&
+        (isEditorInsertMode(editorView, true) ||
+          isEditorVisualMode(editorView, true) ||
+          (editorView && completionStatus(editorView.state) === 'active'))
+      ) return false
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      focusPaneOrEdgePanel(ctrlDir)
+      return true
+    }
+
+    const tabDelta =
+      !leaderPending.current &&
+      !ctrlWPending.current &&
+      !gTabPending.current &&
+      !previousBufferPending.current &&
+      !nextBufferPending.current
+        ? parseShiftTabStep(e)
+        : null
+    if (!tabDelta) return false
+    const panelViewActive = isTasksViewActive(state) || isTagsViewActive(state) || isAtlasViewActive(state)
+    const panelViewFocused =
+      state.focusedPanel == null ||
+      state.focusedPanel === 'tasks' ||
+      state.focusedPanel === 'tags' ||
+      state.focusedPanel === 'atlas'
+    if (panelViewActive && panelViewFocused) return false
+    if (isUnresolvedLinksViewActive(state) && (state.focusedPanel == null || state.focusedPanel === 'editor')) {
+      return false
+    }
+    if (target?.closest('[data-home-nav], [data-calendar-panel]') || target?.closest(EXCALIDRAW_SURFACE)) {
+      return false
+    }
+    if (composerEl) {
+      const view = EditorView.findFromDOM(composerEl)
+      if (isEditorInsertMode(view, true) || isEditorVisualMode(view, true) || isVimAwaitingArgument(view)) {
+        return false
+      }
+    } else if (rawSourceEl) {
+      const view = EditorView.findFromDOM(rawSourceEl)
+      if (isEditorVisualMode(view, true) || isVimAwaitingArgument(view)) return false
+    } else if (messagesEl) {
+      if (messagesEl.dataset.visual === 'true' || messagesEl.dataset.awaiting === 'true') return false
+    } else if (otherContentEditable) {
+      return false
+    } else if (isEditorFocused(state.editorViewRef)) {
+      if (
+        isEditorInsertMode(state.editorViewRef, true) ||
+        isEditorVisualMode(state.editorViewRef, true) ||
+        isVimAwaitingArgument(state.editorViewRef)
+      ) return false
+    }
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    const inChatSide =
+      !!target?.closest('[data-chat-side]') ||
+      state.focusedPanel === 'chatside' ||
+      (useChatLayout.getState().sideFocused && !!useChatLayout.getState().visible)
+    if (inChatSide) {
+      const { sides, visible } = useChatLayout.getState()
+      const keys = Object.keys(sides)
+      if (visible && keys.length >= 2) {
+        const idx = keys.indexOf(visible)
+        showSide(keys[(idx + tabDelta + keys.length) % keys.length])
+      }
+      return true
+    }
+    stepPaneLocalTab(tabDelta)
+    return true
+  }
 
   function handleSidebarKey(e: KeyboardEvent, state: ReturnType<typeof useStore.getState>): void {
     const key = e.key

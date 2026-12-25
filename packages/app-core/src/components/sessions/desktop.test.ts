@@ -5,7 +5,19 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { chatTabPath } from '@shared/web-chat'
 import { makeLeaf } from '../../lib/pane-layout'
 import { useStore } from '../../store'
-import { DesktopPreference, notifyDesktop, useWorkspaceNotices } from './desktop'
+import {
+  COMPLETION_SOUND_PREF,
+  DesktopPreference,
+  NOTIFY_ASK_PREF,
+  NOTIFY_DONE_PREF,
+  TAB_FLASH_PREF,
+  TAB_STATUS_PREF,
+  getNotificationPrefs,
+  notifyDesktop,
+  playCompletionSound,
+  useNotificationPrefs,
+  useWorkspaceNotices,
+} from './desktop'
 import { useApprovalSelection } from './navigation'
 import { resetSummaries, summarize, useSummaries, workspaceNotice, useSettled } from './summary'
 import { SessionIndicator } from './SessionIndicator'
@@ -23,6 +35,12 @@ function Surface() {
 afterEach(() => {
   resetSummaries()
   localStorage.removeItem('zen:desktop-notifications')
+  localStorage.removeItem(TAB_STATUS_PREF)
+  localStorage.removeItem(TAB_FLASH_PREF)
+  localStorage.removeItem(NOTIFY_ASK_PREF)
+  localStorage.removeItem(NOTIFY_DONE_PREF)
+  localStorage.removeItem(COMPLETION_SOUND_PREF)
+  useNotificationPrefs.setState(getNotificationPrefs())
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -117,4 +135,52 @@ it('never publishes summary changes on stream text and propagates raw ask closur
   c.receive({ sessionKey: 'target', seq: 2, type: 'interaction.ask_closed', requestId: '77' })
   expect(useSettled.getState().has('77')).toBe(true)
   stop()
+})
+
+it('defaults tab status and flash on, completion sound off, and filters desktop ask/done notifications', () => {
+  const defaults = getNotificationPrefs()
+  expect(defaults).toMatchObject({
+    desktopEnabled: false,
+    notifyAsk: true,
+    notifyDone: true,
+    tabStatus: true,
+    tabFlash: true,
+    completionSound: false,
+  })
+  localStorage.setItem('zen:desktop-notifications', 'on')
+  localStorage.setItem(NOTIFY_ASK_PREF, 'off')
+  localStorage.setItem(NOTIFY_DONE_PREF, 'on')
+  const notice = vi.fn(() => ({ close: vi.fn() }))
+  vi.stubGlobal('Notification', Object.assign(notice, { permission: 'granted' }))
+  notifyDesktop({ type: 'approval_created', request_id: 'ask-muted' })
+  expect(notice).not.toHaveBeenCalled()
+  notifyDesktop({ type: 'turn_done', request_id: 'done-allowed', session_key: 'bg-session' })
+  expect(notice).toHaveBeenCalledOnce()
+
+  const start = vi.fn()
+  const stopOsc = vi.fn()
+  const AudioCtx = vi.fn(() => ({
+    currentTime: 0,
+    destination: {},
+    createOscillator: () => ({
+      type: 'sine',
+      frequency: { setValueAtTime: vi.fn() },
+      connect: vi.fn(),
+      start,
+      stop: stopOsc,
+    }),
+    createGain: () => ({
+      gain: { setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+      connect: vi.fn(),
+    }),
+    close: vi.fn(async () => {}),
+  }))
+  vi.stubGlobal('AudioContext', AudioCtx)
+  playCompletionSound(1000)
+  expect(AudioCtx).not.toHaveBeenCalled()
+  localStorage.setItem(COMPLETION_SOUND_PREF, 'on')
+  playCompletionSound(2000)
+  expect(AudioCtx).toHaveBeenCalledOnce()
+  expect(start).toHaveBeenCalledOnce()
+  expect(stopOsc).toHaveBeenCalledOnce()
 })

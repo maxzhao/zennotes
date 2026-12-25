@@ -9,6 +9,7 @@
  */
 import { isAtlasViewActive, isTagsViewActive, isTasksViewActive, useStore } from '../store'
 import { getVisiblePanelsNow, resolveNextPanel, type Panel } from './vim-nav'
+import { useChatLayout } from '../components/sessions/layout'
 import {
   ROW_PANEL_DEFS,
   findPositionByIndex,
@@ -19,6 +20,11 @@ import {
 } from './panel-rows'
 
 export type PaneDirection = 'h' | 'j' | 'k' | 'l'
+
+function escapeForAttr(value: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') return CSS.escape(value)
+  return value.replace(/["\\]/g, '\\$&')
+}
 
 interface PaneRect {
   id: string
@@ -117,7 +123,30 @@ function resolveNeighborPanel(
   panels: Panel[]
 ): Panel | null {
   if (!panels.includes(current)) return null
+  if (current === 'chatside' && (direction === 'j' || direction === 'k')) return null
   return resolveNextPanel(current, direction === 'h' || direction === 'k' ? 'left' : 'right', panels)
+}
+
+export function focusChatSurface(container: HTMLElement | null): boolean {
+  if (!container) return false
+  const chat = container.matches('.zn-chat') ? container : container.querySelector<HTMLElement>('.zn-chat')
+  if (!chat) return false
+  const composerContent = chat.querySelector<HTMLElement>('.zn-composer .cm-content')
+  if (composerContent && !composerContent.closest('[hidden]')) {
+    composerContent.focus()
+    return true
+  }
+  const messages = chat.querySelector<HTMLElement>('.session-messages[tabindex]')
+  if (messages) {
+    messages.focus({ preventScroll: true })
+    return true
+  }
+  const fallback = chat.querySelector<HTMLElement>('.zn-chat-raw-source .cm-content')
+  if (fallback) {
+    fallback.focus()
+    return true
+  }
+  return false
 }
 
 /**
@@ -133,18 +162,34 @@ function resolveNeighborPanel(
  */
 export function focusPanel(panel: Panel, direction?: PaneDirection): void {
   const state = useStore.getState()
+  if (panel === 'chatside') {
+    state.setFocusedPanel('chatside')
+    if (!useChatLayout.getState().sideFocused) useChatLayout.setState({ sideFocused: true })
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    requestAnimationFrame(() => {
+      const sideEl = document.querySelector<HTMLElement>('[data-chat-side]')
+      if (!focusChatSurface(sideEl)) sideEl?.focus({ preventScroll: true })
+    })
+    return
+  }
+  if (useChatLayout.getState().sideFocused) useChatLayout.setState({ sideFocused: false })
   if (panel === 'editor') {
     if (direction) focusEditorEdgePane(direction)
     else {
       state.setFocusedPanel('editor')
-      requestAnimationFrame(() => useStore.getState().editorViewRef?.focus())
+      requestAnimationFrame(() => {
+        const paneEl = document.querySelector<HTMLElement>(
+          `[data-pane-id="${escapeForAttr(useStore.getState().activePaneId)}"]`
+        )
+        if (!focusChatSurface(paneEl)) useStore.getState().editorViewRef?.focus()
+      })
     }
     return
   }
   if (panel === 'sidebar' && !state.sidebarOpen) state.toggleSidebar()
   state.setFocusedPanel(panel)
   ;(document.activeElement as HTMLElement | null)?.blur()
-  if (panel === 'tasks' || panel === 'tags') return
+  if (panel === 'tasks' || panel === 'tags' || panel === 'atlas') return
   requestAnimationFrame(() => {
     if (panel === 'comments' || panel === 'calendar') {
       document
@@ -178,11 +223,13 @@ export function focusPaneInDirection(direction: PaneDirection): boolean {
   // when its CodeMirror is the active element — geometric nav picks up
   // from where the cursor actually lives, not from activePaneId.
   const activeEl = document.activeElement as HTMLElement | null
+  if (activeEl?.closest('[data-chat-side]')) return false
   const inPinned =
     activeEl?.closest(`[data-pane-id="${PINNED_REF_PANE_ID}"]`) != null
   const currentId = inPinned ? PINNED_REF_PANE_ID : state.activePaneId
   const targetId = findNeighborPaneId(rects, currentId, direction)
   if (!targetId) return false
+  if (useChatLayout.getState().sideFocused) useChatLayout.setState({ sideFocused: false })
   if (targetId === PINNED_REF_PANE_ID) {
     state.setFocusedPanel('editor')
     requestAnimationFrame(focusPinnedRefDom)
@@ -191,7 +238,12 @@ export function focusPaneInDirection(direction: PaneDirection): boolean {
   state.setActivePane(targetId)
   state.setFocusedPanel('editor')
   requestAnimationFrame(() => {
-    useStore.getState().editorViewRef?.focus()
+    const paneEl = document.querySelector<HTMLElement>(`[data-pane-id="${escapeForAttr(targetId)}"]`)
+    if (!focusChatSurface(paneEl)) {
+      const cm = paneEl?.querySelector<HTMLElement>('.cm-content')
+      if (cm) cm.focus()
+      else useStore.getState().editorViewRef?.focus()
+    }
   })
   return true
 }
@@ -209,18 +261,20 @@ function focusEditorEdgePane(direction: PaneDirection): boolean {
   state.setActivePane(target.id)
   state.setFocusedPanel('editor')
   requestAnimationFrame(() => {
-    const cm = document.querySelector<HTMLElement>(
-      `[data-pane-id="${target.id}"] .cm-content`
-    )
-    if (cm) cm.focus()
-    else useStore.getState().editorViewRef?.focus()
+    const paneEl = document.querySelector<HTMLElement>(`[data-pane-id="${escapeForAttr(target.id)}"]`)
+    if (!focusChatSurface(paneEl)) {
+      const cm = paneEl?.querySelector<HTMLElement>('.cm-content')
+      if (cm) cm.focus()
+      else useStore.getState().editorViewRef?.focus()
+    }
   })
   return true
 }
 
 export function focusPaneOrEdgePanel(direction: PaneDirection): boolean {
   const state = useStore.getState()
-  const focused = state.focusedPanel
+  const activeEl = document.activeElement as HTMLElement | null
+  const focused: Panel | null = activeEl?.closest('[data-chat-side]') ? 'chatside' : state.focusedPanel
   const panels = getVisiblePanelList(state)
 
   // From the tab strip, down is the note under it. `<C-w>j` already lands
@@ -234,8 +288,8 @@ export function focusPaneOrEdgePanel(direction: PaneDirection): boolean {
   // geometrically from activePaneId — otherwise `l` from the sidebar navigates
   // from the last active pane and skips the pane sitting right next to it
   // (#124). Every panel in the list qualifies, so the walk continues past
-  // Connections into Comments / Outline / Calendar the way `<C-w>hjkl` does
-  // rather than dead-ending. (#477)
+  // Connections into Comments / Outline / Calendar / ChatSide the way
+  // `<C-w>hjkl` does rather than dead-ending. (#477)
   if (focused && focused !== 'editor' && focused !== 'tabs' && panels.includes(focused)) {
     const next = resolveNeighborPanel(focused, direction, panels)
     if (!next || next === focused) return false
@@ -246,7 +300,13 @@ export function focusPaneOrEdgePanel(direction: PaneDirection): boolean {
 
   if (focusPaneInDirection(direction)) return true
 
-  const current: Panel = panels.includes('tasks') ? 'tasks' : 'editor'
+  const current: Panel = panels.includes('tasks')
+    ? 'tasks'
+    : panels.includes('atlas')
+      ? 'atlas'
+      : panels.includes('tags')
+        ? 'tags'
+        : 'editor'
   const next = resolveNeighborPanel(current, direction, panels)
   if (!next || next === current) return false
   focusPanel(next)

@@ -207,32 +207,59 @@ export function formatActivityBadge(count: number): string {
 export function activeSessionCount(
   overview?: Pick<SupervisorOverview, 'active_mandates' | 'fleet'>,
   summaries?: Record<string, SessionSummary>,
+  scope?: { global?: boolean; projectId?: string | null; projectIds?: readonly string[] },
 ): number {
+  const isGlobal = scope?.global ?? true
+  const allowedProjects = isGlobal
+    ? null
+    : scope?.projectIds?.length
+      ? new Set(scope.projectIds)
+      : scope?.projectId
+        ? new Set([scope.projectId])
+        : new Set((overview?.fleet ?? []).map((p) => p.project_id))
+  const settled = new Set<string>()
   const active = new Set<string>()
   for (const [key, summary] of Object.entries(summaries ?? {})) {
-    if (key && (summary.execution_state === 'running' || summary.execution_state === 'queued')) {
+    if (!key) continue
+    if (allowedProjects && summary.project_id && !allowedProjects.has(summary.project_id)) continue
+    if (summary.execution_state === 'running' || summary.execution_state === 'queued') {
       active.add(key)
+    } else if (summary.execution_state) {
+      settled.add(key)
     }
   }
   for (const project of overview?.fleet ?? []) {
+    if (allowedProjects && !allowedProjects.has(project.project_id)) continue
     for (const checkout of project.checkouts ?? []) {
       const occ = checkout.occupancy
-      if (occ?.session_key && (occ.execution_state === 'running' || occ.execution_state === 'queued')) {
+      if (
+        occ?.session_key &&
+        (occ.execution_state === 'running' || occ.execution_state === 'queued') &&
+        !settled.has(occ.session_key)
+      ) {
         active.add(occ.session_key)
       }
     }
   }
   for (const mandate of overview?.active_mandates ?? []) {
     if (!EXECUTING_MANDATE_STATUSES.has(mandate.status)) continue
-    active.add(mandate.value?.thread_key || `mandate:${mandate.id}`)
+    if (allowedProjects && !allowedProjects.has(mandate.project_id)) continue
+    const key = mandate.value?.thread_key || `mandate:${mandate.id}`
+    if (!settled.has(key)) active.add(key)
   }
   return active.size
 }
 
 function SessionsCountTracker({ onCount }: { onCount: (count: number) => void }) {
-  const { overview } = useSupervisor()
+  const { overview, global } = useSupervisor()
   const summaries = useSummaries()
-  const count = activeSessionCount(overview, summaries)
+  const projectIds = !global
+    ? [overview?.fleet[0]?.project_id, webWorkspace.projectId].filter((id): id is string => !!id)
+    : undefined
+  const count = activeSessionCount(overview, summaries, {
+    global,
+    projectIds,
+  })
   useEffect(() => {
     onCount(count)
   }, [count, onCount])

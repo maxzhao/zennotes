@@ -76,18 +76,26 @@ export function showSide(key: string) {
 }
 export function hideSide() {
   const { visible } = useChatLayout.getState()
-  if (visible) useChatLayout.setState({ collapsed: visible, visible: null, sideFocused: false })
+  if (visible) {
+    useChatLayout.setState({ collapsed: visible, visible: null, sideFocused: false })
+    if (useStore.getState().focusedPanel === 'chatside') useStore.getState().setFocusedPanel('editor')
+  }
 }
 export function releaseSide(key: string) {
+  let closedVisible = false
   useChatLayout.setState(({ sides, visible, collapsed }) => {
     const remaining = { ...sides }
     delete remaining[key]
+    if (visible === key) closedVisible = true
     return {
       sides: remaining,
       ...(collapsed === key ? { collapsed: undefined } : {}),
       ...(visible === key ? { visible: null, sideFocused: false } : {}),
     }
   })
+  if (closedVisible && useStore.getState().focusedPanel === 'chatside') {
+    useStore.getState().setFocusedPanel('editor')
+  }
 }
 // Add destination before releasing source. The channel never observes a zero
 // count, including during an asynchronous pane close or a split transition.

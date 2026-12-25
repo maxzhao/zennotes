@@ -2,9 +2,10 @@ import { t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
 import { useCleanup } from './ConfirmCleanupDialog'
 import { useHistoryFilters, LoadMoreBar, usePages } from './LoadMoreBar'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type {
   ChannelHealth,
+  ChannelId,
   QuotaBucket,
   StorageTarget,
   TagDefinition,
@@ -33,7 +34,8 @@ import {
   useResource,
   when,
 } from './controls'
-import { api, enc, post, refreshQuota } from './feed'
+import { api, enc, post, refreshOverview, refreshQuota } from './feed'
+import { sessionMembershipChanged } from '../sessions/session-list'
 import { tiers } from './Governance'
 
 
@@ -134,94 +136,51 @@ export function Access({ p }: { p: SupervisorProject }) {
     </form>
   )
 }
-export function Topics() {
+export function Topics({ displayName }: { displayName?: string | null } = {}) {
   useLiveLocale()
 
-  const { data, project, filter, base, busy, run } = usePlane()
-  const cleanup = useCleanup()
+  const { data, project, filter } = usePlane()
   const topics = useItems<TelegramTopic>('/channels/telegram/topics')
-  const [pid, setPid] = useState(project?.project_id ?? ''),
-    [name, setName] = useState('')
   const bound = topics.items.filter((t) => !project || t.project_id === project.project_id)
-  const path = base + '/channels/telegram/topics'
+  const visible = bound.filter((t) => matches(filter, ...projectSearchTerms(data, t.project_id), t.topic_name))
   const tg = data.channel_health?.telegram
+  const tgDisplayName = displayName !== undefined ? displayName : tg?.display_name
   return (
     <section className="sv-card">
       <h2>{tr('supervisor.telegramPrivateTopics')}</h2>
-      {cleanup.dialog}
       <small>
         {meta(
+          tgDisplayName,
           tg?.bot_username,
           tg?.polling_healthy ? tr('supervisor.pollingNormally') : tr('supervisor.onlineUnconfirmed'),
           tg?.last_poll_ok_at && when(tg.last_poll_ok_at),
           tg?.last_error,
         )}
       </small>
-      <Empty error={topics.error} loading={!topics.data} empty={!bound.length} />
-      {bound
-        .filter((t) => matches(filter, ...projectSearchTerms(data, t.project_id), t.topic_name))
-        .map((t) => (
-          <div className="sv-row" key={t.thread_id}>
-            <strong>#{display(t.topic_name)}</strong> {projectName(data, t.project_id)}
-            {/^https:\/\/t\.me\//i.test(t.deep_link) && (
-              <a href={t.deep_link} target="_blank" rel="noopener noreferrer">
-                {tr('supervisor.originalTopic')}
-              </a>
-            )}
-            <button
-              disabled={busy}
-              onClick={() =>
-                run(async () => {
-                  await post(base + '/channels/test-receipt', {
-                    channel: 'telegram',
-                    thread_id: t.thread_id,
-                    project_id: t.project_id,
-                  })
-                  return tr('supervisor.testReceiptSent')
-                })
-              }
-            >
-              {tr('supervisor.testThisTopic')}
-            </button>
-            <button
-              disabled={busy}
-              onClick={() =>
-                cleanup.open({
-                  title: tr('supervisor.unlinkTopic'),
-                  scope: t.topic_name,
-                  path: '/channels/telegram/topics/' + t.thread_id,
-                })
-              }
-            >
-              {tr('supervisor.unlinkTopic')}
-            </button>
-          </div>
-        ))}
-      {(!project || !bound.length) && (
-        <form
-          className="sv-row"
-          onSubmit={(e) => {
-            e.preventDefault()
-            run(async () => {
-              await post(path, { project_id: pid, topic_name: name.trim() })
-              setName('')
-              return tr('supervisor.linkedTopics')
-            })
-          }}
-        >
-          {!project && <ProjectSelect value={pid} onChange={setPid} global={false} />}
-          <input
-            aria-label={tr('supervisor.topicName')}
-            placeholder={tr('supervisor.topicName')}
-            required
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-          <button disabled={busy || !pid || !name.trim()}>
-            {project ? tr('supervisor.createAndLinkDedicatedTopic') : tr('supervisor.linkNewTopic')}
-          </button>
-        </form>
-      )}
+      <ChannelDisplayNameForm
+        channel="telegram"
+        label="Telegram 显示名称"
+        value={tgDisplayName}
+        placeholder={tg?.bot_username || 'Telegram Bot'}
+      />
+      <small>项目主题由后端按项目别名自动创建与同步，无需手动绑定。</small>
+      <Empty
+        error={topics.error}
+        loading={!topics.data}
+        empty={!visible.length}
+        hint="暂无已同步的项目主题，后端启动或项目更新后将自动创建。"
+      />
+      {visible.map((t) => (
+        <div className="sv-row" key={t.thread_id}>
+          <strong>#{display(t.topic_name)}</strong>
+          <span>{projectName(data, t.project_id)}</span>
+          {/^https:\/\/t\.me\//i.test(t.deep_link) && (
+            <a href={t.deep_link} target="_blank" rel="noopener noreferrer">
+              {tr('supervisor.originalTopic')}
+            </a>
+          )}
+        </div>
+      ))}
     </section>
   )
 }
@@ -605,37 +564,108 @@ export function QuotaPanel() {
     </section>
   )
 }
+function ChannelDisplayNameForm({
+  channel,
+  label,
+  value,
+  placeholder,
+}: {
+  channel: ChannelId
+  label: string
+  value?: string | null
+  placeholder: string
+}) {
+  const { base, busy, run } = usePlane()
+  const saved = value?.trim() ?? ''
+  const [draft, setDraft] = useState(saved)
+  useEffect(() => {
+    setDraft(saved)
+  }, [saved])
+  const trimmed = draft.trim()
+  const dirty = trimmed !== saved
+  return (
+    <form
+      className="sv-stack"
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (busy || !dirty) return
+        run(async () => {
+          await api(base).updateChannelSettings({
+            channel,
+            display_name: trimmed || null,
+          })
+          refreshOverview()
+          sessionMembershipChanged()
+          return trimmed ? `${label}已保存` : `${label}已恢复默认`
+        })
+      }}
+    >
+      <div className="sv-row">
+        <label className="sv-grow">
+          {label}
+          <input
+            aria-label={label}
+            maxLength={60}
+            placeholder={placeholder}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+          />
+        </label>
+        <button type="submit" disabled={busy || !dirty}>
+          保存名称
+        </button>
+      </div>
+      <small>留空保存可恢复默认名称，保存后会话列表与回复目标将同步更新。</small>
+    </form>
+  )
+}
 export function Channels() {
   useLiveLocale()
 
-  const {base,data,busy,run}=usePlane()
-  const status=useResource<ChannelHealth>('/channels/status')
-  const health=status.data??data.channel_health, w=health?.wecom
-  return (<div className="sv-grid sv-wide">
-        <Topics />
-        <section className="sv-card">
-          <h2>{tr('supervisor.wecomConnection')}</h2>
-          <small>{tr('supervisor.openwsWorkWeixinQqComHeartbeat')} {when(w?.last_ping_at)}</small>
-          <p>
-            {health?.bridge_stale ? tr('supervisor.bridgeHeartbeatExpired') : w?.ws_connected ? tr('supervisor.connected') : tr('supervisor.disconnected')} ·{' '}
-            {w?.ice_broken ? tr('supervisor.introduced') : tr('supervisor.notIntroduced')} · {w?.owner_count ?? '—'} {tr('supervisor.owners')}
-          </p>
-          {status.error && <p role="alert">{status.error}</p>}
-          {w?.last_error}
-          <button
-            disabled={busy || health?.bridge_stale || !w?.ws_connected || !w.ice_broken}
-            onClick={() =>
-              run(async () => {
-                await post(base + '/channels/test-receipt', { channel: 'wecom' })
-                return tr('supervisor.testReceiptSent')
-              })
-            }
-          >
-            {tr('supervisor.sendTestReceipt')}
-          </button>
-        </section>
-      </div>
-)
+  const { base, data, busy, run } = usePlane()
+  const status = useResource<ChannelHealth>('/channels/status')
+  const health = status.data ?? data.channel_health
+  const w = health?.wecom
+  const tg = health?.telegram
+  return (
+    <div className="sv-grid sv-wide">
+      <Topics displayName={tg?.display_name} />
+      <section className="sv-card">
+        <h2>{tr('supervisor.wecomConnection')}</h2>
+        <small>
+          {tr('supervisor.openwsWorkWeixinQqComHeartbeat')} {when(w?.last_ping_at)}
+        </small>
+        <ChannelDisplayNameForm
+          channel="wecom"
+          label="企业微信显示名称"
+          value={w?.display_name}
+          placeholder="企业微信 Bot"
+        />
+        <p>
+          {health?.bridge_stale
+            ? tr('supervisor.bridgeHeartbeatExpired')
+            : w?.ws_connected
+              ? tr('supervisor.connected')
+              : tr('supervisor.disconnected')}{' '}
+          · {w?.ice_broken ? tr('supervisor.introduced') : tr('supervisor.notIntroduced')} ·{' '}
+          {w?.owner_count ?? '—'} {tr('supervisor.owners')}
+        </p>
+        {status.error && <p role="alert">{status.error}</p>}
+        {w?.last_error}
+        <button
+          disabled={busy || health?.bridge_stale || !w?.ws_connected || !w.ice_broken}
+          onClick={() =>
+            run(async () => {
+              await post(base + '/channels/test-receipt', { channel: 'wecom' })
+              return tr('supervisor.testReceiptSent')
+            })
+          }
+        >
+          {tr('supervisor.sendTestReceipt')}
+        </button>
+      </section>
+    </div>
+  )
 }
 export function DecisionAudit() {
   useLiveLocale()

@@ -581,6 +581,7 @@ export interface ChannelHealth {
     configured: boolean
     polling_healthy: boolean
     bot_username: string | null
+    display_name?: string | null
     private_topics_enabled: boolean
     bound_topics_count: number
     last_poll_ok_at: string | null
@@ -590,10 +591,22 @@ export interface ChannelHealth {
     configured: boolean
     ws_connected: boolean
     ice_broken: boolean
+    display_name?: string | null
     owner_count: number
     last_ping_at: string | null
     last_error: string | null
   }
+}
+export type ChannelId = 'telegram' | 'wecom'
+export interface ChannelSettingsUpdate {
+  channel: ChannelId
+  display_name: string | null
+}
+export interface ChannelSettingsResponse {
+  ok: true
+  channel: ChannelId
+  display_name: string | null
+  settings: Partial<Record<ChannelId, { display_name?: string | null }>>
 }
 export interface TelegramTopic {
   thread_id: number
@@ -648,6 +661,8 @@ export function supervisorClient(
   const enc = encodeURIComponent
   return {
     refreshQuota: () => post<Quota>(base + '/quota/refresh', {}),
+    updateChannelSettings: (body: ChannelSettingsUpdate) =>
+      change<ChannelSettingsResponse>(`${base}/channels/settings`, 'PUT', body),
     tags: (project_id?: string, enabled?: boolean) => {
       const query = new URLSearchParams()
       if (project_id) query.set('project_id', project_id)

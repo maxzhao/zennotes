@@ -226,11 +226,6 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
   const [origin, choose] = useState('all'),
     [archived, archive] = useState(false),
     [q, search] = useState('')
-  const showChannelFilter = global
-  const effectiveOrigin = !showChannelFilter && origin === 'channel' ? 'all' : origin
-  useEffect(() => {
-    if (!showChannelFilter && origin === 'channel') choose('all')
-  }, [showChannelFilter, origin])
   const [searchTerm, setSearchTerm] = useState('')
   useEffect(() => {
     if (!q.trim()) {
@@ -257,7 +252,7 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
       scope: global && !allProjects ? 'global' : 'project',
       project_id: projectId,
       checkout,
-      origin_kind: effectiveOrigin === 'all' ? undefined : effectiveOrigin,
+      origin_kind: origin === 'all' ? undefined : origin,
       archived: archived ? '1' : '0',
       q: q.trim() ? searchTerm : '',
       limit: '40',
@@ -395,8 +390,7 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
   const sessions = (page?.items ?? [])
     .filter(
       (item) =>
-        (effectiveOrigin === 'all' || item.origin_kind === effectiveOrigin) &&
-        (!checkout || item.checkout === checkout),
+        (origin === 'all' || item.origin_kind === origin) && (!checkout || item.checkout === checkout),
     )
     .map((item) => ({ ...item, ...summaries[item.session_key] }))
   const message = problem || listError || error
@@ -501,12 +495,12 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
             all: tr('sessions.all'),
             manual: tr('sessions.manual'),
             cron: tr('sessions.scheduled'),
-            ...(showChannelFilter ? { channel: tr('sessions.channel') } : {}),
+            channel: tr('sessions.channel'),
           }).map(
             ([value, label]) => (
               <button
                 key={value}
-                aria-pressed={effectiveOrigin === value}
+                aria-pressed={origin === value}
                 onClick={() => choose(value)}
                 className="flex-1 rounded-md py-1 aria-pressed:bg-paper-50 aria-pressed:shadow-sm"
               >

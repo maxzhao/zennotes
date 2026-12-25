@@ -39,6 +39,19 @@ export function ReadonlySource({ text }: { text: string }) {
         if (e.isComposing || e.keyCode === 229 || e.key === 'Tab' || (e.ctrlKey && e.key === 'c')) return
         if (!e.ctrlKey && (e.key === 'o' || e.key === 'i') && getCM(view)?.state.vim?.visualMode) return
         if (
+          e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          !e.shiftKey &&
+          e.key === 'j' &&
+          !getCM(view)?.state.vim?.visualMode
+        ) {
+          e.preventDefault()
+          e.stopPropagation()
+          chat.compose(false, false)
+          return
+        }
+        if (
           e.ctrlKey
             ? ['d', 'u'].includes(e.key)
             : [
@@ -194,10 +207,10 @@ export class ReadonlyVimSurface {
   private savePosition() {
     this.savedPos = this.pos
   }
-  enter(target: ReadTarget, persistedPos?: number | null) {
+  enter(target: ReadTarget, persistedPos?: number | null): boolean {
     const index = indexText(this.root)
     const { text, spans } = index
-    if (!text) return
+    if (!text) return false
     const restored = persistedPos ?? this.savedPos
     if (restored != null) {
       this.pos = Math.max(0, Math.min(text.length - 1, restored))
@@ -208,6 +221,7 @@ export class ReadonlyVimSurface {
     this.savePosition()
     this.root.focus({ preventScroll: true })
     this.paint(index)
+    return true
   }
   // Keep mousedown native: the browser must be able to drag-select or double
   // click a word. A single click otherwise focuses the tabindex=-1 bubble.
@@ -244,10 +258,16 @@ export class ReadonlyVimSurface {
     this.yanked = false
     this.cursor.hidden = true
     delete this.root.dataset.reading
+    delete this.root.dataset.visual
+    delete this.root.dataset.awaiting
     this.freeze(false)
   }
   private paint(index = indexText(this.root), reveal = true) {
     const { text } = index
+    if (this.visual) this.root.dataset.visual = 'true'
+    else delete this.root.dataset.visual
+    if (this.prefix) this.root.dataset.awaiting = 'true'
+    else delete this.root.dataset.awaiting
     this.chat.mode(tr('sessions.messages0ReadOnly', {0: this.visual ? 'VISUAL' : 'NORMAL'}))
     if (!text) {
       this.cursor.hidden = true
@@ -323,11 +343,17 @@ export class ReadonlyVimSurface {
     const put = this.yanked
     this.yanked = false
     this.prefix = ''
+    delete this.root.dataset.awaiting
     if (k === 'Escape') {
       if (this.visual) this.freeze(false)
       this.visual = ''
       window.getSelection()?.removeAllRanges()
       this.paint()
+      return
+    }
+    if (!this.visual && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && k === 'j') {
+      this.savePosition()
+      this.chat.compose(false, false)
       return
     }
     if (!this.visual && !e.ctrlKey && !e.metaKey && !e.altKey && ['i', 'a', 'o'].includes(k)) {
@@ -412,6 +438,7 @@ export class ReadonlyVimSurface {
     } else if (action === 'gg') this.pos = 0
     else if (['g', '[', ']', 'y', 'i'].includes(k)) {
       this.prefix = k
+      this.root.dataset.awaiting = 'true'
       return
     } else if (k === 'v' || k === 'V') {
       if (!this.visual) this.anchor = p

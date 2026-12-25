@@ -17,6 +17,8 @@ import {
   getVisiblePanelsNow,
   hintTargetOpensNote,
   isVimAwaitingArgument,
+  parseCtrlPaneDirection,
+  parseShiftTabStep,
   resolveNextPanel,
   shouldYieldToHomeNav,
   type Panel,
@@ -273,5 +275,33 @@ describe('jumplistKeepsChord (#488 — Ctrl+I italicises a Vim selection)', () =
   it('keeps Ctrl+O in visual mode — only the colliding chord yields', () => {
     // Ctrl+O is never a format shortcut, so it reads as no collision.
     expect(jumplistKeepsChord({ vimMode: true, insertMode: false, visualMode: true, chordIsFormatShortcut: false })).toBe(true)
+  })
+})
+
+describe('chatside panel and Normal-mode chord parsers', () => {
+  it('includes chatside rightmost when [data-chat-side] is mounted', () => {
+    document.body.innerHTML = '<div data-chat-side="dock"></div>'
+    expect(
+      getVisiblePanelsNow({
+        sidebarOpen: true,
+        noteListOpen: false,
+        unifiedSidebar: false,
+        tasksViewOpen: false
+      })
+    ).toEqual(['sidebar', 'editor', 'chatside'])
+    document.body.innerHTML = ''
+  })
+
+  it('parses only plain Ctrl+hjkl and Shift+H/L chords', () => {
+    expect(parseCtrlPaneDirection({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, key: 'h' })).toBe('h')
+    expect(parseCtrlPaneDirection({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, key: 'j' })).toBe('j')
+    expect(parseCtrlPaneDirection({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, key: 'k' })).toBe('k')
+    expect(parseCtrlPaneDirection({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, key: 'l' })).toBe('l')
+    expect(parseCtrlPaneDirection({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: true, key: 'K' })).toBeNull()
+    expect(parseCtrlPaneDirection({ ctrlKey: false, metaKey: true, altKey: false, shiftKey: false, key: 'k' })).toBeNull()
+    expect(parseShiftTabStep({ ctrlKey: false, metaKey: false, altKey: false, shiftKey: true, key: 'H' })).toBe(-1)
+    expect(parseShiftTabStep({ ctrlKey: false, metaKey: false, altKey: false, shiftKey: true, key: 'L' })).toBe(1)
+    expect(parseShiftTabStep({ ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, key: 'H' })).toBeNull()
+    expect(parseShiftTabStep({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: true, key: 'H' })).toBeNull()
   })
 })
