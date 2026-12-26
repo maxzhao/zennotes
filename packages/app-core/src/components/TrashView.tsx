@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DeletedAsset, NoteMeta } from '@shared/ipc'
 import { isTrashViewActive, useStore } from '../store'
 import { ArrowUpRightIcon, TrashIcon } from './icons'
+import { CopyButton } from './CopyButton'
 import { CollectionViewHeader } from './CollectionViewHeader'
 import { advanceSequence, getKeymapBinding, matchesSequenceToken } from '../lib/keymaps'
 import { getSystemFolderLabel } from '../lib/system-folder-labels'
@@ -368,6 +369,7 @@ export function TrashView(): JSX.Element {
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5 self-center opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+                      <CopyButton value={note.path} label="笔记路径" />
                       <button
                         type="button"
                         onClick={(e) => {
@@ -435,6 +437,7 @@ export function TrashView(): JSX.Element {
                     <div className="mt-0.5 truncate text-xs text-ink-500">{asset.path}</div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5 self-center opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100">
+                    <CopyButton value={asset.path} label="附件路径" />
                     <button
                       type="button"
                       onClick={() => void restoreAsset(asset)}

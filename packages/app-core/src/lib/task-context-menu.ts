@@ -1,5 +1,7 @@
 import { copyContext } from './context-copy'
 import { taskItem } from './context-format'
+import { absoluteVaultPath, copyMenuItem } from './copy-item'
+import { toProjectRelativePath } from './vault-layout'
 import type { VaultTask } from '@shared/tasks'
 import { toIsoDateLocal } from '@shared/tasks'
 import type { ContextMenuItem } from '../components/ContextMenu'
@@ -72,9 +74,18 @@ export function buildTaskMenuItems(
     void state.applyTaskMutation(task, m)
   const dueIn = (n: number): string => addDaysIso(today, n)
 
+  const relPath = toProjectRelativePath(task.sourcePath, state.vaultSettings)
+  const isInlineTask = task.kind !== 'file' && task.taskIndex !== -1
+  const sourceRef = isInlineTask ? `${relPath}:${task.lineNumber + 1}` : relPath
+  const absBase = state.vault?.root ? absoluteVaultPath(state.vault.root, task.sourcePath) : ''
+  const absRef = absBase ? (isInlineTask ? `${absBase}:${task.lineNumber + 1}` : absBase) : ''
+
   const items: ContextMenuItem[] = [
     { label: 'Open note', hint: key('⏎'), onSelect: () => void state.openTaskAt(task) },
-    { label: 'Copy Context', onSelect: () => void copyContext([taskItem(task)]) }
+    { label: 'Copy Context', onSelect: () => void copyContext([taskItem(task)]) },
+    copyMenuItem('Copy Task ID', task.id, '任务 ID'),
+    copyMenuItem('Copy Source Path', sourceRef, '任务来源路径'),
+    copyMenuItem('Copy Absolute Path', absRef, '任务绝对路径')
   ]
   if (onEdit) items.push({ label: 'Edit', onSelect: onEdit })
 

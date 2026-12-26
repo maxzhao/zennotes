@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import {
   getConfirmRequest,
-  settleConfirmRequest,
+  settleConfirmChoice,
   subscribeConfirmRequests,
   type ConfirmRequest
 } from '../lib/confirm-requests'
@@ -24,8 +24,9 @@ export function ConfirmHost(): JSX.Element | null {
     <Suspense fallback={null}>
       <ConfirmModal
         options={request.options}
-        onConfirm={() => settleConfirmRequest(request, true)}
-        onCancel={() => settleConfirmRequest(request, false)}
+        onConfirm={() => settleConfirmChoice(request, 'confirm')}
+        onAlternate={request.options.alternateLabel ? () => settleConfirmChoice(request, 'alternate') : undefined}
+        onCancel={() => settleConfirmChoice(request, 'cancel')}
       />
     </Suspense>
   )

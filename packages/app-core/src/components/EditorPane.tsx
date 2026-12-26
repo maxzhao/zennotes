@@ -5,6 +5,11 @@ import { isExtensionTabPath, parseExtensionTab } from '../lib/extension-path'
 import { GrabButton } from '../lib/context-copy'
 import { useEditorContext } from '../lib/context-markdown'
 import { TranslationButton } from './TranslationButton'
+import { projectFileKey, useProjectFileStore } from '../lib/project-files'
+import { isTerminalTabPath, parseTerminalTab, useProjectTerminal } from '../lib/project-terminal-state'
+import { disconnectTerminalSession } from '../lib/terminal-session-pool'
+import { absoluteVaultPath, copyMenuItem } from '../lib/copy-item'
+import { toProjectRelativePath } from '../lib/vault-layout'
 import { usePaneTranslation } from '../lib/maxa-panels'
 import { LazyCanvasView as CanvasView } from './CanvasEmbed'
 import { lazy, Suspense } from 'react'
@@ -209,13 +214,14 @@ import { LazyWorkflowsView } from './LazyWorkflowsView'
 import { LazyAtlasView } from './LazyAtlasView'
 import { LazyScheduleView } from './schedule/LazyScheduleView'
 import { isScheduleTabPath } from '@shared/schedule'
-import { parseProjectTab } from '@shared/workbench'
+import { parseProjectDiffTab, parseProjectTab, type ProjectGitPlane } from '@shared/workbench'
 import { isChatTabPath, chatKey } from '@shared/web-chat'
 import { useSessionTitles } from './sessions/navigation'
-import { useChatLayout } from './sessions/layout'
+import { resolveSessionCopyPayload, sessionIdMenuItem } from './sessions/session-id'
+import { showSide, useChatLayout } from './sessions/layout'
 import { Generation, SessionIcon, SessionIndicator } from './sessions/SessionIndicator'
 import { isWorkspaceTool, workspaceToolTitle, PIPELINE_TAB_PATH } from '@shared/workspace-tools'
-import { isDatabaseTabPath, databaseTitleFromTab, databaseTabPath, isDatabaseCsvPath } from '@shared/databases'
+import { csvPathFromDatabaseTab, isDatabaseTabPath, databaseTitleFromTab, databaseTabPath, isDatabaseCsvPath } from '@shared/databases'
 import { isTagsTabPath } from '@shared/tags'
 import { isHelpTabPath } from '@shared/help'
 import { isArchiveTabPath } from '@shared/archive'
@@ -385,7 +391,9 @@ import {
 import { isTabStripOverflowing } from '../lib/tab-strip-overflow'
 import { editorTabSize } from '../lib/editor-tab-size'
 import { cursorDrawSelection } from '../lib/cm-cursor-blink'
-import { chromeCarriesWindowDrag, isPaneOnTopEdge } from '../lib/window-chrome'
+import { webWorkspace } from '../lib/web-workspace'
+import { chromeCarriesWindowDrag, isPaneOnTopEdge, isTopLeftPane } from '../lib/window-chrome'
+import { setWorktreeBarCollapsed, useWorktreeBarCollapsed } from './WorktreeSwitcher'
 
 const MODE_OPTIONS: Array<{
   mode: PaneMode
@@ -952,7 +960,14 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
   const activeTab = pane.activeTab
 
   const content = useStore((s) => (activeTab ? s.noteContents[activeTab] ?? null : null))
-  const isDirty = useStore((s) => (activeTab ? s.noteDirty[activeTab] ?? false : false))
+  const projectFiles = useProjectFileStore((s) => s.files)
+  const terminalSessions = useProjectTerminal((s) => s.sessions)
+  const isDirty = useStore((s) => {
+    if (!activeTab) return false
+    const pf = parseProjectTab(activeTab)
+    if (pf) return !!projectFiles[projectFileKey(pf.project_id, pf.checkout, pf.path)]?.dirty
+    return s.noteDirty[activeTab] ?? false
+  })
   const comments = useStore((s) =>
     activeTab ? s.noteComments[activeTab] ?? EMPTY_COMMENTS : EMPTY_COMMENTS
   )
@@ -1002,6 +1017,17 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
   const zenMode = useStore((s) => s.zenMode)
   // With the title bar off, the top pane's chrome is what moves the window.
   const runtime = window.zen.getAppInfo().runtime
+  const isWeb = runtime === 'web'
+  const isTopLeft = useStore((s) => isTopLeftPane(s.paneLayout, paneId))
+  const worktreeBarCollapsed = useWorktreeBarCollapsed((s) => s.collapsed)
+  const chatSides = useChatLayout((s) => s.sides)
+  const chatCollapsed = useChatLayout((s) => s.collapsed)
+  const retainedChatKey =
+    chatCollapsed && chatSides[chatCollapsed] ? chatCollapsed : Object.keys(chatSides)[0]
+  const showWorktreeRestore =
+    isWeb && !zenMode && webWorkspace.scope !== 'global' && worktreeBarCollapsed && isTopLeft
+  const showCollapsedChatRestore =
+    isWeb && !zenMode && !chatVisible && !!retainedChatKey && isTopLeft
   const dragsWindow = useStore(
     (s) =>
       chromeCarriesWindowDrag(s.showWindowTitleBar, runtime) && isPaneOnTopEdge(s.paneLayout, paneId)
@@ -3345,6 +3371,8 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
           isTasks: false,
           isWorkflows: false,
           isChat:false,
+          isTerminal: false,
+          terminalConnected: false,
           isWorkspaceTool: false,
           isSchedule: false,
           isTag: false,
@@ -3355,7 +3383,10 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
           isUnresolvedLinks: false,
           isAsset: false,
           isDiagram: false,
-          isDatabase: false
+          isDatabase: false,
+          isDirty: false,
+          isProjectFile: false,
+          projectTitle: undefined as string | undefined
         }
         const parsed = parseExtensionTab(path)
         if (parsed) {
@@ -3377,9 +3408,49 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
           }
         }
         const file = parseProjectTab(path)
-        if (file) return { ...base, title: file.path.split('/').pop() + (" "+tr('supervisor.readOnly')+"") }
+        if (file) {
+          const buf = projectFiles[projectFileKey(file.project_id, file.checkout, file.path)]
+          return {
+            ...base,
+            title: file.path.split('/').pop() || file.path,
+            isDirty: !!buf?.dirty,
+            isProjectFile: true,
+            projectTitle: `${file.path}${buf?.readonly ? ' · 只读' : ''}\n${file.checkout}`,
+          }
+        }
+        const diff = parseProjectDiffTab(path)
+        if (diff) {
+          const targetLabel =
+            diff.plane === 'vault'
+              ? diff.target === 'global-vault'
+                ? '全局知识库'
+                : diff.target === 'maxa-vault'
+                  ? 'maxa-vault'
+                  : 'Vault'
+              : diff.target.split('/').pop() || diff.target
+          return {
+            ...base,
+            title: diff.path.split('/').pop() || diff.path,
+            isProjectDiff: true,
+            diffPlane: diff.plane,
+            diffBadge: targetLabel,
+            projectTitle: `${diff.plane === 'vault' ? '知识库' : '项目'} · ${targetLabel} · ${diff.path}\n${diff.scope}${diff.ref ? ` ${diff.ref.slice(0, 7)}` : ''}`,
+          }
+        }
         const session = chatKey(path)
         if (session) return {...base, title: chatTitles[session] || tr('nav.sessions'), isChat:true}
+        const term = parseTerminalTab(path)
+        if (term) {
+          const meta = terminalSessions[term.key]
+          const title = meta?.name || term.id || 'Neovim'
+          return {
+            ...base,
+            title,
+            isTerminal: true,
+            terminalConnected: Boolean(meta?.connected),
+            projectTitle: meta?.cwd ? `${title}\n${meta.cwd}` : title,
+          }
+        }
         if (isWorkspaceTool(path)) {
           return { ...base, title: workspaceToolTitle(path), isWorkspaceTool: true }
         }
@@ -3471,7 +3542,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
         }
       })
     },
-    [chatTitles, extensions, globalExtensions, bundleIndex, tabs, pinnedTabs, previewTab, content, notes, folderLabels.quick, folderLabels.archive, folderLabels.trash, folderLabels.tasks]
+    [chatTitles, extensions, globalExtensions, bundleIndex, tabs, pinnedTabs, previewTab, content, notes, folderLabels.quick, folderLabels.archive, folderLabels.trash, folderLabels.tasks, projectFiles, terminalSessions]
   )
 
   const tabMenuItems = useMemo<ContextMenuItem[]>(() => {
@@ -3536,7 +3607,9 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
       isWorkflowsTabPath(path) ||
       isAtlasTabPath(path) ||
       !!parseProjectTab(path) ||
+      !!parseProjectDiffTab(path) ||
       isChatTabPath(path) ||
+      isTerminalTabPath(path) ||
       isWorkspaceTool(path) ||
       isScheduleTabPath(path) ||
       isExtensionTabPath(path) ||
@@ -3575,7 +3648,75 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
           label: tr('editor.splitDown'),
           onSelect: async () =>
             splitPaneWithTab({ targetPaneId: paneId, edge: 'bottom', path })
-        }
+        },
+        ...(isChatTabPath(path)
+          ? [{ kind: 'separator' as const }, sessionIdMenuItem(resolveSessionCopyPayload(chatKey(path)!))]
+          : []),
+        ...(isTerminalTabPath(path)
+          ? (() => {
+              const term = parseTerminalTab(path)!
+              const termMeta = useProjectTerminal.getState().sessions[term.key]
+              return [
+                { kind: 'separator' as const },
+                copyMenuItem('复制实例 ID', term.id, '实例 ID'),
+                {
+                  label: '断开连接',
+                  disabled: !termMeta?.connected,
+                  onSelect: () => disconnectTerminalSession(term.key),
+                },
+              ]
+            })()
+          : []),
+        ...(!isChatTabPath(path) && !isTerminalTabPath(path)
+          ? (() => {
+              const pf = parseProjectTab(path)
+              if (pf) {
+                return [
+                  { kind: 'separator' as const },
+                  copyMenuItem('复制相对路径', pf.path, '路径'),
+                  copyMenuItem('复制绝对路径', absoluteVaultPath(pf.checkout, pf.path), '绝对路径'),
+                ]
+              }
+              const pd = parseProjectDiffTab(path)
+              if (pd) {
+                return [
+                  { kind: 'separator' as const },
+                  copyMenuItem(
+                    '复制路径',
+                    pd.plane === 'vault' ? toProjectRelativePath(pd.path, useStore.getState().vaultSettings) : pd.path,
+                    '路径',
+                  ),
+                  ...(pd.ref ? [copyMenuItem('复制提交 SHA', pd.ref, '提交 SHA')] : []),
+                ]
+              }
+              const ext = parseExtensionTab(path)
+              if (ext) {
+                return [
+                  { kind: 'separator' as const },
+                  copyMenuItem('复制扩展视图标识', `${ext.global ? 'global:' : ''}${ext.name}/${ext.view}`, '扩展标识'),
+                ]
+              }
+              const assetRel = isAssetTabPath(path) ? assetPathFromTab(path) : null
+              if (assetRel) {
+                return [
+                  { kind: 'separator' as const },
+                  copyMenuItem('复制路径', toProjectRelativePath(assetRel, useStore.getState().vaultSettings), '路径'),
+                  copyMenuItem('复制绝对路径', absoluteVaultPath(vault?.root, assetRel), '绝对路径'),
+                ]
+              }
+              const dbRel = isDatabaseTabPath(path) ? csvPathFromDatabaseTab(path) : null
+              if (dbRel) {
+                return [
+                  { kind: 'separator' as const },
+                  copyMenuItem('复制路径', toProjectRelativePath(dbRel, useStore.getState().vaultSettings), '路径'),
+                ]
+              }
+              return [
+                { kind: 'separator' as const },
+                copyMenuItem('复制标识 / 路径', path, '标识'),
+              ]
+            })()
+          : [])
       ]
     }
 
@@ -3628,7 +3769,10 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
         onSelect: async () => {
           await window.zen.openNoteWindow(path)
         }
-      }
+      },
+      { kind: 'separator' },
+      copyMenuItem('复制相对路径', toProjectRelativePath(path, useStore.getState().vaultSettings), '路径'),
+      copyMenuItem('复制绝对路径', absoluteVaultPath(vault?.root, path), '绝对路径')
     ]
     if (window.zen.getAppInfo().runtime === 'desktop' && workspaceMode !== 'remote') {
       items.push({
@@ -3649,6 +3793,8 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
       isTasks: boolean
       isWorkflows: boolean
       isChat:boolean
+      isTerminal?: boolean
+      terminalConnected?: boolean
       isWorkspaceTool: boolean
       isSchedule: boolean
       isTag: boolean
@@ -3659,13 +3805,21 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
       isUnresolvedLinks: boolean
       isAsset: boolean
       isDiagram: boolean
+      isDirty?: boolean
+      isProjectFile?: boolean
+      isProjectDiff?: boolean
+      diffPlane?: ProjectGitPlane
+      diffBadge?: string
+      projectTitle?: string
     }) => {
       const active = tab.path === activeTab
       const isVirtual =
         tab.isQuick ||
+        tab.isTerminal ||
         tab.isTasks ||
         tab.isWorkflows ||
         !!parseProjectTab(tab.path) ||
+        !!parseProjectDiffTab(tab.path) ||
         tab.isChat ||
         tab.isWorkspaceTool ||
         tab.isSchedule ||
@@ -3822,7 +3976,15 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
               onDoubleClick={() => {
                 if (tab.preview) promoteTabInPane(paneId, tab.path)
               }}
-              title={tab.preview ? `${tab.title} · preview (double-click to keep open)` : tab.isAsset ? tab.title : undefined}
+              title={
+                tab.projectTitle
+                  ? `${tab.projectTitle}${tab.preview ? ' · preview (double-click to keep open)' : ''}`
+                  : tab.preview
+                    ? `${tab.title} · preview (double-click to keep open)`
+                    : tab.isAsset
+                      ? tab.title
+                      : undefined
+              }
               className="flex min-w-0 flex-1 items-center gap-1.5 truncate px-1.5 text-left"
             >
               {tab.isTasks && (
@@ -3832,6 +3994,24 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
                 <WorkflowIcon width={13} height={13} className="shrink-0 text-accent" />
               )}
               {tab.isChat && <><SessionIcon sessionKey={chatKey(tab.path)!} /><Generation sessionKey={chatKey(tab.path)!} /></>}
+              {tab.isTerminal && (
+                <svg
+                  aria-hidden="true"
+                  width={13}
+                  height={13}
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="shrink-0 text-accent"
+                >
+                  <rect x="3" y="4" width="18" height="16" rx="2.5" />
+                  <path d="M7.5 9.5 11 12.5 7.5 15.5" />
+                  <path d="M13 15.5h3.5" />
+                </svg>
+              )}
               {tab.isWorkspaceTool && <TargetIcon width={13} height={13} className="shrink-0 text-accent" />}
               {tab.isSchedule && (
                 <CalendarIcon width={13} height={13} className="shrink-0 text-accent" />
@@ -3866,7 +4046,36 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
               <span className={['min-w-0 flex-1 truncate', tab.preview ? 'italic' : ''].join(' ')}>
                 {tab.title}
               </span>
+              {tab.isProjectDiff && tab.diffBadge && (
+                <span
+                  data-diff-tab-badge={tab.diffPlane}
+                  className={`shrink-0 rounded px-1 py-px text-[10px] font-medium leading-tight ${
+                    tab.diffPlane === 'vault' ? '' : 'bg-paper-300/80 text-ink-700'
+                  }`}
+                  style={
+                    tab.diffPlane === 'vault'
+                      ? { backgroundColor: 'rgb(var(--z-yellow) / 0.16)', color: 'rgb(var(--z-yellow))' }
+                      : undefined
+                  }
+                >
+                  {tab.diffBadge}
+                </span>
+              )}
+              {tab.isDirty && (
+                <span
+                  aria-label={tr('editor.unsavedChanges')}
+                  title={tr('editor.unsavedChanges')}
+                  className="h-2 w-2 shrink-0 rounded-full bg-accent/80"
+                />
+              )}
               {tab.isChat && <SessionIndicator sessionKey={chatKey(tab.path)!} runningOnly />}
+              {tab.isTerminal && tab.terminalConnected && (
+                <span
+                  aria-label="已连接"
+                  title="已连接"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"
+                />
+              )}
             </button>
             <button
               type="button"
@@ -4468,9 +4677,98 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
       }}
     >
       <div data-preview-header className="contents">
+      {!hasTabs && (showWorktreeRestore || showCollapsedChatRestore) && (
+        <div
+          data-inline-restore-strip=""
+          className="glass-header flex shrink-0 items-center gap-1 border-b border-paper-300/70 px-2 py-1"
+        >
+          {showWorktreeRestore && (
+            <button
+              type="button"
+              data-worktree-bar-restore=""
+              aria-label="显示工作树栏"
+              title="显示工作树栏"
+              aria-expanded={false}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-accent transition hover:bg-paper-200 hover:text-ink-900"
+              onClick={() => setWorktreeBarCollapsed(false)}
+            >
+              <svg
+                aria-hidden="true"
+                width="14"
+                height="14"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <circle cx="4.5" cy="3.5" r="1.5" />
+                <circle cx="4.5" cy="12.5" r="1.5" />
+                <circle cx="11.5" cy="5.5" r="1.5" />
+                <path d="M4.5 5v6M11.5 7c0 2.5-3 2.5-7 3.5" />
+              </svg>
+            </button>
+          )}
+          {showCollapsedChatRestore && retainedChatKey && (
+            <button
+              type="button"
+              data-chat-side-restore=""
+              aria-label="展开聊天"
+              title="展开聊天"
+              className="flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-accent transition hover:bg-paper-200"
+              onClick={() => showSide(retainedChatKey)}
+            >
+              <SessionIndicator sessionKey={retainedChatKey} runningOnly />
+              <span className="max-sm:hidden">聊天</span>
+            </button>
+          )}
+        </div>
+      )}
       {hasTabs && (
         <div className={tabStripHeaderClass}>
           <div className="flex shrink-0 items-center gap-0.5 self-center">
+            {showWorktreeRestore && (
+              <button
+                type="button"
+                data-worktree-bar-restore=""
+                aria-label="显示工作树栏"
+                title="显示工作树栏"
+                aria-expanded={false}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-accent transition hover:bg-paper-200 hover:text-ink-900"
+                onClick={() => setWorktreeBarCollapsed(false)}
+              >
+                <svg
+                  aria-hidden="true"
+                  width="14"
+                  height="14"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <circle cx="4.5" cy="3.5" r="1.5" />
+                  <circle cx="4.5" cy="12.5" r="1.5" />
+                  <circle cx="11.5" cy="5.5" r="1.5" />
+                  <path d="M4.5 5v6M11.5 7c0 2.5-3 2.5-7 3.5" />
+                </svg>
+              </button>
+            )}
+            {showCollapsedChatRestore && retainedChatKey && (
+              <button
+                type="button"
+                data-chat-side-restore=""
+                aria-label="展开聊天"
+                title="展开聊天"
+                className="flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-accent transition hover:bg-paper-200"
+                onClick={() => showSide(retainedChatKey)}
+              >
+                <SessionIndicator sessionKey={retainedChatKey} runningOnly />
+                <span className="max-sm:hidden">聊天</span>
+              </button>
+            )}
             <IconBtn
               title={labelWithShortcut(
                 tr('editor.goBack'),
@@ -4581,9 +4879,21 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
             <LazyAtlasView />
           ) : parseProjectTab(activeTab) ? (
             <Suspense fallback={<p role="status">{tr('supervisor.loading')}</p>}><ProjectFileTab key={activeTab} target={parseProjectTab(activeTab)!} /></Suspense>
+          ) : parseProjectDiffTab(activeTab) ? (
+            <Suspense fallback={<p role="status">{tr('supervisor.loading')}</p>}><ProjectDiffTab key={activeTab} target={parseProjectDiffTab(activeTab)!} /></Suspense>
           ) : isChatTabPath(activeTab) ? (
             <Suspense fallback={<div role="status" className="p-4 text-sm">{tr('sessions.openingSession')}</div>}>
               <SessionTab key={activeTab} sessionKey={chatKey(activeTab)!} paneId={paneId}/>
+            </Suspense>
+          ) : parseTerminalTab(activeTab) ? (
+            <Suspense fallback={<div role="status" className="p-4 text-sm">{tr('supervisor.loading')}</div>}>
+              <ProjectTerminalTab
+                key={activeTab}
+                paneId={paneId}
+                tabPath={activeTab!}
+                target={parseTerminalTab(activeTab)!}
+                isActive={isActive}
+              />
             </Suspense>
           ) : isWorkspaceTool(activeTab) ? (
             <Suspense fallback={<div role="status" className="p-4 text-sm">{tr('nav.loadingWorkspace2')}</div>}>
@@ -4861,7 +5171,9 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
 import {BundleView,SandboxHtmlView} from '../bundles/BundleView'
 import { assetTabTitle, currentBundleIndex, isPreviewCandidate } from '../bundles'
 const ProjectFileTab = lazy(() => import('./ProjectFileTab'))
+const ProjectDiffTab = lazy(() => import('./ProjectDiffTab'))
 const SessionTab = lazy(() => import('./sessions/SessionTab'))
+const ProjectTerminalTab = lazy(() => import('./ProjectTerminal'))
 const PipelineView = lazy(() => import('./schedule/PipelineView'))
 const ApprovalsView = lazy(() => import('./supervisor/ApprovalsView'))
 const MermaidFileEditor = lazy(() => import('./mermaid-editor/MermaidFileEditor'))

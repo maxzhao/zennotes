@@ -16,7 +16,14 @@ const chrome = {
   '--mw-chrome-fg': 'rgb(var(--z-fg))', '--mw-accent': 'rgb(var(--z-accent))'
 } as CSSProperties
 
-export default function MermaidFileEditor({ note }: { note: NoteContent }) {
+export interface MermaidExternalAdapter {
+  dirty: boolean
+  readonly?: boolean
+  onChange: (code: string) => void
+  onSave: () => void
+}
+
+export default function MermaidFileEditor({ note, external }: { note: NoteContent; external?: MermaidExternalAdapter }) {
   const { path, body } = note
   const { editor } = useMermaidEditor(body)
   const [mode, setMode] = useState<keyof typeof modes>('split')
@@ -28,9 +35,11 @@ export default function MermaidFileEditor({ note }: { note: NoteContent }) {
   const renderer = useMemo(createDiagramRenderer, [])
   const config = useMemo(() => ({ theme: theme.mode === 'dark' ? 'dark' : 'default',
     securityLevel: 'strict', startOnLoad: false, fontFamily: getComputedStyle(document.body).fontFamily }), [theme.key])
-  const dirty = useStore(s => !!s.noteDirty[path])
+  const storeDirty = useStore(s => !!s.noteDirty[path])
+  const dirty = external ? external.dirty : storeDirty
   const root = useStore(s => s.vault?.root)
-  const conflict = useVersionConflicts(s => s.conflicts[conflictKey(root, path)])
+  const storeConflict = useVersionConflicts(s => s.conflicts[conflictKey(root, path)])
+  const conflict = external ? undefined : storeConflict
   const diagram = editor.result.typeInfo?.id
   const flow = diagram === 'flowchart'
   const connectable = flow || diagram === 'state' || diagram === 'class' || diagram === 'er'
@@ -40,16 +49,23 @@ export default function MermaidFileEditor({ note }: { note: NoteContent }) {
     canvas.current?.setTool(activeTool)
     if (!connectable) setTool('select')
   }, [activeTool, connectable])
-  const save = () => void useStore.getState().persistNote(path)
+  const save = () => {
+    if (external) { if (!external.readonly) external.onSave(); return }
+    void useStore.getState().persistNote(path)
+  }
 
   // Only user edits flow back to the shared versioned note buffer. Peer-pane,
   // conflict resolution and file-watcher updates are not new local edits.
   useEffect(() => editor.on('change', change => {
     if (change.origin === 'external') return
+    if (external) {
+      if (!external.readonly) external.onChange(change.code)
+      return
+    }
     useStore.getState().updateNoteBody(path, change.code)
     const accepted = useStore.getState().noteContents[path]?.body
     if (accepted !== undefined && accepted !== change.code) editor.setCode(accepted, 'external')
-  }), [editor, path])
+  }), [editor, path, external])
   useEffect(() => {
     if (editor.code !== body) editor.setCode(body, 'external')
   }, [editor, body])

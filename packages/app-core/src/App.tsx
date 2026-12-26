@@ -240,7 +240,6 @@ const SettingsModal = lazy(async () => {
 })
 
 const WhatsNewModal = lazy(() => import('./components/WhatsNewModal'))
-const ProjectTerminal = lazy(() => import('./components/ProjectTerminal'))
 
 /** How long after launch What's New waits, so it opens over a settled
  *  window rather than racing the vault and the restored tabs. */
@@ -432,6 +431,7 @@ function App(): JSX.Element {
   const setEmbedDrawingPaletteOpen = useStore((s) => s.setEmbedDrawingPaletteOpen)
   const narrowNavigation = useKnowledgePanelLayout()
   const sidebarOpen = useStore((s) => s.sidebarOpen)
+  const sidebarPanel = useStore((s) => s.sidebarPanel)
   const noteListOpen = useStore((s) => s.noteListOpen)
   const focusedPanel = useStore((s) => s.focusedPanel)
   const zenMode = useStore((s) => s.zenMode)
@@ -1459,7 +1459,7 @@ function App(): JSX.Element {
       <div className="relative flex min-h-0 flex-1">
         {!zenMode && <Sidebar narrow={narrowNavigation} hostProject={hostProject} />}
         <ProjectDirectoryView>
-          {!zenMode && noteListOpen && !unifiedSidebar && <NoteList />}
+          {!zenMode && noteListOpen && !unifiedSidebar && sidebarPanel === 'knowledge' && <NoteList />}
           <Suspense fallback={<EditorLoadingFallback />}>
             <Editor />
           </Suspense>
@@ -1532,9 +1532,6 @@ function App(): JSX.Element {
       <ExcalidrawEmbedMenuHost />
       <ServerDirectoryPickerHost />
       <AppUpdateNotice hidden={zenMode || settingsOpen} />
-      <Suspense fallback={null}>
-        <ProjectTerminal />
-      </Suspense>
       <Suspense fallback={null}>
         <VimNav />
       </Suspense>

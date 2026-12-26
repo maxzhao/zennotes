@@ -1,48 +1,511 @@
-import { useLayoutEffect, useRef } from 'react'
-import type { ProjectFile, ProjectFileTarget } from '@zennotes/bridge-contract/supervisor'
-import { enc, query, useRead, useSupervisor } from './supervisor/feed'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import type { ProjectFileTarget } from '@zennotes/bridge-contract/supervisor'
+import { projectTab } from '@shared/workbench'
+import {
+  loadProjectFile,
+  projectFileKey,
+  projectRawUrl,
+  projectRelativeRawUrl,
+  resolveRelativeProjectPath,
+  saveProjectFile,
+  useProjectAdminServiceReady,
+  useProjectFileStore,
+} from '../lib/project-files'
+import { useProjectTerminal } from '../lib/project-terminal-state'
+import { useToastStore } from '../lib/toast'
+import { findLeaf } from '../lib/pane-layout'
+import { useStore } from '../store'
+import { useWorktree } from './sessions/workbench'
+import { CodeEditorCore } from './CodeEditorCore'
+import { LazyPreview } from './LazyPreview'
+import { LazyCanvasView } from './CanvasEmbed'
+import { LazyExcalidrawView } from './LazyExcalidrawView'
+import { AssetPreview } from './asset-previews/AssetPreview'
+import { GenericAssetCard } from './asset-previews/GenericAssetCard'
 
-export default function ProjectFileTab({ target }: { target: ProjectFileTarget }) {
-  const { base } = useSupervisor()
-  const url = query(`${base}/projects/${enc(target.project_id)}/file`, {
-    checkout: target.checkout,
-    path: target.path,
-  })
-  const { data, error } = useRead<ProjectFile>(url)
-  const marker = useRef<HTMLSpanElement>(null)
-  useLayoutEffect(() => {
-    marker.current?.scrollIntoView({ block: 'center' })
-  }, [data, target.line])
-  if (!data)
-    return (
-      <p className="p-4 text-sm" role={error ? 'alert' : 'status'}>
-        {error || '读取中…'}
-      </p>
+const TabularAssetView = lazy(() => import('./asset-previews/TabularAssetView'))
+const MermaidFileEditor = lazy(() => import('./mermaid-editor/MermaidFileEditor'))
+
+type MdViewMode = 'edit' | 'split' | 'preview'
+
+const MD_RE = /\.(md|mdx|markdown)$/i
+const MERMAID_RE = /\.(mmd|mermaid)$/i
+const CANVAS_RE = /\.canvas$/i
+const EXCALIDRAW_RE = /\.excalidraw$/i
+const SVG_RE = /\.svgz?$/i
+const CSV_TSV_RE = /\.(csv|tsv)$/i
+const XLSX_RE = /\.xlsx$/i
+const MEDIA_RE = /\.(png|jpe?g|gif|webp|avif|bmp|ico|pdf|mp3|wav|ogg|m4a|flac|aac|opus|mp4|webm|mov|mkv)$/i
+const HTML_RE = /\.html?$/i
+
+function readOnlyLabel(reason: string | null): string {
+  switch (reason) {
+    case 'file_too_large':
+      return '只读 · 超大文件'
+    case 'extension_disabled':
+      return '只读 · 扩展未启用'
+    case 'sensitive_file_protected':
+      return '受保护敏感文件'
+    case 'binary':
+      return '二进制'
+    default:
+      return '只读'
+  }
+}
+
+export default function ProjectFileTab({ target }: { target: ProjectFileTarget }): JSX.Element {
+  const key = projectFileKey(target.project_id, target.checkout, target.path)
+  const buffer = useProjectFileStore((s) => s.files[key])
+  const updateContent = useProjectFileStore((s) => s.updateContent)
+  const setBuffer = useProjectFileStore((s) => s.setBuffer)
+  const extReady = useProjectAdminServiceReady()
+  const { tree } = useWorktree()
+
+  const [mdMode, setMdMode] = useState<MdViewMode>('split')
+  const [svgMode, setSvgMode] = useState<'preview' | 'source'>('preview')
+  const [tableMode, setTableMode] = useState<'table' | 'source'>('table')
+  const [lineWrap, setLineWrap] = useState<boolean>(() => useStore.getState().wordWrap)
+
+  const fileName = target.path.split('/').pop() || target.path
+  const dirPath = target.path.includes('/') ? target.path.slice(0, target.path.lastIndexOf('/')) : ''
+  const isMarkdown = MD_RE.test(target.path)
+  const isMermaid = MERMAID_RE.test(target.path)
+  const isCanvas = CANVAS_RE.test(target.path)
+  const isExcalidraw = EXCALIDRAW_RE.test(target.path)
+  const isSvg = SVG_RE.test(target.path)
+  const isCsvTsv = CSV_TSV_RE.test(target.path)
+  const isXlsx = XLSX_RE.test(target.path)
+  const isMedia = MEDIA_RE.test(target.path)
+  const isHtml = HTML_RE.test(target.path)
+
+  const rawUrl = useMemo(() => (extReady ? projectRawUrl(target, false) : null), [extReady, target.project_id, target.checkout, target.path])
+  const downloadUrl = useMemo(() => (extReady ? projectRawUrl(target, true) : null), [extReady, target.project_id, target.checkout, target.path])
+
+  // Initial load & reload when extension service availability changes.
+  useEffect(() => {
+    const controller = new AbortController()
+    void loadProjectFile(target, { signal: controller.signal })
+    return () => controller.abort()
+  }, [key, extReady])
+
+  // Recheck active tab on window focus for external modifications.
+  useEffect(() => {
+    const onFocus = () => {
+      if (document.visibilityState !== 'visible') return
+      void loadProjectFile(target, { recheckOnly: true })
+    }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [key, extReady])
+
+  const handleChange = useCallback(
+    (next: string) => {
+      updateContent(target, next)
+      const tabPath = projectTab({ project_id: target.project_id, checkout: target.checkout, path: target.path })
+      const st = useStore.getState()
+      const leaf = findLeaf(st.paneLayout, st.activePaneId)
+      if (leaf?.previewTab === tabPath) st.promoteTabInPane(st.activePaneId, tabPath)
+    },
+    [target.project_id, target.checkout, target.path, updateContent],
+  )
+
+  const handleSave = useCallback(() => {
+    void saveProjectFile(target)
+  }, [target.project_id, target.checkout, target.path])
+
+  const handleCopyPath = useCallback(() => {
+    void navigator.clipboard.writeText(target.path).then(
+      () => useToastStore.getState().addToast('已复制路径', 'info'),
+      () => {},
     )
-  const lines = data.content.split('\n')
-  const line = Math.min(target.line || 1, lines.length)
+  }, [target.path])
+
+  const handleOpenInCurrentTree = useCallback(() => {
+    if (!tree?.path) return
+    const nextTab = projectTab({ project_id: target.project_id, checkout: tree.path, path: target.path, line: target.line })
+    void useStore.getState().openNoteInPane(useStore.getState().activePaneId, nextTab)
+  }, [tree?.path, target.project_id, target.path, target.line])
+
+  const handleOpenRelative = useCallback(
+    (relHref: string, line?: number) => {
+      const resolved = resolveRelativeProjectPath(target.path, relHref)
+      if (!resolved) return
+      const nextTab = projectTab({ project_id: target.project_id, checkout: target.checkout, path: resolved, line })
+      void useStore.getState().openNoteInPane(useStore.getState().activePaneId, nextTab)
+    },
+    [target.project_id, target.checkout, target.path],
+  )
+
+  const resolveMdAsset = useCallback(
+    (relHref: string) => projectRelativeRawUrl(target, relHref),
+    [target.project_id, target.checkout, target.path],
+  )
+
+  const crossWorktree = !!tree?.path && tree.path !== target.checkout
+  const checkoutLabel = target.checkout.split('/').pop() || target.checkout
+  const editable = !!buffer && buffer.kind === 'text' && !buffer.readonly && !buffer.error
+
+  const btnClass = 'rounded px-2 py-1 text-xs transition hover:bg-paper-200 disabled:opacity-40'
+  const activeBtnClass = 'bg-accent/15 text-accent font-medium'
+
+  if (!buffer || (buffer.loading && !buffer.error)) {
+    return (
+      <section aria-label={fileName} className="flex h-full min-h-0 flex-col">
+        <p className="p-4 text-sm text-ink-500" role="status">读取中…</p>
+      </section>
+    )
+  }
+
+  if (buffer.errorCode === 'sensitive_file_protected') {
+    return (
+      <section aria-label={fileName} className="flex h-full min-h-0 flex-col items-center justify-center gap-3 p-6 text-center">
+        <div className="max-w-md space-y-2 rounded-lg border border-paper-300 bg-paper-50 p-5">
+          <h3 className="text-sm font-semibold text-ink-900">受保护的敏感文件</h3>
+          <p className="font-mono text-xs text-ink-500">{target.path}</p>
+          <p className="text-xs text-ink-600">
+            为防止凭证泄漏，Web 端禁止读取或修改此敏感文件。如需查看或编辑，请使用终端或本地 Neovim。
+          </p>
+          <button
+            type="button"
+            className="mt-2 rounded bg-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
+            onClick={() => useProjectTerminal.getState().setOpen(true)}
+          >
+            在终端中打开
+          </button>
+        </div>
+      </section>
+    )
+  }
+
+  if (buffer.error) {
+    return (
+      <section aria-label={fileName} className="flex h-full min-h-0 flex-col items-center justify-center gap-3 p-6">
+        <p className="text-sm text-red-500" role="alert">{buffer.error}</p>
+        <p className="font-mono text-xs text-ink-500">{target.path}</p>
+        <button
+          type="button"
+          className="rounded border border-paper-300 px-3 py-1 text-xs hover:bg-paper-200"
+          onClick={() => void loadProjectFile(target, { forceReload: true })}
+        >
+          重试
+        </button>
+      </section>
+    )
+  }
+
+  const renderBody = () => {
+    if (buffer.kind === 'binary') {
+      if (rawUrl && (isMedia || isSvg || isXlsx)) {
+        return <AssetPreview key={rawUrl} path={target.path} url={rawUrl} />
+      }
+      return (
+        <GenericAssetCard
+          path={target.path}
+          url={downloadUrl || rawUrl || ''}
+          reason={buffer.readonlyReason === 'binary' ? '二进制文件不支持文本预览' : undefined}
+        />
+      )
+    }
+
+    if (isSvg && svgMode === 'preview' && rawUrl) {
+      return (
+        <AssetPreview
+          key={rawUrl}
+          path={target.path}
+          url={rawUrl}
+          features={{ allowSvgSourceToggle: false }}
+        />
+      )
+    }
+
+    if ((isCsvTsv || isXlsx) && tableMode === 'table' && rawUrl) {
+      return (
+        <Suspense fallback={<p className="p-4 text-xs text-ink-500" role="status">正在读取表格…</p>}>
+          <TabularAssetView path={target.path} url={rawUrl} />
+        </Suspense>
+      )
+    }
+
+    if (isMedia && rawUrl) {
+      return <AssetPreview key={rawUrl} path={target.path} url={rawUrl} />
+    }
+
+    if (isMermaid) {
+      return (
+        <Suspense fallback={<p className="p-4 text-xs text-ink-500" role="status">加载 Mermaid 编辑器…</p>}>
+          <MermaidFileEditor
+            note={{
+              path: target.path,
+              title: fileName,
+              folder: 'inbox',
+              tags: [],
+              links: [],
+              createdAt: 0,
+              updatedAt: 0,
+              size: buffer.size,
+              body: buffer.content,
+            } as any}
+            external={{
+              dirty: buffer.dirty,
+              readonly: buffer.readonly,
+              onChange: handleChange,
+              onSave: handleSave,
+            }}
+          />
+        </Suspense>
+      )
+    }
+
+    if (isCanvas) {
+      return (
+        <LazyCanvasView
+          path={target.path}
+          external={{
+            body: buffer.content,
+            readonly: buffer.readonly,
+            onChange: handleChange,
+            onSave: handleSave,
+            resolveAssetUrl: (rel) => projectRelativeRawUrl(target, rel) ?? '',
+          }}
+        />
+      )
+    }
+
+    if (isExcalidraw) {
+      return (
+        <LazyExcalidrawView
+          path={target.path}
+          external={{
+            body: buffer.content,
+            readonly: buffer.readonly,
+            onChange: handleChange,
+          }}
+        />
+      )
+    }
+
+    if (isMarkdown) {
+      return (
+        <div className={`min-h-0 min-w-0 flex-1 overflow-hidden ${mdMode === 'split' ? 'flex flex-row' : 'flex flex-col'}`}>
+          {mdMode !== 'preview' && (
+            <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${mdMode === 'split' ? 'border-r border-paper-300/70' : ''}`}>
+              <CodeEditorCore
+                path={target.path}
+                value={buffer.content}
+                readOnly={buffer.readonly}
+                lineWrap={lineWrap}
+                highlightLine={target.line}
+                onChange={handleChange}
+                onSave={handleSave}
+                ariaLabel={fileName}
+              />
+            </div>
+          )}
+          {mdMode !== 'edit' && (
+            <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-4">
+              <LazyPreview
+                markdown={buffer.content}
+                notePath={target.path}
+                readOnly
+                projectMode={{
+                  checkout: target.checkout,
+                  resolveRawUrl: resolveMdAsset,
+                  onOpenFile: handleOpenRelative,
+                }}
+              />
+            </div>
+          )}
+        </div>
+      )
+    }
+
+    // All code, config, plain text, HTML (strictly source-only), SVG/CSV source edit.
+    return (
+      <CodeEditorCore
+        path={target.path}
+        value={buffer.content}
+        readOnly={buffer.readonly}
+        lineWrap={lineWrap}
+        highlightLine={target.line}
+        onChange={handleChange}
+        onSave={handleSave}
+        ariaLabel={fileName}
+      />
+    )
+  }
+
   return (
-    <section aria-label="只读项目文件" className="flex h-full min-h-0 flex-col">
+    <section
+      aria-label={buffer.readonly ? '只读项目文件' : '项目文件'}
+      className="flex h-full min-h-0 min-w-0 flex-col"
+      onKeyDownCapture={(e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && editable) {
+          e.preventDefault()
+          e.stopPropagation()
+          handleSave()
+        }
+      }}
+    >
       <header
-        className="truncate border-b border-paper-300 px-4 py-2 text-xs text-ink-600"
+        className="flex shrink-0 flex-wrap items-center gap-2 border-b border-paper-300 px-3 py-1.5 text-xs"
         title={target.checkout}
       >
-        只读 · {target.path}:{line} {data.truncated && ' · 已截断'}
-      </header>
-      <pre tabIndex={0} className="min-h-0 flex-1 overflow-auto p-3 font-mono text-sm leading-6">
-        {lines.map((text, i) => (
-          <span
-            className={`block min-w-max ${line === i + 1 ? 'bg-accent/10' : ''}`}
-            key={i}
-            ref={line === i + 1 ? marker : undefined}
-          >
-            <span aria-hidden className="mr-4 inline-block w-12 select-none text-right text-ink-400">
-              {i + 1}
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          {dirPath && <span className="truncate text-ink-500">{dirPath}/</span>}
+          <span className="truncate font-medium text-ink-900">{fileName}</span>
+          {buffer.dirty && (
+            <span className="h-2 w-2 shrink-0 rounded-full bg-accent" aria-label="未保存更改" title="未保存更改" />
+          )}
+          {buffer.language && buffer.language !== 'plaintext' && buffer.kind === 'text' && (
+            <span className="shrink-0 rounded bg-paper-200 px-1.5 py-0.5 text-[10px] text-ink-600">{buffer.language}</span>
+          )}
+          {isHtml && (
+            <span className="shrink-0 rounded bg-paper-200 px-1.5 py-0.5 text-[10px] text-ink-600">仅源码</span>
+          )}
+          {buffer.readonly && (
+            <span className="shrink-0 rounded bg-paper-200 px-1.5 py-0.5 text-[10px] text-ink-600">
+              {readOnlyLabel(buffer.readonlyReason)}
             </span>
-            {text}
+          )}
+          {crossWorktree && (
+            <span className="flex shrink-0 items-center gap-1 rounded bg-warning/15 px-1.5 py-0.5 text-[10px] text-ink-700">
+              <span>{checkoutLabel}</span>
+              <button type="button" className="text-accent underline" onClick={handleOpenInCurrentTree}>
+                在当前工作树打开
+              </button>
+            </span>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          {isMarkdown && (
+            <div role="group" aria-label="Markdown 视图" className="flex rounded border border-paper-300 p-0.5">
+              {([['edit', '编辑'], ['split', '分屏'], ['preview', '预览']] as const).map(([m, label]) => (
+                <button key={m} type="button" aria-pressed={mdMode === m} className={`${btnClass} ${mdMode === m ? activeBtnClass : ''}`} onClick={() => setMdMode(m)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          {isSvg && rawUrl && (
+            <div role="group" aria-label="SVG 视图" className="flex rounded border border-paper-300 p-0.5">
+              <button type="button" aria-pressed={svgMode === 'preview'} className={`${btnClass} ${svgMode === 'preview' ? activeBtnClass : ''}`} onClick={() => setSvgMode('preview')}>
+                预览
+              </button>
+              <button type="button" aria-pressed={svgMode === 'source'} disabled={!editable && buffer.kind === 'binary'} className={`${btnClass} ${svgMode === 'source' ? activeBtnClass : ''}`} onClick={() => setSvgMode('source')}>
+                源码
+              </button>
+            </div>
+          )}
+          {isCsvTsv && rawUrl && (
+            <div role="group" aria-label="表格视图" className="flex rounded border border-paper-300 p-0.5">
+              <button type="button" aria-pressed={tableMode === 'table'} className={`${btnClass} ${tableMode === 'table' ? activeBtnClass : ''}`} onClick={() => setTableMode('table')}>
+                表格
+              </button>
+              <button type="button" aria-pressed={tableMode === 'source'} disabled={!editable} className={`${btnClass} ${tableMode === 'source' ? activeBtnClass : ''}`} onClick={() => setTableMode('source')}>
+                源码
+              </button>
+            </div>
+          )}
+          {buffer.kind === 'text' && !isCanvas && !isExcalidraw && !isMermaid && (
+            <button type="button" className={`${btnClass} ${lineWrap ? activeBtnClass : ''}`} onClick={() => setLineWrap((w) => !w)}>
+              换行
+            </button>
+          )}
+          <button type="button" className={btnClass} onClick={handleCopyPath}>
+            复制路径
+          </button>
+          {downloadUrl && (
+            <a className={btnClass} href={downloadUrl} download={fileName}>
+              下载
+            </a>
+          )}
+          {editable && (
+            <button
+              type="button"
+              disabled={!buffer.dirty || buffer.saving}
+              onClick={handleSave}
+              className="rounded bg-accent px-2.5 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-40"
+            >
+              {buffer.saving ? '保存中…' : buffer.dirty ? '保存' : '已保存'}
+            </button>
+          )}
+        </div>
+      </header>
+
+      {buffer.truncated && (
+        <div role="status" className="flex shrink-0 items-center justify-between border-b border-warning/40 bg-warning/10 px-3 py-1.5 text-xs">
+          <span>
+            {buffer.readonlyReason === 'file_too_large'
+              ? '文件超过 2 MiB，仅只读显示前 512 KiB。'
+              : '文件内容已截断。'}
           </span>
-        ))}
-      </pre>
+          {downloadUrl && (
+            <a className="text-accent underline" href={downloadUrl} download={fileName}>
+              下载完整文件
+            </a>
+          )}
+        </div>
+      )}
+
+      {buffer.diskDeleted && (
+        <div role="alert" className="flex shrink-0 items-center justify-between gap-2 border-b border-red-400/50 bg-red-500/10 px-3 py-1.5 text-xs">
+          <span>此文件已从磁盘删除，当前标签保留了未保存内容。</span>
+          <div className="flex items-center gap-2">
+            {editable && (
+              <button type="button" className="text-accent underline" onClick={() => void saveProjectFile(target, { force: true })}>
+                重新写入磁盘
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {buffer.conflict && (
+        <div role="alert" className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warning/50 bg-warning/15 px-3 py-1.5 text-xs">
+          <span>保存冲突：磁盘文件已被外部修改（VERSION_CONFLICT）。</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="rounded border border-paper-300 bg-paper-50 px-2 py-0.5 hover:bg-paper-200"
+              onClick={() => void loadProjectFile(target, { forceReload: true })}
+            >
+              加载磁盘版本
+            </button>
+            <button
+              type="button"
+              className="rounded bg-red-600 px-2 py-0.5 text-white hover:opacity-90"
+              onClick={() => void saveProjectFile(target, { force: true })}
+            >
+              强制覆盖保存
+            </button>
+          </div>
+        </div>
+      )}
+
+      {buffer.externalChanged && !buffer.conflict && (
+        <div role="status" className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warning/40 bg-warning/10 px-3 py-1.5 text-xs">
+          <span>磁盘版本已更新，当前未保存修改已保留。</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="rounded border border-paper-300 bg-paper-50 px-2 py-0.5 hover:bg-paper-200"
+              onClick={() => void loadProjectFile(target, { forceReload: true })}
+            >
+              重新加载（放弃修改）
+            </button>
+            <button
+              type="button"
+              className="rounded px-2 py-0.5 text-ink-600 hover:bg-paper-200"
+              onClick={() => setBuffer(key, { externalChanged: false })}
+            >
+              忽略
+            </button>
+          </div>
+        </div>
+      )}
+
+      {renderBody()}
     </section>
   )
 }

@@ -5,7 +5,8 @@ const ExcalidrawViewImpl = lazy(() =>
 )
 
 /** Lazy boundary for the Excalidraw editor so its heavy bundle loads on demand. */
-export function LazyExcalidrawView({ path }: { path: string }): JSX.Element {
+import type { ExcalidrawExternalAdapter } from './ExcalidrawView'
+export function LazyExcalidrawView({ path, external }: { path: string; external?: ExcalidrawExternalAdapter }): JSX.Element {
   return (
     <Suspense
       fallback={
@@ -14,7 +15,7 @@ export function LazyExcalidrawView({ path }: { path: string }): JSX.Element {
         </div>
       }
     >
-      <ExcalidrawViewImpl path={path} />
+      <ExcalidrawViewImpl path={path} external={external} />
     </Suspense>
   )
 }

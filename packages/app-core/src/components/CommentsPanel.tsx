@@ -12,6 +12,7 @@ import { useStore } from '../store'
 import { commentQuote } from '../lib/comments'
 import { threadNoteComments, type NoteCommentThread } from '@shared/note-comments'
 import { renderMarkdown } from '../lib/markdown'
+import { CopyButton } from './CopyButton'
 import { usePanelResize } from '../lib/use-panel-resize'
 import { PanelResizeHandle } from './PanelResizeHandle'
 import {
@@ -241,8 +242,9 @@ export function CommentsPanel({
       <div className="border-b border-paper-300/60 px-5 py-4">
         <div className="flex items-center justify-between gap-3">
           <div>
-            <div className="text-xs font-semibold uppercase tracking-[0.18em] text-ink-400">
-              Comments
+            <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.18em] text-ink-400">
+              <span>Comments</span>
+              <CopyButton value={note.path} label="笔记路径" />
             </div>
             <div className="mt-2 flex items-center gap-2 text-xs text-ink-500">
               <Pill>{unresolved.length} open</Pill>
@@ -526,6 +528,7 @@ function CommentCard({
             <span className="shrink-0 text-xs text-ink-400">
               {dateFormatter.format(new Date(comment.updatedAt))}
             </span>
+            <CopyButton value={comment.id} label="批注 ID" />
           </div>
 
           <button
@@ -765,6 +768,7 @@ function ReplyRow({ reply }: { reply: NoteComment }): JSX.Element {
           <span className="shrink-0 text-2xs text-ink-400">
             {dateFormatter.format(new Date(reply.createdAt))}
           </span>
+          <CopyButton value={reply.id} label="回复 ID" />
         </div>
         <div
           className="comment-prose prose-zen mt-1 text-sm leading-5 text-ink-900"

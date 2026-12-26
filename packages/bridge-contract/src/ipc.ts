@@ -547,6 +547,8 @@ export interface VaultViewSettings {
   sidebarNoteLabelMode?: 'title' | 'filename'
   assetSortOrder?: string
   groupByKind?: boolean
+  showIndexDocs?: boolean
+  showEmptyFolders?: boolean
   tasksViewMode?: string
   kanbanGroupBy?: string
   /** Folder board: group by the children of this folder (relative to the

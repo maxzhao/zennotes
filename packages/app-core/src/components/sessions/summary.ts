@@ -69,9 +69,13 @@ function updatedSummary(old: SessionSummary, patch: SessionMeta | Partial<Sessio
   const meetingIcon = meta.meetingIcon ?? meta.meeting_icon
   const meetingType = meta.meetingType ?? meta.meeting_type
   const generation = meta.handoffGeneration ?? meta.handoff_generation
+  const saveId = meta.saveId ?? meta.leaf_save_id
   if (meetingIcon) next.meeting_icon = meetingIcon
   if (meetingType) next.meeting_type = meetingType
   if (generation) next.handoff_generation = generation
+  if (typeof saveId === 'string' && saveId.trim() && !saveId.trim().startsWith('pending:')) {
+    next.leaf_save_id = saveId.trim()
+  }
   const role = meta.roleId || meta.role_id || meta.role || meta.default_role
   if (role) next.role = role
   const projectId = (patch as { project_id?: string | null }).project_id ?? meta.project_id

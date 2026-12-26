@@ -12,6 +12,8 @@ import {
   renameView
 } from '../lib/database-cells'
 import { isImeComposing } from '../lib/ime'
+import { absoluteVaultPath, copyMenuItem } from '../lib/copy-item'
+import { CopyButton } from './CopyButton'
 import { DatabaseTableView } from './DatabaseTableView'
 import { DatabaseBoardView } from './DatabaseBoardView'
 import { ContextMenu, type ContextMenuItem } from './ContextMenu'
@@ -128,6 +130,7 @@ export function DatabaseView({
           </h2>
         )}
         <span className="shrink-0 text-xs text-ink-500">{doc.rows.length}</span>
+        <CopyButton value={csvPath} label="数据库路径" />
 
         <div className="ml-2 flex items-center gap-0.5 rounded-md bg-paper-200/60 p-0.5">
           {doc.views.map((v) => {
@@ -274,7 +277,14 @@ export function DatabaseView({
               hint: vimMode ? 'O' : undefined,
               disabled: doc.rows.length === 0 || !formDirFromCsvPath(csvPath),
               onSelect: () => void createAllRecordPages(csvPath)
-            }
+            },
+            { kind: 'separator' },
+            copyMenuItem('Copy Database Path', csvPath, '数据库路径'),
+            copyMenuItem(
+              'Copy Absolute Path',
+              vault?.root ? absoluteVaultPath(vault.root, csvPath) : '',
+              '数据库绝对路径'
+            )
           ]}
           onClose={() => setDatabaseMenu(null)}
         />

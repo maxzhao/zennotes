@@ -121,7 +121,8 @@ it('collects arguments step by step and expands ProjectTerminal only on successf
     project_id: 'p',
     checkout: '/dev',
   })
-  expect(useProjectTerminal.getState()).toMatchObject({ open: true, showList: false, target: { id: 'recipe-instance' } })
+  expect(useProjectTerminal.getState()).toMatchObject({ open: false, target: { id: 'recipe-instance' } })
+  expect(useProjectTerminal.getState().sessions['recipe-instance']).toBeTruthy()
 })
 
 it('does not open on exec failure and only selects the legacy ticket when the id is absent', async () => {
@@ -132,5 +133,6 @@ it('does not open on exec failure and only selects the legacy ticket when the id
   expect(useProjectTerminal.getState().open).toBe(false)
   http.mockResolvedValueOnce(Response.json({ ok: true }))
   await run()
-  expect(useProjectTerminal.getState()).toMatchObject({ open: true, showList: false, target: { id: null } })
+  expect(useProjectTerminal.getState()).toMatchObject({ open: false, target: { id: null } })
+  expect(useProjectTerminal.getState().sessions['project']).toBeTruthy()
 })

@@ -79,7 +79,7 @@ function rememberViewport(path: string, appState: AppState): void {
   }
 }
 
-function writeSession(session: DrawingSession): void {
+function writeSession(session: DrawingSession, external?: ExcalidrawExternalAdapter): void {
   const scene = session.latest
   if (!scene) return
   let json: string
@@ -90,28 +90,33 @@ function writeSession(session: DrawingSession): void {
   }
   if (json === session.lastSaved) return
   session.lastSaved = json
-  void window.zen.writeNote(session.path, json)
+  if (external) {
+    if (!external.readonly) external.onChange(json)
+  } else {
+    void window.zen.writeNote(session.path, json)
+  }
 }
 
-function flushSession(session: DrawingSession): void {
+function flushSession(session: DrawingSession, external?: ExcalidrawExternalAdapter): void {
   if (session.timer) {
     clearTimeout(session.timer)
     session.timer = null
   }
-  writeSession(session)
+  writeSession(session, external)
 }
 
-function closeSession(session: DrawingSession | null): void {
+function closeSession(session: DrawingSession | null, external?: ExcalidrawExternalAdapter): void {
   if (!session || session.closed) return
   session.closed = true
-  flushSession(session)
+  flushSession(session, external)
 }
 
 function recordChange(
   session: DrawingSession,
   elements: SceneElements,
   appState: AppState,
-  files: BinaryFiles
+  files: BinaryFiles,
+  external?: ExcalidrawExternalAdapter
 ): void {
   if (session.closed) return
   session.latest = { elements, appState, files }
@@ -120,7 +125,7 @@ function recordChange(
   session.timer = setTimeout(() => {
     session.timer = null
     // Skip no-op writes (Excalidraw fires onChange on load and on hover).
-    writeSession(session)
+    writeSession(session, external)
   }, SAVE_DEBOUNCE_MS)
 }
 
@@ -136,10 +141,18 @@ function readThemeMode(): 'light' | 'dark' {
  * (see LazyExcalidrawView) so the heavy bundle never touches startup. Reads the
  * scene JSON from disk on open and debounce-saves it back on every change.
  */
-export function ExcalidrawView({ path }: { path: string }): JSX.Element {
+export interface ExcalidrawExternalAdapter {
+  body: string
+  readonly?: boolean
+  onChange: (json: string) => void
+}
+
+export function ExcalidrawView({ path, external }: { path: string; external?: ExcalidrawExternalAdapter }): JSX.Element {
   const [loaded, setLoaded] = useState<LoadedDrawing | null>(null)
   const setFocusedPanel = useStore((s) => s.setFocusedPanel)
   const sessionRef = useRef<DrawingSession | null>(null)
+  const externalRef = useRef(external)
+  externalRef.current = external
   const contextRoot = useRef<HTMLDivElement>(null)
   const drawingAPI = useRef<{ session: DrawingSession; api: DrawingAPI } | null>(null)
   const selectionOrder = useRef<string[]>([])
@@ -204,21 +217,25 @@ export function ExcalidrawView({ path }: { path: string }): JSX.Element {
         } as InitialData
       })
     }
-    window.zen.readNote(path).then(
-      (res) => {
-        if (!cancelled) open(res?.body ?? '')
-      },
-      () => {
-        if (!cancelled) open('')
-      }
-    )
+    if (externalRef.current) {
+      open(externalRef.current.body)
+    } else {
+      window.zen.readNote(path).then(
+        (res) => {
+          if (!cancelled) open(res?.body ?? '')
+        },
+        () => {
+          if (!cancelled) open('')
+        }
+      )
+    }
     return () => {
       cancelled = true
       // Only a read that resolved for this path can have opened a session, so
       // whatever is here belongs to the drawing being left. Closing it writes
       // its scene to its own path and retires it before the next drawing is
       // read; the view never carries a scene across paths.
-      closeSession(sessionRef.current)
+      closeSession(sessionRef.current, externalRef.current)
       sessionRef.current = null
     }
   }, [path])
@@ -284,6 +301,7 @@ export function ExcalidrawView({ path }: { path: string }): JSX.Element {
         key={session.path}
         initialData={initialData}
         theme={excalidrawTheme}
+        viewModeEnabled={external?.readonly}
         excalidrawAPI={api => { drawingAPI.current = { session, api } }}
         onChange={(elements, appState, files) => {
           if (session.closed || session.path !== path) return
@@ -292,7 +310,7 @@ export function ExcalidrawView({ path }: { path: string }): JSX.Element {
           const next = previous.filter(id => ids.includes(id))
           for (const id of ids) if (!next.includes(id)) next.push(id)
           selectionOrder.current = next
-          recordChange(session, elements, appState, files)
+          recordChange(session, elements, appState, files, externalRef.current)
         }}
       />
     </div>

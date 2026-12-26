@@ -100,6 +100,22 @@ export function setTreeSelection(projectId: string, checkout?: string) {
   if (checkout) saveTree(projectId, checkout)
   useTreeSelection.setState({ projectId, checkout })
 }
+
+let treeStorageSyncInstalled = false
+export function installTreeSelectionStorageSync() {
+  if (treeStorageSyncInstalled || typeof window === 'undefined') return
+  treeStorageSyncInstalled = true
+  window.addEventListener('storage', (event) => {
+    if (event.key !== TREE_SELECTION_KEY) return
+    if (webWorkspace?.scope !== 'project' || !webWorkspace.projectId) return
+    const checkout = getSavedTree(webWorkspace.projectId)
+    const current = useTreeSelection.getState()
+    if (current.projectId !== webWorkspace.projectId || current.checkout !== checkout) {
+      useTreeSelection.setState({ projectId: webWorkspace.projectId, checkout })
+    }
+  })
+}
+installTreeSelectionStorageSync()
 export function selectTree(projectId: string, checkout?: string) {
   setTreeSelection(projectId, checkout)
   useStore.setState({ sidebarPanel: 'sessions', sidebarOpen: true })
@@ -122,6 +138,102 @@ export function openChatTab(key: string, title?: string) {
     focus(chatTabPath(key))
   }
 }
+export interface SessionJumpTarget {
+  sessionKey: string
+  messageId?: string
+  requestId?: string
+  nonce: number
+}
+interface PendingCrossWorkspaceJump {
+  sessionKey: string
+  messageId?: string
+  requestId?: string
+  destinationPath: string
+  createdAt: number
+}
+const PENDING_SESSION_JUMP_KEY = 'zen:pending-session-jump:v1'
+const PENDING_SESSION_JUMP_TTL_MS = 30_000
+let jumpNonce = 0
+export const useSessionJumpTarget = create<{ target: SessionJumpTarget | null }>(() => ({ target: null }))
+export function openChatSessionAt(
+  key: string,
+  target: { messageId?: string; requestId?: string; title?: string } = {},
+) {
+  if (!key) return
+  jumpNonce += 1
+  useSessionJumpTarget.setState({
+    target: {
+      sessionKey: key,
+      messageId: target.messageId || undefined,
+      requestId: target.requestId || undefined,
+      nonce: jumpNonce,
+    },
+  })
+  openChatTab(key, target.title)
+  closeKnowledgeDrawer()
+}
+export function clearSessionJumpTarget(nonce: number) {
+  useSessionJumpTarget.setState((s) => (s.target?.nonce === nonce ? { target: null } : s))
+}
+export function stashPendingSessionJump(
+  destination: string,
+  target: { sessionKey: string; messageId?: string; requestId?: string },
+) {
+  if (typeof window === 'undefined' || !target.sessionKey) return
+  try {
+    const destUrl = new URL(destination, location.origin)
+    const payload: PendingCrossWorkspaceJump = {
+      sessionKey: target.sessionKey,
+      messageId: target.messageId || undefined,
+      requestId: target.requestId || undefined,
+      destinationPath: destUrl.pathname,
+      createdAt: Date.now(),
+    }
+    sessionStorage.setItem(PENDING_SESSION_JUMP_KEY, JSON.stringify(payload))
+  } catch {
+    // Ignore storage errors (private browsing / quota).
+  }
+}
+export function consumePendingSessionJump(): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    const raw = sessionStorage.getItem(PENDING_SESSION_JUMP_KEY)
+    if (!raw) return false
+    const parsed = JSON.parse(raw) as Partial<PendingCrossWorkspaceJump> | null
+    if (!parsed || typeof parsed.sessionKey !== 'string' || typeof parsed.destinationPath !== 'string') {
+      sessionStorage.removeItem(PENDING_SESSION_JUMP_KEY)
+      return false
+    }
+    if (typeof parsed.createdAt !== 'number' || Date.now() - parsed.createdAt > PENDING_SESSION_JUMP_TTL_MS) {
+      sessionStorage.removeItem(PENDING_SESSION_JUMP_KEY)
+      return false
+    }
+    if (location.pathname !== parsed.destinationPath) return false
+    sessionStorage.removeItem(PENDING_SESSION_JUMP_KEY)
+    openChatSessionAt(parsed.sessionKey, {
+      messageId: typeof parsed.messageId === 'string' ? parsed.messageId : undefined,
+      requestId: typeof parsed.requestId === 'string' ? parsed.requestId : undefined,
+    })
+    return true
+  } catch {
+    try {
+      sessionStorage.removeItem(PENDING_SESSION_JUMP_KEY)
+    } catch {
+      // Ignore cleanup failures.
+    }
+    return false
+  }
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('zn:workspace-logout', () => {
+    useSessionJumpTarget.setState({ target: null })
+    try {
+      sessionStorage.removeItem(PENDING_SESSION_JUMP_KEY)
+    } catch {
+      // Ignore storage errors.
+    }
+  })
+}
 export const useApprovalSelection = create<{ id: string; all: boolean }>(() => ({ id: '', all: false }))
 export function openApprovals(id = '', all = false) {
   useApprovalSelection.setState({ id, all })
@@ -139,7 +251,12 @@ export async function forkSession(endpoint: string, upToCycle?: number) {
 }
 
 export const useComposerFocus = create<{ key?: string }>(() => ({}))
-export async function createSession(base: string, body: CreateSession, close: () => void) {
+export async function createSession(
+  base: string,
+  body: CreateSession,
+  close: () => void,
+  onCreated?: (sessionKey: string) => void,
+): Promise<string> {
   const result = await post<{ session_key?: string; thread_key?: string; title?: string }>(
     base + '/sessions',
     body,
@@ -147,7 +264,9 @@ export async function createSession(base: string, body: CreateSession, close: ()
   const key = result.session_key || result.thread_key
   if (!key) throw Error(tr('sessions.missingSessionID'))
   sessionMembershipChanged()
+  onCreated?.(key)
   close()
   if (body.session_kind !== 'auto') useComposerFocus.setState({ key })
   openChatTab(key, result.title)
+  return key
 }

@@ -5,6 +5,7 @@ import { usePages, LoadMoreBar, Search } from './LoadMoreBar'
 import { useState } from 'react'
 import type { CollectorPreview, RadarCollector } from '@zennotes/bridge-contract/supervisor'
 import { Choices, Empty, meta, Modal, ProjectSelect, projectName, text, useItems, usePlane } from './controls'
+import { CopyButton } from '../CopyButton'
 import { enc, post, RequestError } from './feed'
 const renewal = tr('supervisor.renewExpiredSessionsLocallyInTheHost')
 export function Sources() {
@@ -262,7 +263,10 @@ function Collector({ c }: { c: RadarCollector }) {
   return (
     <tr>
       <td>
-        {c.source_id}
+        <div className="inline-flex items-center gap-1">
+          <span>{c.source_id}</span>
+          <CopyButton value={c.source_id} label="source_id" />
+        </div>
         <small>{meta(c.category, c.target_project && projectName(data, c.target_project))}</small>
       </td>
       <td>{c.interval_minutes} min</td>

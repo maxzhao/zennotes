@@ -18,6 +18,7 @@ import {
   type AtlasGraph,
   type AtlasPositions
 } from '../lib/atlas'
+import { CopyButton } from './CopyButton'
 import { isAppOverlayOpen } from '../lib/overlay-open'
 import { focusEditorNormalMode } from '../lib/editor-focus'
 import { extractMarkdownLinkHrefs } from '../lib/wikilinks'
@@ -114,6 +115,7 @@ export function AtlasView(): JSX.Element {
   const [filterQ, setFilterQ] = useState('')
   const [filterOpen, setFilterOpen] = useState(false)
   const [status, setStatus] = useState('')
+  const [focusedNodePath, setFocusedNodePath] = useState<string | null>(null)
   const filterRef = useRef<HTMLInputElement | null>(null)
 
   const settings = useStore(s => s.vaultSettings)
@@ -735,6 +737,7 @@ export function AtlasView(): JSX.Element {
     cam.cyT = y
     cam.czT = z
     world.current.focusPath = n.path
+    setFocusedNodePath(n.path)
     touch()
   }
   function jumpRegion(dir: number): void {
@@ -758,7 +761,10 @@ export function AtlasView(): JSX.Element {
     }
     cam.distT = Math.max(F * 0.5, (reg.r * F) / (minSide * 0.33))
     const hub = g.nodes.find((n) => n.region === next)
-    if (hub) world.current.focusPath = hub.path
+    if (hub) {
+      world.current.focusPath = hub.path
+      setFocusedNodePath(hub.path)
+    }
     setStatus(reg.label)
     touch()
   }
@@ -837,7 +843,10 @@ export function AtlasView(): JSX.Element {
               setFilterOpen(false)
               setFilterQ('')
             } else if (st.lens !== 1) setLens(1)
-            else w.focusPath = null
+            else {
+              w.focusPath = null
+              setFocusedNodePath(null)
+            }
             return true
           default:
             return false
@@ -976,8 +985,14 @@ export function AtlasView(): JSX.Element {
       if (i >= 0) {
         const path = stateRef.current.graph.nodes[i].path
         if (world.current.focusPath === path) openNote(path)
-        else world.current.focusPath = path
-      } else world.current.focusPath = null
+        else {
+          world.current.focusPath = path
+          setFocusedNodePath(path)
+        }
+      } else {
+        world.current.focusPath = null
+        setFocusedNodePath(null)
+      }
     }
     const down = (e: MouseEvent): void => {
       drag = { x: e.clientX, y: e.clientY }
@@ -1138,6 +1153,12 @@ export function AtlasView(): JSX.Element {
           {graph.nodes.length} notes · {graph.regions.filter((r) => r.count > 0).length} regions ·{' '}
           {graph.edges.length} links{status ? ` · ${status}` : ''}
         </div>
+        {focusedNodePath && (
+          <div className="pointer-events-auto mt-1 inline-flex max-w-[360px] items-center gap-1 rounded-md border border-paper-300 bg-paper-50/90 px-2 py-0.5 text-[11px] text-ink-700 backdrop-blur">
+            <span className="truncate font-mono">{focusedNodePath}</span>
+            <CopyButton value={focusedNodePath} label="节点路径" />
+          </div>
+        )}
       </div>
       {filterOpen && (
         <div className="absolute right-4 top-3 flex items-center gap-2 rounded-lg border border-paper-300 bg-paper-50 px-3 py-1.5">

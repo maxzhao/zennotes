@@ -1,8 +1,11 @@
 import type { ConfirmOptions } from '../components/ConfirmModal'
 
+export type ConfirmChoiceResult = 'confirm' | 'alternate' | 'cancel'
+
 export type ConfirmRequest = {
   options: ConfirmOptions
   resolve: (value: boolean) => void
+  resolveChoice?: (value: ConfirmChoiceResult) => void
 }
 
 let currentRequest: ConfirmRequest | null = null
@@ -32,11 +35,28 @@ export function confirmApp(options: ConfirmOptions): Promise<boolean> {
   })
 }
 
+export function confirmChoiceApp(options: ConfirmOptions): Promise<ConfirmChoiceResult> {
+  return new Promise((resolveChoice) => {
+    currentRequest = {
+      options,
+      resolve: (ok) => resolveChoice(ok ? 'confirm' : 'cancel'),
+      resolveChoice
+    }
+    emit()
+  })
+}
+
 export function settleConfirmRequest(request: ConfirmRequest, value: boolean): void {
-  const resolve = request.resolve
+  settleConfirmChoice(request, value ? 'confirm' : 'cancel')
+}
+
+export function settleConfirmChoice(request: ConfirmRequest, value: ConfirmChoiceResult): void {
   if (currentRequest === request) {
     currentRequest = null
     emit()
   }
-  queueMicrotask(() => resolve(value))
+  queueMicrotask(() => {
+    if (request.resolveChoice) request.resolveChoice(value)
+    else request.resolve(value === 'confirm')
+  })
 }

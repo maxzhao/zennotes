@@ -48,6 +48,17 @@ describe('releaseSelfKeyedSurfaceFocus', () => {
     releaseSelfKeyedSurfaceFocus()
     expect(document.activeElement).toBe(button)
   })
+
+  it('does not self-blur an extension vim surface when focusing its owning sidebar', () => {
+    mount('<aside><div data-extension-slot="sidebar"><div data-extension-vim-surface="true" tabindex="0"></div></div></aside>')
+    const surface = document.querySelector<HTMLElement>('[data-extension-vim-surface]')!
+    surface.focus()
+    expect(document.activeElement).toBe(surface)
+    releaseSelfKeyedSurfaceFocus('sidebar')
+    expect(document.activeElement).toBe(surface)
+    releaseSelfKeyedSurfaceFocus('editor')
+    expect(document.activeElement).toBe(document.body)
+  })
 })
 
 describe('EXCALIDRAW_SURFACE', () => {

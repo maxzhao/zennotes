@@ -1,4 +1,4 @@
-import { parseProjectTab } from '@shared/workbench'
+import { parseProjectDiffTab, parseProjectTab } from '@shared/workbench'
 import { isExtensionTabPath } from './extension-path'
 import { isArchiveTabPath } from '@shared/archive'
 import { isHelpTabPath } from '@shared/help'
@@ -10,6 +10,7 @@ import { isWorkflowsTabPath } from '@shared/workflows-view'
 import { isAtlasTabPath } from '@shared/atlas-view'
 import { isScheduleTabPath } from '@shared/schedule'
 import { isChatTabPath } from '@shared/web-chat'
+import { isTerminalTabPath } from './project-terminal-state'
 import { isWorkspaceTool } from '@shared/workspace-tools'
 import { isDatabaseTabPath } from '@shared/databases'
 import { isAssetsViewTabPath } from '@shared/assets-view'
@@ -21,12 +22,15 @@ import { allLeaves, type PaneLayout } from './pane-layout'
 export function isWorkspaceVirtualTabPath(path: string): boolean {
   return (
     !!parseProjectTab(path) ||
+    !!parseProjectDiffTab(path) ||
     isExtensionTabPath(path) ||
     isQuickNotesTabPath(path) ||
     isTasksTabPath(path) ||
     isWorkflowsTabPath(path) ||
     isAtlasTabPath(path) ||
-    isChatTabPath(path) || isWorkspaceTool(path) ||
+    isChatTabPath(path) ||
+    isTerminalTabPath(path) ||
+    isWorkspaceTool(path) ||
     isScheduleTabPath(path) ||
     isTagsTabPath(path) ||
     isHelpTabPath(path) ||

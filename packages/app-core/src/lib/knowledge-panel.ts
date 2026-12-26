@@ -4,9 +4,18 @@ import { findLeaf } from './pane-layout'
 import { isHelpTabPath } from '@shared/help'
 import { isWorkspaceTool } from '@shared/workspace-tools'
 import { SCHEDULE_TAB_PATH } from '@shared/schedule'
+import { isTerminalTabPath } from './project-terminal-state'
+import { webWorkspace } from './web-workspace'
 
 export function isNonKnowledgeTabPath(path: string | null | undefined): boolean {
-  return !!path && (path === SCHEDULE_TAB_PATH || isWorkspaceTool(path) || path.startsWith('ext:') || isHelpTabPath(path))
+  return (
+    !!path &&
+    (path === SCHEDULE_TAB_PATH ||
+      isTerminalTabPath(path) ||
+      isWorkspaceTool(path) ||
+      path.startsWith('ext:') ||
+      isHelpTabPath(path))
+  )
 }
 
 export function knowledgePanelTransition(
@@ -20,7 +29,41 @@ export function knowledgePanelTransition(
 
 const NARROW = '(width < 1024px)'
 const WIDE_VISIBILITY = 'zen:knowledge-panel-wide-open'
+const SIDEBAR_STATE_PREFIX = 'zen:sidebar-state:'
+const VALID_EXT_PANEL_RE = /^ext:[a-z0-9-]+(?:\/[a-z0-9-]+)+$/i
 const EXTERNAL_NAVIGATION = 'zen:external-navigation'
+
+export function isValidSidebarPanelId(value: unknown): value is SidebarPanelId {
+  return value === 'knowledge' || value === 'sessions' || (typeof value === 'string' && VALID_EXT_PANEL_RE.test(value))
+}
+
+function sidebarStateKey(): string {
+  const scope = webWorkspace?.key ?? webWorkspace?.workspaceBase ?? 'default'
+  return `${SIDEBAR_STATE_PREFIX}${scope}`
+}
+
+export function loadPersistedSidebarState(): { sidebarPanel: SidebarPanelId; sidebarOpen: boolean } | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(sidebarStateKey()) ?? 'null') as {
+      sidebarPanel?: unknown
+      sidebarOpen?: unknown
+    } | null
+    if (!raw || typeof raw !== 'object') return null
+    if (!isValidSidebarPanelId(raw.sidebarPanel) || typeof raw.sidebarOpen !== 'boolean') return null
+    return { sidebarPanel: raw.sidebarPanel, sidebarOpen: raw.sidebarOpen }
+  } catch {
+    return null
+  }
+}
+
+export function savePersistedSidebarState(sidebarPanel: SidebarPanelId, sidebarOpen: boolean): void {
+  if (!isValidSidebarPanelId(sidebarPanel)) return
+  try {
+    localStorage.setItem(sidebarStateKey(), JSON.stringify({ sidebarPanel, sidebarOpen }))
+  } catch {
+    /* storage disabled */
+  }
+}
 
 // Re-selecting the current activity doesn't necessarily change the pane tree.
 // Keep programmatic visibility writes inside the preference guard below.
@@ -46,14 +89,29 @@ export function useKnowledgePanelLayout(): boolean {
     }
     let applying = false
     let autoCollapsedByContext = false
-    const setVisibility = (sidebarOpen: boolean) => {
+    const setVisibility = (sidebarOpen: boolean, sidebarPanel?: SidebarPanelId) => {
       applying = true
-      try { useStore.setState({ sidebarOpen }) } finally { applying = false }
+      try {
+        useStore.setState(sidebarPanel ? { sidebarOpen, sidebarPanel } : { sidebarOpen })
+      } finally {
+        applying = false
+      }
     }
+    let initialRestoreDone = false
     const apply = () => {
       const state = useStore.getState()
       const tab = findLeaf(state.paneLayout, state.activePaneId)?.activeTab
-      autoCollapsedByContext = !media.matches && wideOpen && isNonKnowledgeTabPath(tab)
+      const saved = !initialRestoreDone && !location.hash.startsWith('#ext/') ? loadPersistedSidebarState() : null
+      initialRestoreDone = true
+      if (saved) {
+        wideOpen = saved.sidebarOpen
+        const panel = saved.sidebarPanel
+        const shouldAutoCollapse = panel === 'knowledge' && !media.matches && wideOpen && isNonKnowledgeTabPath(tab)
+        autoCollapsedByContext = shouldAutoCollapse
+        setVisibility(!media.matches && wideOpen && !shouldAutoCollapse, panel)
+        return
+      }
+      autoCollapsedByContext = state.sidebarPanel === 'knowledge' && !media.matches && wideOpen && isNonKnowledgeTabPath(tab)
       setVisibility(!media.matches && wideOpen && !autoCollapsedByContext)
     }
     const collapseForActivity = () => {
@@ -80,22 +138,32 @@ export function useKnowledgePanelLayout(): boolean {
         return
       }
       if (
-        !media.matches &&
         state.workspaceRestored &&
         !state.workspaceTransitioning &&
         !state.zenMode &&
-        state.sidebarOpen !== previous.sidebarOpen &&
-        !previous.zenMode
+        !previous.zenMode &&
+        (state.sidebarOpen !== previous.sidebarOpen || state.sidebarPanel !== previous.sidebarPanel)
       ) {
-        autoCollapsedByContext = false
-        // Viewing files while staying in Schedule, Help or an extension is
-        // temporary and must not change the user's knowledge-page preference.
-        if (isNonKnowledgeTabPath(findLeaf(state.paneLayout, state.activePaneId)?.activeTab)) return
-        wideOpen = state.sidebarOpen
-        try {
-          localStorage.setItem(WIDE_VISIBILITY, String(wideOpen))
-        } catch {
-          /* storage disabled */
+        if (state.sidebarPanel !== previous.sidebarPanel) {
+          savePersistedSidebarState(
+            state.sidebarPanel,
+            !media.matches ? state.sidebarOpen : (loadPersistedSidebarState()?.sidebarOpen ?? wideOpen),
+          )
+        }
+        if (!media.matches && state.sidebarOpen !== previous.sidebarOpen) {
+          autoCollapsedByContext = false
+          const isKnowledgeTabContext =
+            state.sidebarPanel === 'knowledge' &&
+            isNonKnowledgeTabPath(findLeaf(state.paneLayout, state.activePaneId)?.activeTab)
+          if (!isKnowledgeTabContext) {
+            wideOpen = state.sidebarOpen
+            savePersistedSidebarState(state.sidebarPanel, wideOpen)
+            try {
+              localStorage.setItem(WIDE_VISIBILITY, String(wideOpen))
+            } catch {
+              /* storage disabled */
+            }
+          }
         }
       }
       if (state.paneLayout === previous.paneLayout && state.activePaneId === previous.activePaneId) return
@@ -141,6 +209,8 @@ export function useKnowledgePanelLayout(): boolean {
   return narrow
 }
 
-export function togglePanel(sidebarPanel: 'knowledge' | 'sessions') {
+export type SidebarPanelId = 'knowledge' | 'sessions' | `ext:${string}/${string}`
+
+export function togglePanel(sidebarPanel: SidebarPanelId) {
   useStore.setState(s => ({ sidebarPanel, sidebarOpen: !s.sidebarOpen || s.sidebarPanel !== sidebarPanel }))
 }

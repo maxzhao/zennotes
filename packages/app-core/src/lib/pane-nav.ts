@@ -109,7 +109,8 @@ function focusPinnedRefDom(): void {
 function getVisiblePanelList(state: ReturnType<typeof useStore.getState>): Panel[] {
   return getVisiblePanelsNow({
     sidebarOpen: state.sidebarOpen,
-    noteListOpen: state.noteListOpen,
+    noteListOpen: state.noteListOpen && state.sidebarPanel === 'knowledge',
+    sidebarPanel: state.sidebarPanel,
     unifiedSidebar: state.unifiedSidebar,
     tasksViewOpen: isTasksViewActive(state),
     atlasViewOpen: isAtlasViewActive(state),
@@ -191,6 +192,13 @@ export function focusPanel(panel: Panel, direction?: PaneDirection): void {
   ;(document.activeElement as HTMLElement | null)?.blur()
   if (panel === 'tasks' || panel === 'tags' || panel === 'atlas') return
   requestAnimationFrame(() => {
+    if (panel === 'sidebar' && useStore.getState().sidebarPanel.startsWith('ext:')) {
+      const extSurface =
+        document.querySelector<HTMLElement>('[data-extension-slot="sidebar"] [data-extension-vim-surface]') ??
+        document.querySelector<HTMLElement>('[data-extension-slot="sidebar"]')
+      extSurface?.focus({ preventScroll: true })
+      return
+    }
     if (panel === 'comments' || panel === 'calendar') {
       document
         .querySelector<HTMLElement>(`[data-${panel}-panel]`)

@@ -8,6 +8,17 @@ import { webWorkspace } from './lib/web-workspace'
 import { isChatTabPath } from '@shared/web-chat'
 import { isWorkspaceTool } from '@shared/workspace-tools'
 import { isExtensionTabPath } from './lib/extension-path'
+import { parseProjectTab } from '@shared/workbench'
+import { confirmChoiceApp } from './lib/confirm-requests'
+import {
+  hasDirtyProjectFiles,
+  projectFileKey,
+  saveProjectFile,
+  useProjectFileStore
+} from './lib/project-files'
+import { parseTerminalTab } from './lib/project-terminal-state'
+import { disposeTerminalSession } from './lib/terminal-session-pool'
+import type { SidebarPanelId } from './lib/knowledge-panel'
 import { redirectBundleTab } from './lib/bundle-links'
 import { validateVaultRelativePath } from '@shared/vault-relocation'
 import { previewScrollElement } from './lib/preview-outline-jump'
@@ -689,6 +700,8 @@ interface Prefs {
   /** Sort column + direction for the Assets view, kept across visits. (#473) */
   assetSortOrder: AssetSortOrder
   groupByKind: boolean
+  showIndexDocs: boolean
+  showEmptyFolders: boolean
   /** Auto-expand the sidebar tree to reveal the currently open note. */
   autoReveal: boolean
   /** Collapse the dedicated note list column and render notes inside
@@ -1056,6 +1069,8 @@ export function viewPrefsFromVault(settings: VaultSettings | null | undefined): 
     patch.assetSortOrder = v.assetSortOrder as AssetSortOrder
   }
   if (typeof v.groupByKind === 'boolean') patch.groupByKind = v.groupByKind
+  if (typeof v.showIndexDocs === 'boolean') patch.showIndexDocs = v.showIndexDocs
+  if (typeof v.showEmptyFolders === 'boolean') patch.showEmptyFolders = v.showEmptyFolders
   if (
     typeof v.tasksViewMode === 'string' &&
     VALID_TASKS_VIEW_MODES.includes(v.tasksViewMode as TasksViewMode)
@@ -1187,6 +1202,8 @@ export const DEFAULT_PREFS: Prefs = {
   noteSortOrder: 'none',
   assetSortOrder: 'name-asc',
   groupByKind: true,
+  showIndexDocs: false,
+  showEmptyFolders: false,
   autoReveal: false,
   unifiedSidebar: true,
   darkSidebar: true,
@@ -1463,6 +1480,10 @@ export function normalizePrefs(p: Partial<Prefs>): Prefs {
         : DEFAULT_PREFS.assetSortOrder,
     groupByKind:
       typeof p.groupByKind === 'boolean' ? p.groupByKind : DEFAULT_PREFS.groupByKind,
+    showIndexDocs:
+      typeof p.showIndexDocs === 'boolean' ? p.showIndexDocs : DEFAULT_PREFS.showIndexDocs,
+    showEmptyFolders:
+      typeof p.showEmptyFolders === 'boolean' ? p.showEmptyFolders : DEFAULT_PREFS.showEmptyFolders,
     autoReveal:
       typeof p.autoReveal === 'boolean'
         ? p.autoReveal
@@ -2513,6 +2534,8 @@ function collectPrefs(s: {
   noteSortOrder: NoteSortOrder
   assetSortOrder: AssetSortOrder
   groupByKind: boolean
+  showIndexDocs: boolean
+  showEmptyFolders: boolean
   autoReveal: boolean
   unifiedSidebar: boolean
   darkSidebar: boolean
@@ -2630,6 +2653,8 @@ function collectPrefs(s: {
     noteSortOrder: s.noteSortOrder,
     assetSortOrder: s.assetSortOrder,
     groupByKind: s.groupByKind,
+    showIndexDocs: s.showIndexDocs,
+    showEmptyFolders: s.showEmptyFolders,
     autoReveal: s.autoReveal,
     unifiedSidebar: s.unifiedSidebar,
     darkSidebar: s.darkSidebar,
@@ -3110,7 +3135,7 @@ interface Store {
   workspaceRestored: boolean
   workspaceTransitioning: boolean
   projectDirectoryOpen: boolean
-  sidebarPanel: 'knowledge' | 'sessions'
+  sidebarPanel: SidebarPanelId
   sidebarOpen: boolean
   noteListOpen: boolean
   zenMode: boolean
@@ -3219,6 +3244,8 @@ interface Store {
   noteSortOrder: NoteSortOrder
   assetSortOrder: AssetSortOrder
   groupByKind: boolean
+  showIndexDocs: boolean
+  showEmptyFolders: boolean
   autoReveal: boolean
   unifiedSidebar: boolean
   darkSidebar: boolean
@@ -3878,6 +3905,8 @@ interface Store {
     position: 'before' | 'after'
   ) => Promise<void>
   setGroupByKind: (on: boolean) => void
+  setShowIndexDocs: (on: boolean) => void
+  setShowEmptyFolders: (on: boolean) => void
   setAutoReveal: (on: boolean) => void
   setUnifiedSidebar: (on: boolean) => void
   setDarkSidebar: (on: boolean) => void
@@ -6138,6 +6167,8 @@ export const useStore = create<Store>((set, get) => {
   noteSortOrder: loadPrefs().noteSortOrder,
   assetSortOrder: loadPrefs().assetSortOrder,
   groupByKind: loadPrefs().groupByKind,
+  showIndexDocs: loadPrefs().showIndexDocs,
+  showEmptyFolders: loadPrefs().showEmptyFolders,
   autoReveal: loadPrefs().autoReveal,
   unifiedSidebar: loadPrefs().unifiedSidebar,
   darkSidebar: loadPrefs().darkSidebar,
@@ -6383,7 +6414,7 @@ export const useStore = create<Store>((set, get) => {
     set({
       paneLayout: layout ?? state.paneLayout,
       view, pendingFolderReveal: view, selectedPath: null, activeNote: null, activeDirty: false,
-      pendingJumpLocation: null, loadingNote: false, sidebarOpen: true,
+      pendingJumpLocation: null, loadingNote: false, sidebarOpen: true, sidebarPanel: 'knowledge',
       collapsedFolders: state.collapsedFolders.filter(key => !ancestors.has(key)),
       knownFolderKeys: [...new Set([...state.knownFolderKeys, ...ancestors])],
     })
@@ -9844,6 +9875,16 @@ export const useStore = create<Store>((set, get) => {
     savePrefs(collectPrefs(get()))
     persistVaultViewOverride({ groupByKind: on })
   },
+  setShowIndexDocs: (on) => {
+    set({ showIndexDocs: on })
+    savePrefs(collectPrefs(get()))
+    persistVaultViewOverride({ showIndexDocs: on })
+  },
+  setShowEmptyFolders: (on) => {
+    set({ showEmptyFolders: on })
+    savePrefs(collectPrefs(get()))
+    persistVaultViewOverride({ showEmptyFolders: on })
+  },
   setAutoReveal: (on) => {
     set({ autoReveal: on })
     savePrefs(collectPrefs(get()))
@@ -10580,7 +10621,7 @@ export const useStore = create<Store>((set, get) => {
     // DOM focus). Without this, "Focus Sidebar" painted the vim cursor and
     // `m` hint on a sidebar row while the grid silently kept the keys, and
     // pressing `m` on a "selected" folder opened nothing.
-    if (panel === 'sidebar') releaseSelfKeyedSurfaceFocus()
+    if (panel === 'sidebar') releaseSelfKeyedSurfaceFocus(panel)
     set({ focusedPanel: panel })
   },
   setSidebarCursorIndex: (idx) => set({ sidebarCursorIndex: idx }),
@@ -10947,11 +10988,43 @@ export const useStore = create<Store>((set, get) => {
           }
         : null
 
-    // Flush pending save for the tab we're about to drop. Other panes
-    // (and the pinned-reference pane) may still reference the note via
-    // its content cache — we only evict content when nothing else has
-    // it open anymore.
-    if (get().noteDirty[path]) {
+    const projectTarget = parseProjectTab(path)
+    if (projectTarget) {
+      const openElsewhere = allLeaves(get().paneLayout).some(
+        (l) => l.id !== paneId && l.tabs.includes(path)
+      )
+      const key = projectFileKey(projectTarget.project_id, projectTarget.checkout, projectTarget.path)
+      if (!openElsewhere && useProjectFileStore.getState().files[key]?.dirty) {
+        const name = projectTarget.path.split('/').pop() || projectTarget.path
+        const choice = await confirmChoiceApp({
+          title: '未保存的更改',
+          description: `「${name}」有未保存的更改，关闭前是否保存？`,
+          confirmLabel: '保存并关闭',
+          alternateLabel: '放弃更改',
+          cancelLabel: '取消',
+          alternateDanger: true
+        })
+        if (choice === 'cancel') return
+        if (choice === 'confirm') {
+          const ok = await saveProjectFile(projectTarget)
+          if (!ok) return
+        }
+      }
+      if (!openElsewhere) {
+        useProjectFileStore.getState().removeBuffer(key)
+      }
+    } else if (parseTerminalTab(path)) {
+      const term = parseTerminalTab(path)!
+      const openElsewhere = allLeaves(get().paneLayout).some(
+        (l) => l.id !== paneId && l.tabs.includes(path)
+      )
+      if (!openElsewhere) {
+        disposeTerminalSession(term.key)
+      }
+    } else if (get().noteDirty[path]) {
+      // Flush pending save for Vault notes. Other panes (and the pinned-
+      // reference pane) may still reference the note via its content cache —
+      // we only evict content when nothing else has it open anymore.
       await get().persistNote(path)
     }
     set((s) => {
@@ -11972,7 +12045,7 @@ export const useStore = create<Store>((set, get) => {
 
 /** Synchronous native-leave guard; never starts a save during unload. */
 export function workspaceHasUnsavedChanges(): boolean {
-  return Object.values(useStore.getState().noteDirty).some(Boolean) || pathSaveTimers.size > 0 ||
+  return hasDirtyProjectFiles() || Object.values(useStore.getState().noteDirty).some(Boolean) || pathSaveTimers.size > 0 ||
     pathSaveQueues.size > 0 || inFlightNoteWrites.size > 0 || inFlightTaskMutations.size > 0 ||
     commentOperations.size > 0 || databaseSaveTimers.size > 0 || databaseWriteQueues.size > 0 ||
     databaseCreations.size > 0 || databaseRowActions.size > 0 || folderMutations.size > 0

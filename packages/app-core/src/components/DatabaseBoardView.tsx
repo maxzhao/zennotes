@@ -15,6 +15,7 @@ import {
   isCheckboxTrue
 } from '../lib/database-cells'
 import { isImeComposing } from '../lib/ime'
+import { CopyButton } from './CopyButton'
 import { PlusIcon, ArrowUpRightIcon } from './icons'
 import { IconButton } from './ui/Button'
 
@@ -139,6 +140,11 @@ export function DatabaseBoardView({ csvPath, doc, view }: Props): JSX.Element {
                       <div className="min-w-0 flex-1 truncate text-sm text-ink-900">
                         {titleField ? row.cells[titleField.id] || 'Untitled' : 'Untitled'}
                       </div>
+                      <CopyButton
+                        value={row.id}
+                        label="行 ID"
+                        className="inline-flex shrink-0 items-center rounded p-1 text-ink-500 opacity-0 transition-opacity hover:bg-paper-200/80 hover:text-ink-900 group-hover/card:opacity-100"
+                      />
                       <IconButton
                         size="sm"
                         variant="ghost"

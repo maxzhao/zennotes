@@ -9,6 +9,9 @@ import { enc, post, query, useRead } from '../supervisor/feed'
 import { currentChat, moveMain, moveSide, toggleRoster, useChatLayout } from './layout'
 import { existingChannel, isMeeting } from './channel'
 import { forkSession, openApprovals, openChatTab, useApprovalSelection } from './navigation'
+import { isGlobalApprovalProjectId } from './scope'
+import { copySessionIdText, resolveSessionCopyPayload } from './session-id'
+import { askKey, useSettled } from './summary'
 import { panel, useWorktree } from './workbench'
 
 export type RecipeCommand = Command & { recipe: ProjectRecipe; execute: (args: string[]) => Promise<void> }
@@ -25,7 +28,8 @@ export async function executeRecipe(
   useProjectTerminal.getState().connect(result.instance_id || null, result.title || `just ${name}`)
 }
 export function useWorkbenchCommands() {
-  const { project, tree, base, overview } = useWorktree()
+  const { project, tree, base, overview, global } = useWorktree()
+  const settled = useSettled()
   const side = useChatLayout((s) => s.visible)
   const [key] = useState(() => currentChat() || side)
   const channel = key ? existingChannel(key) : undefined
@@ -39,7 +43,12 @@ export function useWorkbenchCommands() {
       : '',
   )
   if (!overview) return { commands: [] as Command[], error: undefined }
-  const pending = overview.needs_you
+  const pending = overview.needs_you.filter(
+    (card) =>
+      card.status === 'pending' &&
+      !settled.has(askKey(card.request_id)) &&
+      (!global || isGlobalApprovalProjectId(card.project_id)),
+  )
   const occupant = tree?.occupancy
   const commands = buildWorkbenchCommands({
     chat: () => panel('chat'),
@@ -48,6 +57,16 @@ export function useWorkbenchCommands() {
     sessions: () => {
       useStore.setState({ sidebarPanel: 'sessions', sidebarOpen: true, projectDirectoryOpen: false })
     },
+    copySessionId:
+      !!key &&
+      (() => {
+        void copySessionIdText(
+          resolveSessionCopyPayload(key, {
+            saveId: view?.info.saveId,
+            leafSaveId: session?.leaf_save_id,
+          }),
+        )
+      }),
     stop:
       !!channel &&
       !!view?.running &&

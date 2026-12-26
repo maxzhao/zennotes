@@ -10,6 +10,12 @@ import {
   useSummaries,
   workspaceNotice,
 } from '../sessions/summary'
+import {
+  collectScopedHostOccupancies,
+  matchesNoticeScope,
+  matchesSessionSummaryScope,
+  resolveAllowedProjects,
+} from '../sessions/scope'
 import { sessionMembershipChanged } from '../sessions/session-list'
 import { openSessionKeys, saveTabMetadata, tabMetadata } from '../sessions/tab-titles'
 import { useChatLayout } from '../sessions/layout'
@@ -244,30 +250,51 @@ function withoutActiveSession(overview: SupervisorOverview, key: string): Superv
   const fleet = overview.fleet.map((project) => {
     let projectChanged = false
     const checkouts = project.checkouts.map((checkout) => {
-      if (checkout.occupancy?.session_key !== key) return checkout
+      const occMatch = checkout.occupancy?.session_key === key
+      const listMatch = checkout.occupying_sessions?.some((s) => s.session_key === key) ?? false
+      if (!occMatch && !listMatch) return checkout
       projectChanged = true
-      return { ...checkout, occupancy: null }
+      return {
+        ...checkout,
+        occupancy: occMatch ? null : checkout.occupancy,
+        ...(checkout.occupying_sessions
+          ? { occupying_sessions: checkout.occupying_sessions.filter((s) => s.session_key !== key) }
+          : {}),
+      }
     })
     if (!projectChanged) return project
     changed = true
     return { ...project, checkouts }
   })
-  return changed ? { ...overview, active_mandates, fleet } : overview
+  let global_host = overview.global_host
+  if (global_host) {
+    const gOccMatch = global_host.occupancy?.session_key === key
+    const gListMatch = global_host.occupying_sessions?.some((s) => s.session_key === key) ?? false
+    if (gOccMatch || gListMatch) {
+      changed = true
+      global_host = {
+        ...global_host,
+        occupancy: gOccMatch ? null : global_host.occupancy,
+        ...(global_host.occupying_sessions
+          ? { occupying_sessions: global_host.occupying_sessions.filter((s) => s.session_key !== key) }
+          : {}),
+      }
+    }
+  }
+  return changed ? { ...overview, active_mandates, fleet, global_host } : overview
 }
 function reconcileStaleSummaries(
   overview: SupervisorOverview,
   before: Record<string, ReturnType<typeof useSummaries.getState>[string]>,
   global: boolean,
 ) {
-  const allowedProjects = global ? null : new Set(overview.fleet.map((p) => p.project_id))
+  const allowedProjects = resolveAllowedProjects(overview, { global })
   const liveKeys = new Set<string>()
-  for (const project of overview.fleet) {
-    for (const checkout of project.checkouts ?? []) {
-      const occ = checkout.occupancy
-      if (occ?.session_key && isExecutingState(occ.execution_state)) liveKeys.add(occ.session_key)
-    }
+  for (const occ of collectScopedHostOccupancies(overview, allowedProjects, global)) {
+    if (occ.session_key && isExecutingState(occ.execution_state)) liveKeys.add(occ.session_key)
   }
   for (const mandate of overview.active_mandates ?? []) {
+    if (!allowedProjects.has(mandate.project_id)) continue
     if (['queued', 'running', 'repairing'].includes(mandate.status) && mandate.value?.thread_key) {
       liveKeys.add(mandate.value.thread_key)
     }
@@ -276,7 +303,7 @@ function reconcileStaleSummaries(
   for (const [key, prev] of Object.entries(before)) {
     if (!isExecutingState(prev?.execution_state)) continue
     if (current[key] !== prev) continue
-    if (allowedProjects && prev.project_id && !allowedProjects.has(prev.project_id)) continue
+    if (!matchesSessionSummaryScope(key, prev.project_id, allowedProjects, global)) continue
     if (!liveKeys.has(key)) summarize(key, { execution_state: 'idle' })
   }
 }
@@ -510,14 +537,32 @@ function observe(scope: Snapshot) {
                     publish({ ...snapshot, overview: withoutActiveSession(snapshot.overview, key) })
                   }
                 }
-                if (id)
-                  workspaceNotice({
-                    type: update.type,
-                    session_key: key,
-                    request_id: id,
-                    title: update.title || update.card?.prompt?.title,
-                    message: update.message || update.text || update.body || update.title,
-                  })
+                if (id) {
+                  const eventProjectId =
+                    update.project_id ??
+                    update.card?.project_id ??
+                    (key ? useSummaries.getState()[key]?.project_id : undefined)
+                  const noticeAllowed =
+                    update.type === 'approval_settled' ||
+                    matchesNoticeScope(
+                      eventProjectId,
+                      key,
+                      resolveAllowedProjects(snapshot.overview, {
+                        global: scope.global,
+                        projectId: !scope.global ? webWorkspace.projectId : undefined,
+                      }),
+                      scope.global,
+                    )
+                  if (noticeAllowed) {
+                    workspaceNotice({
+                      type: update.type,
+                      session_key: key,
+                      request_id: id,
+                      title: update.title || update.card?.prompt?.title,
+                      message: update.message || update.text || update.body || update.title,
+                    })
+                  }
+                }
               }
               if (isSessionRuntimeChanged(update)) {
                 setSessionTitle(update.session_key, update.title ?? undefined)
@@ -645,6 +690,12 @@ export function refreshOverview() {
 // Several visible sockets can open together after one foreground check.
 export function refreshOverviewOnConnect() {
   reload?.(true)
+}
+export function currentSupervisor() {
+  return snapshot
+}
+export function subscribeSupervisor(listener: () => void) {
+  return subscribe(listener)
 }
 export function useSupervisor() {
   return useSyncExternalStore(subscribe, () => snapshot)

@@ -69,6 +69,7 @@ import {
   externalFileLink,
   openExternalFileLink,
 } from "../lib/external-file-link";
+import { tryRunCodeEditorSave } from "./CodeEditorCore";
 import { StatusBar } from "./StatusBar";
 import { useCloudSyncStatusStore } from "../lib/cloud-auto-sync";
 import { EditorPane } from "./EditorPane";
@@ -526,7 +527,8 @@ function registerVimCommands(): void {
   registerHalfPageMotion();
   registerReflowOperator();
 
-  Vim.defineEx("write", "w", () => {
+  Vim.defineEx("write", "w", (cm: unknown) => {
+    if (tryRunCodeEditorSave(cm)) return;
     void useStore.getState().persistActive();
   });
   Vim.defineEx(

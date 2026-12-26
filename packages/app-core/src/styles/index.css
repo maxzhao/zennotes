@@ -6336,6 +6336,215 @@ html[data-completed-task-style="gray-strikethrough"] .prose-zen li.task-list-ite
   border-color: rgb(var(--z-red) / 0.55);
   background: rgb(var(--z-red) / 0.14);
 }
+
+/* Dual-plane ProjectDiffTab (@codemirror/merge): reuse theme CSS variables so
+   light and dark themes maintain strong contrast without fixed white bars. */
+.cm-editor.zen-git-diff {
+  background: transparent;
+  color: rgb(var(--z-fg));
+}
+.cm-editor.zen-git-diff .cm-gutters {
+  background: rgb(var(--z-bg));
+  border-right: 1px solid rgb(var(--z-bg-3) / 0.7);
+  color: rgb(var(--z-grey-1));
+}
+.cm-editor.zen-git-diff .cm-deletedChunk {
+  background-color: transparent;
+  border-image-source: linear-gradient(rgb(var(--z-red) / 0.08), rgb(var(--z-red) / 0.08));
+  border-image-slice: 0 fill;
+  border-image-outset: 0 100vw 0 0;
+}
+.cm-editor.zen-git-diff .cm-deletedChunk .cm-deletedText {
+  background: rgb(var(--z-red) / 0.24);
+}
+.cm-editor.zen-git-diff .cm-changedLine {
+  background-color: transparent;
+  border-image-source: linear-gradient(rgb(var(--z-green) / 0.09), rgb(var(--z-green) / 0.09));
+  border-image-slice: 0 fill;
+  border-image-outset: 0 100vw 0 0;
+}
+.cm-editor.zen-git-diff .cm-changedText {
+  background: rgb(var(--z-green) / 0.24);
+}
+.cm-editor.zen-git-diff .cm-collapsedLines {
+  background: transparent;
+  border-image-source: linear-gradient(rgb(var(--z-bg-1)), rgb(var(--z-bg-1)));
+  border-image-slice: 0 fill;
+  border-image-outset: 0 100vw 0 0;
+  color: rgb(var(--z-grey-1));
+  font-size: 11px;
+}
+.cm-editor.zen-git-diff .cm-collapsedLines:hover {
+  color: rgb(var(--z-fg-1));
+}
+[data-diff-viewer="unified"] .cm-editor.zen-git-diff {
+  height: 100%;
+}
+[data-diff-viewer="unified"] .cm-editor.zen-git-diff .cm-scroller {
+  height: 100%;
+  overflow: auto;
+  padding: 8px 0 12vh 0;
+}
+.cm-editor.zen-git-diff .cm-content {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+.cm-mergeView {
+  height: 100%;
+  width: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+.cm-mergeView .cm-mergeViewEditors {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  width: 100%;
+}
+.cm-mergeView .cm-mergeViewEditor {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.cm-mergeView .cm-mergeViewEditor + .cm-mergeViewEditor {
+  border-left: 1px solid rgb(var(--z-bg-3) / 0.8);
+}
+/* Override global .cm-scroller overscroll-behavior: contain and CSS's
+   overflow-y: visible -> auto promotion when overflow-x: auto is set,
+   so vertical wheel scrolling always chains up to .cm-mergeView. */
+.cm-mergeView .cm-editor.zen-git-diff .cm-scroller {
+  overflow-x: auto;
+  overflow-y: hidden !important;
+  overscroll-behavior: auto;
+  padding: 8px 0 12vh 0;
+}
+/* Inline hunk toolbar widgets and active hunk range indicator. */
+.zen-diff-hunk-widget {
+  position: sticky;
+  left: var(--zen-diff-gutter-w, 0px);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: var(--zen-diff-viewport-w, 100%);
+  min-width: 0;
+  min-height: 28px;
+  padding: 2px 8px;
+  margin-top: 6px;
+  background: rgb(var(--z-bg-1) / 0.92);
+  border-top: 1px solid rgb(var(--z-bg-3) / 0.85);
+  border-bottom: 1px solid rgb(var(--z-bg-3) / 0.7);
+  border-left: 3px solid rgb(var(--z-bg-4) / 0.7);
+  font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+  font-size: 11px;
+  line-height: 1.4;
+  color: rgb(var(--z-grey-1));
+  box-sizing: border-box;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.zen-diff-hunk-widget.is-active {
+  background: rgb(var(--z-accent) / 0.12);
+  border-top-color: rgb(var(--z-accent) / 0.55);
+  border-bottom-color: rgb(var(--z-accent) / 0.4);
+  border-left-color: rgb(var(--z-accent));
+  color: rgb(var(--z-fg-1));
+}
+.zen-diff-hunk-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  font-weight: 600;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.zen-diff-hunk-title:hover {
+  color: rgb(var(--z-accent));
+}
+.zen-diff-hunk-stats {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+}
+.zen-diff-hunk-stats .is-add {
+  color: rgb(var(--z-green));
+}
+.zen-diff-hunk-stats .is-del,
+.zen-diff-hunk-stats.is-del {
+  color: rgb(var(--z-red));
+}
+.zen-diff-hunk-comment-badge {
+  flex-shrink: 0;
+  border-radius: 999px;
+  padding: 1px 6px;
+  background: rgb(var(--z-accent) / 0.16);
+  color: rgb(var(--z-accent));
+  font-size: 10px;
+  font-weight: 500;
+}
+.zen-diff-hunk-actions {
+  margin-left: auto;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+}
+.zen-diff-hunk-btn {
+  flex-shrink: 0;
+  border: 1px solid rgb(var(--z-bg-3));
+  border-radius: 5px;
+  background: rgb(var(--z-bg));
+  color: rgb(var(--z-fg));
+  padding: 1px 6px;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.zen-diff-hunk-btn:hover:not(:disabled) {
+  background: rgb(var(--z-bg-2));
+}
+.zen-diff-hunk-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.zen-diff-hunk-btn.is-danger {
+  border-color: rgb(var(--z-red) / 0.45);
+  color: rgb(var(--z-red));
+  background: rgb(var(--z-red) / 0.06);
+}
+.zen-diff-hunk-btn.is-danger:hover:not(:disabled) {
+  background: rgb(var(--z-red) / 0.14);
+}
+.zen-diff-hunk-btn.is-accent {
+  border-color: rgb(var(--z-accent) / 0.45);
+  color: rgb(var(--z-accent));
+  background: rgb(var(--z-accent) / 0.08);
+}
+.zen-diff-hunk-btn.is-accent:hover:not(:disabled) {
+  background: rgb(var(--z-accent) / 0.16);
+}
+.cm-editor.zen-git-diff .cm-line.zen-diff-active-hunk {
+  box-shadow: inset 3px 0 0 rgb(var(--z-accent));
+}
+.cm-editor.zen-git-diff .cm-line.zen-diff-active-hunk-start {
+  border-top: 1px solid rgb(var(--z-accent) / 0.45);
+}
+.cm-editor.zen-git-diff .cm-line.zen-diff-active-hunk-end {
+  border-bottom: 1px solid rgb(var(--z-accent) / 0.45);
+}
+.cm-editor.zen-git-diff .cm-line.zen-diff-active-hunk-marker {
+  box-shadow: inset 3px 0 0 rgb(var(--z-accent)), inset 0 2px 0 rgb(var(--z-accent) / 0.7);
+}
 /* Let the Canvas node, not its embedded browsing context, receive a grab. */
 [data-grab-mode] .zn-canvas iframe {
   pointer-events: none;
@@ -6352,6 +6561,14 @@ html[data-completed-task-style="gray-strikethrough"] .prose-zen li.task-list-ite
   --ext-danger: rgb(var(--z-red));
   --ext-success: rgb(var(--z-green));
   --ext-warning: rgb(var(--z-yellow));
+}
+/* Sidebar-slotted extensions share the enclosing .glass-sidebar / .zn-knowledge-panel surface. */
+[data-extension-slot="sidebar"] {
+  --ext-bg: transparent;
+  --ext-surface: rgb(var(--z-bg-2) / 0.7);
+  --ext-fg: rgb(var(--z-fg));
+  --ext-muted: rgb(var(--z-fg-2, var(--z-grey-1)));
+  --ext-border: rgb(var(--z-bg-3));
 }
 
 /* One frame for document and session status. The enclosing pane supplies the background. */

@@ -6,6 +6,13 @@ import { listHostProjects, webWorkspace, type ProjectBrand } from '../lib/web-wo
 import { useExtensions } from './ExtensionHost'
 import { useSupervisor } from './supervisor/feed'
 import { activeSessionKey, playCompletionSound, useNotificationPrefs } from './sessions/desktop'
+import {
+  collectScopedHostOccupancies,
+  matchesApprovalScope,
+  matchesSessionSummaryScope,
+  resolveAllowedProjects,
+  type WorkspaceActivityScope,
+} from './sessions/scope'
 import { askKey, useSettled, useSummaries } from './sessions/summary'
 
 export type TabActivityStatus = 'idle' | 'waiting_ask' | 'running' | 'completed_unread' | 'failed'
@@ -21,17 +28,13 @@ export interface TabActivity {
 const EXECUTING_MANDATE_STATUSES = new Set(['queued', 'running', 'repairing'])
 
 export function computeTabActivity(
-  overview?: Pick<SupervisorOverview, 'active_mandates' | 'fleet' | 'needs_you'>,
+  overview?: Pick<SupervisorOverview, 'active_mandates' | 'fleet' | 'global_host' | 'needs_you'>,
   summaries?: Record<string, SessionSummary>,
   settled?: ReadonlySet<string>,
-  scope?: { global?: boolean; projectIds?: readonly string[] },
+  scope?: WorkspaceActivityScope,
 ): TabActivity {
   const isGlobal = scope?.global ?? true
-  const allowedProjects = isGlobal
-    ? null
-    : scope?.projectIds?.length
-      ? new Set(scope.projectIds)
-      : new Set((overview?.fleet ?? []).map((p) => p.project_id))
+  const allowedProjects = resolveAllowedProjects(overview, scope)
 
   const settledSessions = new Set<string>()
   const runningKeys = new Set<string>()
@@ -41,7 +44,7 @@ export function computeTabActivity(
 
   for (const [key, summary] of Object.entries(summaries ?? {})) {
     if (!key) continue
-    if (allowedProjects && summary.project_id && !allowedProjects.has(summary.project_id)) continue
+    if (!matchesSessionSummaryScope(key, summary.project_id, allowedProjects, isGlobal)) continue
     if (summary.execution_state === 'waiting_ask') {
       askKeys.add(key)
     } else if (summary.execution_state === 'running' || summary.execution_state === 'queued') {
@@ -55,29 +58,25 @@ export function computeTabActivity(
 
   for (const card of overview?.needs_you ?? []) {
     if (card.status !== 'pending') continue
-    if (allowedProjects && (!card.project_id || !allowedProjects.has(card.project_id))) continue
+    if (!matchesApprovalScope(card.project_id, allowedProjects, isGlobal)) continue
     if (settled?.has(askKey(card.request_id))) continue
     const sessionKey = typeof card.prompt?.session_key === 'string' ? card.prompt.session_key : undefined
     askKeys.add(sessionKey || `ask:${card.request_id}`)
   }
 
-  for (const project of overview?.fleet ?? []) {
-    if (allowedProjects && !allowedProjects.has(project.project_id)) continue
-    for (const checkout of project.checkouts ?? []) {
-      const occ = checkout.occupancy
-      if (
-        occ?.session_key &&
-        (occ.execution_state === 'running' || occ.execution_state === 'queued') &&
-        !settledSessions.has(occ.session_key)
-      ) {
-        runningKeys.add(occ.session_key)
-      }
+  for (const occ of collectScopedHostOccupancies(overview, allowedProjects, isGlobal)) {
+    if (
+      occ.session_key &&
+      (occ.execution_state === 'running' || occ.execution_state === 'queued') &&
+      !settledSessions.has(occ.session_key)
+    ) {
+      runningKeys.add(occ.session_key)
     }
   }
 
   for (const mandate of overview?.active_mandates ?? []) {
     if (!EXECUTING_MANDATE_STATUSES.has(mandate.status)) continue
-    if (allowedProjects && !allowedProjects.has(mandate.project_id)) continue
+    if (!allowedProjects.has(mandate.project_id)) continue
     const key = mandate.value?.thread_key || `mandate:${mandate.id}`
     if (!settledSessions.has(key)) runningKeys.add(key)
   }
@@ -97,25 +96,46 @@ export function computeTabActivity(
   }
 }
 
-export function formatTabTitle(baseTitle: string, status: TabActivityStatus, runningCount: number): string {
-  switch (status) {
-    case 'waiting_ask':
-      return `[待拍板] ${baseTitle}`
-    case 'running':
-      return `(运行中 ${Math.max(1, runningCount)}) ${baseTitle}`
-    case 'failed':
-      return `[失败] ${baseTitle}`
-    case 'completed_unread':
-      return `[已完成] ${baseTitle}`
-    default:
-      return baseTitle
-  }
+export const TAB_TITLE_SYMBOLS: Record<Exclude<TabActivityStatus, 'idle'>, string> = {
+  waiting_ask: '◉ ',
+  running: '● ',
+  completed_unread: '✓ ',
+  failed: '✕ ',
 }
 
-const BADGE_COLORS: Record<Exclude<TabActivityStatus, 'idle'>, string> = {
+export function isMobileBrowser(userAgent?: string): boolean {
+  const ua = userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '')
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return true
+  if (
+    userAgent === undefined &&
+    typeof navigator !== 'undefined' &&
+    navigator.maxTouchPoints > 1 &&
+    /Macintosh/i.test(ua)
+  ) {
+    return true
+  }
+  return false
+}
+
+// Desktop browsers keep the clean title and render status via the dynamic Canvas favicon.
+// Mobile browsers (e.g. Android Edge/Chrome) do not reliably update data-URI favicons, so
+// fall back to a concise static symbol prefix in document.title.
+export function formatTabTitle(
+  baseTitle: string,
+  status: TabActivityStatus,
+  _runningCount: number,
+  options?: { mobile?: boolean },
+): string {
+  if (status === 'idle') return baseTitle
+  const mobile = options?.mobile ?? isMobileBrowser()
+  return mobile ? `${TAB_TITLE_SYMBOLS[status]}${baseTitle}` : baseTitle
+}
+
+// Color tokens aligned with packages/app-core/src/components/sessions/sessions.css.
+export const BADGE_COLORS: Record<Exclude<TabActivityStatus, 'idle'>, string> = {
   waiting_ask: '#ec7515',
-  running: '#16a268',
-  completed_unread: '#3889ec',
+  running: '#3889ec',
+  completed_unread: '#16a268',
   failed: '#dc4444',
 }
 
@@ -123,6 +143,7 @@ function renderFaviconWithBadge(
   baseImage: HTMLImageElement | null,
   status: Exclude<TabActivityStatus, 'idle'>,
   runningCount: number,
+  pulseDim = false,
 ): string | null {
   try {
     const size = 64
@@ -147,23 +168,74 @@ function renderFaviconWithBadge(
     }
     const color = BADGE_COLORS[status]
     const showCount = status === 'running' && runningCount > 1
-    const radius = showCount ? 18 : 14
+    const radius = status === 'running' ? (showCount ? 18 : 15) : 18
     const cx = size - radius - 2
     const cy = size - radius - 2
+
+    if (pulseDim && status !== 'running') {
+      // Alternate frame for background alert flash: omit the badge to pulse clearly.
+      return canvas.toDataURL('image/png')
+    }
+
     ctx.fillStyle = '#ffffff'
     ctx.beginPath()
-    ctx.arc(cx, cy, radius + 3, 0, Math.PI * 2)
+    ctx.arc(cx, cy, radius + 3.5, 0, Math.PI * 2)
     ctx.fill()
+
+    if (typeof ctx.save === 'function' && typeof ctx.restore === 'function') {
+      ctx.save()
+      if (pulseDim && status === 'running') {
+        ctx.globalAlpha = 0.35
+      }
+    }
+
     ctx.fillStyle = color
     ctx.beginPath()
     ctx.arc(cx, cy, radius, 0, Math.PI * 2)
     ctx.fill()
-    if (showCount) {
+
+    if (status === 'running') {
+      if (showCount) {
+        ctx.fillStyle = '#ffffff'
+        ctx.font = 'bold 20px system-ui, sans-serif'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(runningCount > 9 ? '9+' : String(runningCount), cx, cy + 1)
+      }
+    } else if (status === 'completed_unread') {
+      if (typeof ctx.moveTo === 'function' && typeof ctx.lineTo === 'function' && typeof ctx.stroke === 'function') {
+        ctx.strokeStyle = '#ffffff'
+        ctx.lineWidth = 4.5
+        ctx.lineCap = 'round'
+        ctx.lineJoin = 'round'
+        ctx.beginPath()
+        ctx.moveTo(cx - 8, cy + 0.5)
+        ctx.lineTo(cx - 2.5, cy + 6.5)
+        ctx.lineTo(cx + 8.5, cy - 6)
+        ctx.stroke()
+      }
+    } else if (status === 'failed') {
+      if (typeof ctx.moveTo === 'function' && typeof ctx.lineTo === 'function' && typeof ctx.stroke === 'function') {
+        ctx.strokeStyle = '#ffffff'
+        ctx.lineWidth = 4.5
+        ctx.lineCap = 'round'
+        ctx.beginPath()
+        ctx.moveTo(cx - 6.5, cy - 6.5)
+        ctx.lineTo(cx + 6.5, cy + 6.5)
+        ctx.moveTo(cx + 6.5, cy - 6.5)
+        ctx.lineTo(cx - 6.5, cy + 6.5)
+        ctx.stroke()
+      }
+    } else if (status === 'waiting_ask') {
       ctx.fillStyle = '#ffffff'
-      ctx.font = 'bold 20px system-ui, sans-serif'
+      ctx.font = 'bold 24px system-ui, sans-serif'
       ctx.textAlign = 'center'
       ctx.textBaseline = 'middle'
-      ctx.fillText(runningCount > 9 ? '9+' : String(runningCount), cx, cy + 1)
+      ctx.fillText('?', cx, cy + 1.5)
+    }
+
+    if (typeof ctx.restore === 'function') {
+      ctx.restore()
     }
     return canvas.toDataURL('image/png')
   } catch {
@@ -212,6 +284,7 @@ export function WorkspaceIdentity({
   const [ackVersion, setAckVersion] = useState(0)
   const [flashActive, setFlashActive] = useState(false)
   const [flashOn, setFlashOn] = useState(true)
+  const [runPulseOn, setRunPulseOn] = useState(true)
   const flashTimerRef = useRef<ReturnType<typeof setInterval>>()
   const flashStopRef = useRef<ReturnType<typeof setTimeout>>()
 
@@ -351,14 +424,22 @@ export function WorkspaceIdentity({
     }
   }, [effectiveStatus, flashActive])
 
+  useEffect(() => {
+    if (effectiveStatus !== 'running' || !tabStatusEnabled) {
+      setRunPulseOn(true)
+      return
+    }
+    setRunPulseOn(true)
+    const timer = setInterval(() => {
+      setRunPulseOn((prev) => !prev)
+    }, 850)
+    return () => clearInterval(timer)
+  }, [effectiveStatus, tabStatusEnabled])
+
   useLayoutEffect(() => {
     if (loggedOut.current) return
-    const nextTitle =
-      effectiveStatus !== 'idle' && (!flashActive || flashOn)
-        ? formatTabTitle(title, effectiveStatus, rawActivity.runningCount)
-        : title
-    document.title = nextTitle
-  }, [title, effectiveStatus, rawActivity.runningCount, flashActive, flashOn])
+    document.title = formatTabTitle(title, effectiveStatus, rawActivity.runningCount)
+  }, [title, effectiveStatus, rawActivity.runningCount])
 
   useLayoutEffect(() => {
     const link = document.head.querySelector<HTMLLinkElement>('link[rel="icon"]')
@@ -392,14 +473,17 @@ export function WorkspaceIdentity({
       if (baseIconHref.current) link.href = baseIconHref.current
       return
     }
+    const pulseDim =
+      effectiveStatus === 'running' ? !runPulseOn : flashActive && !flashOn
     const badgeUrl = renderFaviconWithBadge(
       baseIconImage.current,
       effectiveStatus,
       rawActivity.runningCount,
+      pulseDim,
     )
     if (badgeUrl) link.href = badgeUrl
     else if (baseIconHref.current) link.href = baseIconHref.current
-  }, [effectiveStatus, rawActivity.runningCount, iconReadyVersion])
+  }, [effectiveStatus, rawActivity.runningCount, iconReadyVersion, runPulseOn, flashActive, flashOn])
 
   return null
 }

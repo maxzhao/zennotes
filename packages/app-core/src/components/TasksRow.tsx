@@ -2,6 +2,7 @@ import { TodoSubtasks } from './TodoSubtasks'
 import { useState } from 'react'
 import type { VaultTask } from '@shared/tasks'
 import { ArrowUpRightIcon } from './icons'
+import { CopyButton } from './CopyButton'
 import { InlineMarkdown } from '../lib/inline-markdown'
 import { TaskStateBox } from './TaskStateBox'
 import { CloudTaskConflictIndicator } from './CloudTaskConflictIndicator'
@@ -192,6 +193,18 @@ export function TasksRow({
             <KeyHint keyLabel="⏎" label="open" />
           </div>
         )}
+        <CopyButton
+          value={
+            task.kind !== 'file' && task.taskIndex !== -1
+              ? `${task.sourcePath}:${task.lineNumber + 1}`
+              : task.sourcePath
+          }
+          label="任务来源路径"
+          className={[
+            'flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-current/10',
+            isCursor ? 'text-current/70' : 'text-current/30 group-hover:text-current/80'
+          ].join(' ')}
+        />
         <button
           type="button"
           aria-label={`Open ${task.noteTitle}`}

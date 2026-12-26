@@ -5,8 +5,10 @@ import { webWorkspace, hostProjectLabel, legacyProjectBrand, type ProjectBrand }
 import type { PeerProject } from '@zennotes/bridge-contract/maxa'
 import { SidebarRecent } from './MaxaPanels'
 import { SessionsPanel } from './sessions/SessionsPanel'
+import { ExtensionSidebarPanel } from './ExtensionHost'
 import { ActivityBar } from './ActivityBar'
 import { closeKnowledgeDrawer } from '../lib/knowledge-panel'
+import { toggleWorktreeBar, useWorktreeBarCollapsed } from './WorktreeSwitcher'
 import { runNoteLifecycleAction, runNoteBatchAction, runEmptyTrash } from "../lib/note-lifecycle-actions";
 import {
   createContext,
@@ -449,7 +451,9 @@ function RootFolderDropTarget({
 export function Sidebar({ narrow, hostProject }: { narrow: boolean; hostProject?: ProjectBrand }): JSX.Element {
   useLiveLocale()
 
-  const sessions = useStore(s => s.sidebarPanel === 'sessions');
+  const sidebarPanel = useStore((s) => s.sidebarPanel);
+  const sessions = sidebarPanel === 'sessions';
+  const extSidebarPanel = sidebarPanel.startsWith('ext:') ? sidebarPanel : null;
   const panelOpen = useStore((s) => s.sidebarOpen && !s.projectDirectoryOpen);
   const [panelTab, setPanelTab] = useState<'files' | 'recent' | 'tags'>(() => {
     try { const value = localStorage.getItem('zen:knowledge-panel-tab'); return value === 'recent' || value === 'tags' ? value : 'files'; } catch { return 'files'; }
@@ -539,6 +543,11 @@ export function Sidebar({ narrow, hostProject }: { narrow: boolean; hostProject?
   const setNoteSortOrder = useStore((s) => s.setNoteSortOrder);
   const groupByKind = useStore((s) => s.groupByKind);
   const setGroupByKind = useStore((s) => s.setGroupByKind);
+  const showIndexDocs = useStore((s) => s.showIndexDocs);
+  const setShowIndexDocs = useStore((s) => s.setShowIndexDocs);
+  const showEmptyFolders = useStore((s) => s.showEmptyFolders);
+  const setShowEmptyFolders = useStore((s) => s.setShowEmptyFolders);
+  const worktreeBarCollapsed = useWorktreeBarCollapsed((s) => s.collapsed);
   const autoReveal = useStore((s) => s.autoReveal);
   const setAutoReveal = useStore((s) => s.setAutoReveal);
   const unifiedSidebar = useStore((s) => s.unifiedSidebar);
@@ -1205,83 +1214,31 @@ export function Sidebar({ narrow, hostProject }: { narrow: boolean; hostProject?
   const setCollapsed = (next: Set<string>): void =>
     setCollapsedFoldersAction([...next]);
 
-  // Build a folder tree per top-level (quick + inbox + archive). Uses
-  // the folders index from main so empty subfolders still appear in
-  // the tree alongside ones that have notes. Trash is rendered
-  // separately.
+  // Build a folder tree per top-level (quick + inbox + archive + trash).
+  // All note-hiding rules (date notes moved to date-nav, index.md/log.md) run
+  // strictly before empty-folder pruning so folders left empty by hidden
+  // entries are never kept around.
   const trees = useMemo(() => {
     const startedAt = performance.now();
-    const ds = normalizeVaultSettings(vaultSettings);
-    const dateNotePaths = new Set<string>();
-    const dateFolderSubpaths = new Set<string>();
-    if (ds.dailyNotes.enabled || ds.weeklyNotes.enabled || ds.monthlyNotes.enabled) {
-      for (const note of notes) {
-        if (note.folder !== "inbox") continue;
-        const info = classifyDateNote(note, ds);
-        if (!info) continue;
-        dateNotePaths.add(note.path);
-        addSubpathAndAncestors(dateFolderSubpaths, noteFolderSubpath(note, ds));
-      }
-      for (const folder of allFolders) {
-        if (folder.folder !== "inbox") continue;
-        if (!dateNoteFolderMayBelongToDatePattern(folder.subpath, ds)) continue;
-        addSubpathAndAncestors(dateFolderSubpaths, folder.subpath);
-      }
-    }
-    const next = {
-      quick: buildTree(
-        notes.filter((n) => n.folder === "quick"),
-        assetFiles.filter(
-          (asset) => folderForVaultRelativePath(asset.path, vaultSettings) === "quick",
-        ),
-        "quick",
-        allFolders.filter((f) => f.folder === "quick"),
-        vaultSettings,
-      ),
-      inbox: buildTree(
-        notes.filter((n) => n.folder === "inbox" && !dateNotePaths.has(n.path)),
-        assetFiles.filter(
-          (asset) => folderForVaultRelativePath(asset.path, vaultSettings) === "inbox",
-        ),
-        "inbox",
-        allFolders.filter((f) => f.folder === "inbox"),
-        vaultSettings,
-      ),
-      archive: buildTree(
-        notes.filter((n) => n.folder === "archive"),
-        assetFiles.filter(
-          (asset) => folderForVaultRelativePath(asset.path, vaultSettings) === "archive",
-        ),
-        "archive",
-        allFolders.filter((f) => f.folder === "archive"),
-        vaultSettings,
-      ),
-      trash: buildTree(
-        notes.filter((n) => n.folder === "trash"),
-        assetFiles.filter(
-          (asset) => folderForVaultRelativePath(asset.path, vaultSettings) === "trash",
-        ),
-        "trash",
-        allFolders.filter((f) => f.folder === "trash"),
-        vaultSettings,
-      ),
-    };
-    // Daily/weekly notes are surfaced in their own pinned, date-grouped section
-    // above NOTES. Remove only the empty folder spine left behind by those date
-    // notes so unrelated files under the same year/month folders remain visible.
-    if (dateFolderSubpaths.size) {
-      next.inbox = {
-        ...next.inbox,
-        children: pruneEmptyDateNoteFolders(next.inbox.children, dateFolderSubpaths),
-      };
-    }
+    const next = buildSidebarTrees({
+      notes,
+      allFolders,
+      assetFiles,
+      vaultSettings,
+      showIndexDocs,
+      showEmptyFolders,
+      revealedFolder:
+        view.kind === "folder" && view.subpath
+          ? { folder: view.folder, subpath: view.subpath }
+          : null,
+    });
     recordRendererPerf("sidebar.tree-build", performance.now() - startedAt, {
       notes: notes.length,
       folders: allFolders.length,
       assets: assetFiles.length,
     });
     return next;
-  }, [notes, allFolders, assetFiles, vaultSettings]);
+  }, [notes, allFolders, assetFiles, vaultSettings, showIndexDocs, showEmptyFolders, view]);
 
   // Shared with the home view's Favorites section, so both surfaces agree on
   // which keys still resolve to a live note or folder.
@@ -1943,6 +1900,11 @@ export function Sidebar({ narrow, hostProject }: { narrow: boolean; hostProject?
           const nextSubpath = subpath ? `${subpath}/${clean}` : clean;
           try {
             await createFolderAction(folder, nextSubpath);
+            if (!useStore.getState().showEmptyFolders) {
+              useToastStore
+                .getState()
+                .addToast("已创建空目录（当前已隐藏空目录，可在「⋯ → 空目录」中显示）", "info");
+            }
           } catch (err) {
             window.alert((err as Error).message);
           }
@@ -2203,6 +2165,11 @@ export function Sidebar({ narrow, hostProject }: { narrow: boolean; hostProject?
           if (!clean) return;
           try {
             await createFolderAction("inbox", clean);
+            if (!useStore.getState().showEmptyFolders) {
+              useToastStore
+                .getState()
+                .addToast("已创建空目录（当前已隐藏空目录，可在「⋯ → 空目录」中显示）", "info");
+            }
           } catch (err) {
             window.alert((err as Error).message);
           }
@@ -2762,6 +2729,13 @@ export function Sidebar({ narrow, hostProject }: { narrow: boolean; hostProject?
         },
       });
     }
+    if (window.zen.getAppInfo().runtime === "web") {
+      items.push({ kind: "separator" });
+      items.push({
+        label: worktreeBarCollapsed ? "显示工作树栏" : "隐藏工作树栏",
+        onSelect: () => toggleWorktreeBar(),
+      });
+    }
 
     return items;
   }, [
@@ -2779,6 +2753,7 @@ export function Sidebar({ narrow, hostProject }: { narrow: boolean; hostProject?
     legacyBrand,
     refreshLocalVaults,
     vaultSwitcherEntries,
+    worktreeBarCollapsed,
   ]);
 
   // A folder only shows the strong "selected" accent highlight when
@@ -3094,7 +3069,7 @@ export function Sidebar({ narrow, hostProject }: { narrow: boolean; hostProject?
         {narrow && panelOpen && (
           <button
             type="button"
-            aria-label={sessions ? tr('nav.closeSessionList') : tr('editor.closeVault')}
+            aria-label={extSidebarPanel ? '关闭侧边栏' : sessions ? tr('nav.closeSessionList') : tr('editor.closeVault')}
             className="absolute inset-y-0 left-[72px] right-0 z-20 bg-black/[0.55]"
             onClick={closeKnowledgeDrawer}
           />
@@ -3117,6 +3092,7 @@ export function Sidebar({ narrow, hostProject }: { narrow: boolean; hostProject?
             // Programmatic focus target for focusSidebarPanel (the Focus Sidebar
             // command); -1 keeps it out of the tab order.
             data-zen-sidebar
+            data-sidebar-panel={extSidebarPanel ? extSidebarPanel : sessions ? 'sessions' : 'knowledge'}
             tabIndex={-1}
             onMouseDownCapture={(e) => {
               syncSidebarCursorFromTarget(e.target);
@@ -3148,7 +3124,7 @@ export function Sidebar({ narrow, hostProject }: { narrow: boolean; hostProject?
                 closeKnowledgeDrawer();
             }}
           >
-            {sessions ? <SessionsPanel/> : <>
+            {sessions ? <SessionsPanel/> : extSidebarPanel ? <ExtensionSidebarPanel panelId={extSidebarPanel} /> : <>
             <header className="flex shrink-0 items-center gap-1 px-3 pb-2">
               <h2 className="min-w-0 flex-1 truncate text-base font-semibold">
                 {tr('nav.library')}
@@ -4046,6 +4022,15 @@ export function Sidebar({ narrow, hostProject }: { narrow: boolean; hostProject?
                 label: `${groupByKind ? "✓  " : "    "}Group by kind`,
                 onSelect: () => setGroupByKind(!groupByKind),
               },
+              { kind: "separator" as const },
+              {
+                label: `${showIndexDocs ? "✓  " : "    "}索引文档`,
+                onSelect: () => setShowIndexDocs(!showIndexDocs),
+              },
+              {
+                label: `${showEmptyFolders ? "✓  " : "    "}空目录`,
+                onSelect: () => setShowEmptyFolders(!showEmptyFolders),
+              },
             ]}
             onClose={() => setSortMenu(null)}
           />
@@ -4483,19 +4468,166 @@ function addSubpathAndAncestors(target: Set<string>, subpath: string): void {
   }
 }
 
-function pruneEmptyDateNoteFolders(
+function isIndexDocNote(note: NoteMeta): boolean {
+  const base = note.path.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+  return base === "index.md" || base === "log.md";
+}
+
+function pruneEmptyFolders(
   children: TreeNode[],
-  dateFolderSubpaths: Set<string>,
+  shouldPrune?: (child: TreeNode) => boolean,
 ): TreeNode[] {
   return children
     .map((child) => ({
       ...child,
-      children: pruneEmptyDateNoteFolders(child.children, dateFolderSubpaths),
+      children: pruneEmptyFolders(child.children, shouldPrune),
     }))
     .filter((child) => {
-      if (!dateFolderSubpaths.has(child.subpath)) return true;
+      if (shouldPrune && !shouldPrune(child)) return true;
       return child.notes.length > 0 || child.assets.length > 0 || child.children.length > 0;
     });
+}
+
+export function buildSidebarTrees({
+  notes,
+  allFolders,
+  assetFiles,
+  vaultSettings,
+  showIndexDocs,
+  showEmptyFolders,
+  revealedFolder = null,
+}: {
+  notes: NoteMeta[];
+  allFolders: FolderEntry[];
+  assetFiles: AssetMeta[];
+  vaultSettings: ReturnType<typeof useStore.getState>["vaultSettings"];
+  showIndexDocs: boolean;
+  showEmptyFolders: boolean;
+  revealedFolder?: { folder: NoteFolder; subpath: string } | null;
+}): Record<NoteFolder, TreeNode> {
+  const ds = normalizeVaultSettings(vaultSettings);
+  const dateNotePaths = new Set<string>();
+  const dateFolderSubpaths = new Set<string>();
+  if (ds.dailyNotes.enabled || ds.weeklyNotes.enabled || ds.monthlyNotes.enabled) {
+    for (const note of notes) {
+      if (note.folder !== "inbox") continue;
+      const info = classifyDateNote(note, ds);
+      if (!info) continue;
+      dateNotePaths.add(note.path);
+      addSubpathAndAncestors(dateFolderSubpaths, noteFolderSubpath(note, ds));
+    }
+    for (const folder of allFolders) {
+      if (folder.folder !== "inbox") continue;
+      if (!dateNoteFolderMayBelongToDatePattern(folder.subpath, ds)) continue;
+      addSubpathAndAncestors(dateFolderSubpaths, folder.subpath);
+    }
+  }
+
+  // Stage 1: Apply all item-hiding rules (index.md/log.md and inbox date notes
+  // surfaced in date-nav) before constructing or pruning any folders. Track
+  // folders whose contents were hidden so even a selected folder does not stay
+  // pinned empty after its index.md/log.md/date notes are hidden.
+  const hiddenContentFolders = new Set<string>();
+  const markHiddenFolder = (folder: NoteFolder, subpath: string) => {
+    const parts = subpath.split("/").filter(Boolean);
+    let acc = "";
+    for (const part of parts) {
+      acc = acc ? `${acc}/${part}` : part;
+      hiddenContentFolders.add(`${folder}:${acc}`);
+    }
+  };
+  const isVisibleNote = (n: NoteMeta, folder: NoteFolder) => {
+    if (n.folder !== folder) return false;
+    const hiddenAsDate = folder === "inbox" && dateNotePaths.has(n.path);
+    const hiddenAsIndex = !showIndexDocs && isIndexDocNote(n);
+    if (hiddenAsDate || hiddenAsIndex) {
+      markHiddenFolder(folder, noteFolderSubpath(n, ds));
+      return false;
+    }
+    return true;
+  };
+  const assetsFor = (folder: NoteFolder) =>
+    assetFiles.filter((asset) => folderForVaultRelativePath(asset.path, vaultSettings) === folder);
+  const foldersFor = (folder: NoteFolder) => allFolders.filter((f) => f.folder === folder);
+
+  // Stage 2: Build trees from only visible notes and assets.
+  const next: Record<NoteFolder, TreeNode> = {
+    quick: buildTree(
+      notes.filter((n) => isVisibleNote(n, "quick")),
+      assetsFor("quick"),
+      "quick",
+      foldersFor("quick"),
+      vaultSettings,
+    ),
+    inbox: buildTree(
+      notes.filter((n) => isVisibleNote(n, "inbox")),
+      assetsFor("inbox"),
+      "inbox",
+      foldersFor("inbox"),
+      vaultSettings,
+    ),
+    archive: buildTree(
+      notes.filter((n) => isVisibleNote(n, "archive")),
+      assetsFor("archive"),
+      "archive",
+      foldersFor("archive"),
+      vaultSettings,
+    ),
+    trash: buildTree(
+      notes.filter((n) => isVisibleNote(n, "trash")),
+      assetsFor("trash"),
+      "trash",
+      foldersFor("trash"),
+      vaultSettings,
+    ),
+  };
+
+  // Stage 3 (strictly last): Prune folders that are empty after all hiding rules.
+  // An explicitly revealed genuinely-empty folder (e.g. via extension vault.reveal)
+  // remains targetable, whereas folders emptied by hidden index.md/log.md/date notes
+  // are always pruned.
+  const shouldPruneFolder = (folder: NoteFolder, subpath: string) => {
+    if (hiddenContentFolders.has(`${folder}:${subpath}`)) return true;
+    const isRevealed =
+      revealedFolder?.folder === folder &&
+      !!revealedFolder.subpath &&
+      (subpath === revealedFolder.subpath || revealedFolder.subpath.startsWith(`${subpath}/`));
+    return !isRevealed;
+  };
+  if (!showEmptyFolders) {
+    next.quick = {
+      ...next.quick,
+      children: pruneEmptyFolders(next.quick.children, (child) =>
+        shouldPruneFolder("quick", child.subpath),
+      ),
+    };
+    next.inbox = {
+      ...next.inbox,
+      children: pruneEmptyFolders(next.inbox.children, (child) =>
+        shouldPruneFolder("inbox", child.subpath),
+      ),
+    };
+    next.archive = {
+      ...next.archive,
+      children: pruneEmptyFolders(next.archive.children, (child) =>
+        shouldPruneFolder("archive", child.subpath),
+      ),
+    };
+    next.trash = {
+      ...next.trash,
+      children: pruneEmptyFolders(next.trash.children, (child) =>
+        shouldPruneFolder("trash", child.subpath),
+      ),
+    };
+  } else if (dateFolderSubpaths.size > 0) {
+    next.inbox = {
+      ...next.inbox,
+      children: pruneEmptyFolders(next.inbox.children, (child) =>
+        dateFolderSubpaths.has(child.subpath),
+      ),
+    };
+  }
+  return next;
 }
 
 // Folders sort by name, numeric-aware so "2 Foo" comes before "10 Foo" — the

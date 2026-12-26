@@ -3,7 +3,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { WidgetType } from '@codemirror/view'
 import { useStore } from '../store'
 const Canvas = lazy(() => import('./CanvasView').then((m) => ({ default: m.CanvasView })))
-export function LazyCanvasView(props: { path: string; embedded?: boolean }): JSX.Element {
+import type { CanvasExternalAdapter } from './CanvasView'
+export function LazyCanvasView(props: { path: string; embedded?: boolean; external?: CanvasExternalAdapter }): JSX.Element {
   return (
     <Suspense fallback={<p>Loading canvas…</p>}>
       <Canvas {...props} />

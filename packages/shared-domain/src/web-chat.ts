@@ -74,6 +74,7 @@ export type SessionSummary = { icon?: string } & Partial<
     | 'meeting_type'
     | 'meeting_icon'
     | 'handoff_generation'
+    | 'leaf_save_id'
     | 'project_id'
   >
 >

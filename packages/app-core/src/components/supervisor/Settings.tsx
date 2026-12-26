@@ -34,7 +34,7 @@ import {
   useResource,
   when,
 } from './controls'
-import { api, enc, post, refreshOverview, refreshQuota } from './feed'
+import { api, enc, post, refreshOverview, refreshQuota, useRead } from './feed'
 import { sessionMembershipChanged } from '../sessions/session-list'
 import { tiers } from './Governance'
 
@@ -136,6 +136,36 @@ export function Access({ p }: { p: SupervisorProject }) {
     </form>
   )
 }
+interface TopicReconcileResult {
+  ok?: boolean
+  created_count?: number
+  recreated_count?: number
+  updated_count?: number
+  verified_count?: number
+  errors?: Array<{ project_id?: string; name?: string; error?: string; detail?: string } | string>
+  error?: string
+  detail?: string
+  retry_after?: number
+}
+
+function formatTopicSyncError(err: {
+  error?: string
+  detail?: string
+  retry_after?: number
+  created_count?: number
+  recreated_count?: number
+}): string {
+  if (err.error === 'private_topics_disabled') {
+    return err.detail || '请先在 BotFather 为当前 Bot 开启 Threaded Mode (Topics)。'
+  }
+  if (err.error === 'rate_limited') {
+    const done = (err.created_count ?? 0) + (err.recreated_count ?? 0)
+    const wait = err.retry_after ? `，请 ${err.retry_after} 秒后再试` : '，请稍后重试'
+    return `触发 Telegram 频率限制，已恢复 ${done} 个${wait}。`
+  }
+  return err.detail || err.error || '同步主题失败'
+}
+
 export function Topics({
   displayName,
   notifyEnabled,
@@ -149,18 +179,97 @@ export function Topics({
 } = {}) {
   useLiveLocale()
 
-  const { data, project, filter } = usePlane()
-  const topics = useItems<TelegramTopic>('/channels/telegram/topics')
-  const bound = topics.items.filter((t) => !project || t.project_id === project.project_id)
-  const visible = bound.filter((t) => matches(filter, ...projectSearchTerms(data, t.project_id), t.topic_name))
+  const { base, busy, data, project, filter } = usePlane()
+  const [refreshTick, setRefreshTick] = useState(0)
+  const [syncing, setSyncing] = useState(false)
+  const [syncNotice, setSyncNotice] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null)
   const tg = data.channel_health?.telegram
+  const topicRevision = `${refreshTick}:${tg?.bound_topics_count ?? ''}:${data.channel_health?.received_at ?? ''}`
+  const topics = useRead<{ items: TelegramTopic[] }>(
+    base + '/channels/telegram/topics',
+    topicRevision,
+  )
+  const topicItems = topics.data?.items ?? []
+  const bound = topicItems.filter((t) => !project || t.project_id === project.project_id)
+  const visible = bound.filter((t) => matches(filter, ...projectSearchTerms(data, t.project_id), t.topic_name))
   const tgDisplayName = displayName !== undefined ? displayName : tg?.display_name
   const tgNotifyEnabled = notifyEnabled !== undefined ? notifyEnabled : tg?.notify_enabled
   const tgAskEnabled = askEnabled !== undefined ? askEnabled : tg?.ask_enabled
   const tgLastError = lastError !== undefined ? lastError : tg?.last_error
+
+  async function syncTopics() {
+    if (busy || syncing) return
+    setSyncing(true)
+    setSyncNotice(null)
+    try {
+      const response = await fetch(`${base}/channels/telegram/topics/reconcile`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      })
+      let payload: TopicReconcileResult = {}
+      try {
+        payload = (await response.json()) as TopicReconcileResult
+      } catch {
+        payload = {}
+      }
+      if (!response.ok || (payload.ok === false && (payload.error || payload.detail))) {
+        setSyncNotice({
+          tone: 'warn',
+          text: formatTopicSyncError(payload.error || payload.detail ? payload : { detail: `HTTP ${response.status}` }),
+        })
+        setRefreshTick((n) => n + 1)
+        refreshOverview()
+        return
+      }
+      const restored = (payload.created_count ?? 0) + (payload.recreated_count ?? 0)
+      const updated = payload.updated_count ?? 0
+      const verified = payload.verified_count ?? 0
+      const errors = Array.isArray(payload.errors) ? payload.errors : []
+      if (errors.length) {
+        const errorText = errors
+          .map((item) =>
+            typeof item === 'string'
+              ? item
+              : [item.name || item.project_id, item.detail || item.error].filter(Boolean).join('：'),
+          )
+          .filter(Boolean)
+          .join('；')
+        setSyncNotice({
+          tone: 'warn',
+          text: `已同步（新建/恢复 ${restored} 个，更新 ${updated} 个，正常 ${verified} 个），部分失败：${errorText}`,
+        })
+      } else {
+        setSyncNotice({
+          tone: 'ok',
+          text: `已同步主题（新建/恢复 ${restored} 个，更新 ${updated} 个，正常 ${verified} 个）`,
+        })
+      }
+      setRefreshTick((n) => n + 1)
+      refreshOverview()
+    } catch (err) {
+      setSyncNotice({
+        tone: 'warn',
+        text: err instanceof Error ? err.message : String(err),
+      })
+    } finally {
+      setSyncing(false)
+    }
+  }
+
   return (
     <section className="sv-card">
-      <h2>{tr('supervisor.telegramPrivateTopics')}</h2>
+      <div className="sv-row">
+        <h2 className="sv-grow">{tr('supervisor.telegramPrivateTopics')}</h2>
+        <button
+          type="button"
+          disabled={busy || syncing || data.channel_health?.bridge_stale}
+          onClick={() => void syncTopics()}
+        >
+          {syncing ? '同步中…' : '同步主题'}
+        </button>
+      </div>
       <small>
         {meta(
           tgDisplayName,
@@ -181,17 +290,22 @@ export function Topics({
         notifyEnabled={tgNotifyEnabled}
         askEnabled={tgAskEnabled}
       />
+      {syncNotice && (
+        <p role={syncNotice.tone === 'warn' ? 'alert' : 'status'} className={syncNotice.tone === 'warn' ? 'sv-warn' : undefined}>
+          {syncNotice.text}
+        </p>
+      )}
       {tgLastError && (
         <p role="alert" className="sv-warn">
           Telegram 通道错误：{tgLastError}
         </p>
       )}
-      <small>项目主题由后端按项目别名自动创建与同步，无需手动绑定。</small>
+      <small>项目主题由后端按项目别名自动创建与同步；手动清理后可点「同步主题」恢复。</small>
       <Empty
         error={topics.error}
         loading={!topics.data}
         empty={!visible.length}
-        hint="暂无已同步的项目主题，后端启动或项目更新后将自动创建。"
+        hint="暂无已同步的项目主题，后端启动或点击「同步主题」后将自动创建。"
       />
       {visible.map((t) => (
         <div className="sv-row" key={t.thread_id}>

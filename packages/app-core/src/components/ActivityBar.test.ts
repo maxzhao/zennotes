@@ -810,10 +810,11 @@ it('shows deduplicated executing session badge on the Sessions activity icon and
         ],
       },
       {
-        s1: { execution_state: 'running' },
-        s5: { execution_state: 'queued' },
-        s6: { execution_state: 'idle' },
+        s1: { execution_state: 'running', project_id: 'p1' },
+        s5: { execution_state: 'queued', project_id: 'p1' },
+        s6: { execution_state: 'idle', project_id: 'p1' },
       },
+      { global: false, projectId: 'p1' },
     ),
   ).toBe(3)
 
@@ -834,7 +835,7 @@ it('shows deduplicated executing session badge on the Sessions activity icon and
   }
 })
 
-it('isolates executing session counts per project and clears settled sessions immediately over stale overview', () => {
+it('isolates executing session counts per project and excludes all business projects in global scope', () => {
   const overview = {
     fleet: [
       {
@@ -851,17 +852,30 @@ it('isolates executing session counts per project and clears settled sessions im
         ],
       } as never,
     ],
+    global_host: {
+      host_state: 'ready' as const,
+      occupancy: { session_key: 'web:global:run1', execution_state: 'running' as const, title: 'Global Run', origin_kind: 'manual' as const },
+      occupying_sessions: [
+        { session_key: 'web:global:run1', execution_state: 'running' as const, title: 'Global Run', origin_kind: 'manual' as const },
+        { session_key: 'web:global:stale', execution_state: 'running' as const, title: 'Global Stale', origin_kind: 'manual' as const },
+      ],
+    },
     active_mandates: [
       { id: 'm1', project_id: 'p1', checkout: '/p1', status: 'running', updated_at: '', value: { thread_key: 's-stale' } },
       { id: 'm2', project_id: 'p2', checkout: '/p2', status: 'queued', updated_at: '', value: { thread_key: 's-p2-m' } },
+      { id: 'm3', project_id: '__global__', checkout: '__global__', status: 'queued', updated_at: '', value: { thread_key: 'web:global:m3' } },
     ],
   }
   const summaries = {
     's-stale': { execution_state: 'idle' as const, project_id: 'p1' },
     's-p2-summary': { execution_state: 'running' as const, project_id: 'p2' },
+    'web:global:stale': { execution_state: 'idle' as const, project_id: '__global__' },
+    'web:global:s2': { execution_state: 'running' as const, project_id: '__global__' },
+    'web:project:p2:orphan': { execution_state: 'running' as const },
   }
   expect(activeSessionCount(overview, summaries, { global: false, projectId: 'p1' })).toBe(1)
-  expect(activeSessionCount(overview, summaries, { global: true })).toBe(4)
+  // Global scope counts ONLY global sessions (web:global:run1, web:global:m3, web:global:s2), excluding all p1/p2 activity.
+  expect(activeSessionCount(overview, summaries, { global: true })).toBe(3)
 })
 
 it('shows project-scoped 4-state tab title and favicon badge, flashes in background, and stays quiet on active foreground session', async () => {
@@ -915,10 +929,70 @@ it('shows project-scoped 4-state tab title and favicon badge, flashes in backgro
         { global: false, projectIds: ['p1'] },
       ).status,
     ).toBe('idle')
-    expect(formatTabTitle('Demo', 'waiting_ask', 0)).toBe('[待拍板] Demo')
-    expect(formatTabTitle('Demo', 'running', 2)).toBe('(运行中 2) Demo')
-    expect(formatTabTitle('Demo', 'failed', 0)).toBe('[失败] Demo')
-    expect(formatTabTitle('Demo', 'completed_unread', 0)).toBe('[已完成] Demo')
+    // Global tab activity MUST exclude every business project's fleet occupancy, mandates, approvals, and summaries.
+    expect(
+      computeTabActivity(
+        {
+          fleet: [
+            {
+              project_id: 'p1',
+              checkouts: [
+                { path: '/p1', occupancy: { session_key: 's-p1-run', execution_state: 'running', title: 'P1', origin_kind: 'manual' } },
+              ],
+            } as never,
+          ],
+          active_mandates: [
+            { id: 'm1', project_id: 'p1', checkout: '/p1', status: 'running', updated_at: '', value: { thread_key: 's-p1-m' } },
+          ],
+          needs_you: [{ request_id: 'r-p1', project_id: 'p1', status: 'pending' } as never],
+        },
+        {
+          's-p1-fail': { execution_state: 'failed', project_id: 'p1' },
+          's-p2-unread': { execution_state: 'idle', completed_unread: true, project_id: 'p2' },
+          's-p2-ask': { execution_state: 'waiting_ask', project_id: 'p2' },
+        },
+        new Set(),
+        { global: true },
+      ),
+    ).toMatchObject({ status: 'idle', runningCount: 0, askCount: 0, unreadKeys: [], failedKeys: [] })
+    // Global tab activity DOES track __global__ host sessions, mandates, summaries, and global approvals.
+    expect(
+      computeTabActivity(
+        {
+          fleet: [],
+          global_host: {
+            host_state: 'ready',
+            occupancy: { session_key: 'web:global:1', execution_state: 'running', title: 'G1', origin_kind: 'manual' },
+          },
+          active_mandates: [],
+          needs_you: [],
+        },
+        { 'web:global:2': { execution_state: 'running', project_id: '__global__' } },
+        new Set(),
+        { global: true },
+      ),
+    ).toMatchObject({ status: 'running', runningCount: 2 })
+    expect(
+      computeTabActivity(
+        {
+          fleet: [],
+          active_mandates: [],
+          needs_you: [{ request_id: 'r-g', project_id: '__global__', status: 'pending' } as never],
+        },
+        {},
+        new Set(),
+        { global: true },
+      ),
+    ).toMatchObject({ status: 'waiting_ask', askCount: 1 })
+    expect(formatTabTitle('Demo', 'waiting_ask', 0, { mobile: false })).toBe('Demo')
+    expect(formatTabTitle('Demo', 'running', 2, { mobile: false })).toBe('Demo')
+    expect(formatTabTitle('Demo', 'failed', 0, { mobile: false })).toBe('Demo')
+    expect(formatTabTitle('Demo', 'completed_unread', 0, { mobile: false })).toBe('Demo')
+    expect(formatTabTitle('Demo', 'idle', 0, { mobile: true })).toBe('Demo')
+    expect(formatTabTitle('Demo', 'waiting_ask', 0, { mobile: true })).toBe('◉ Demo')
+    expect(formatTabTitle('Demo', 'running', 2, { mobile: true })).toBe('● Demo')
+    expect(formatTabTitle('Demo', 'failed', 0, { mobile: true })).toBe('✕ Demo')
+    expect(formatTabTitle('Demo', 'completed_unread', 0, { mobile: true })).toBe('✓ Demo')
 
     const leaf = makeLeaf([chatTabPath('fg')], chatTabPath('fg'))
     useStore.setState({ paneLayout: leaf, activePaneId: leaf.id, projectDirectoryOpen: false })
@@ -929,14 +1003,19 @@ it('shows project-scoped 4-state tab title and favicon badge, flashes in backgro
     act(() => useSummaries.setState({ 's-p2': { execution_state: 'running', project_id: 'p2' } }))
     expect(document.title).toBe('Proj1')
 
-    // Background completion triggers [已完成] prefix, blue favicon badge, and 8s 1s-interval flash.
+    // Background completion keeps title clean, shows green favicon badge (#16a268), and flashes favicon in background.
+    fillStyles.length = 0
     act(() => useSummaries.setState({ 's-p1': { execution_state: 'idle', completed_unread: true, project_id: 'p1' } }))
-    expect(document.title).toBe('[已完成] Proj1')
+    expect(document.title).toBe('Proj1')
     expect(link.href).toContain('data:image/png;base64,badge-')
+    expect(link.href).toContain('#16a268')
+    const hrefOn = link.href
     act(() => { vi.advanceTimersByTime(1000) })
     expect(document.title).toBe('Proj1')
+    expect(link.href).not.toBe(hrefOn)
     act(() => { vi.advanceTimersByTime(1000) })
-    expect(document.title).toBe('[已完成] Proj1')
+    expect(document.title).toBe('Proj1')
+    expect(link.href).toContain('#16a268')
 
     // Returning focus stops flashing and clears the tab alarm.
     focus.mockReturnValue(true)
@@ -944,11 +1023,30 @@ it('shows project-scoped 4-state tab title and favicon badge, flashes in backgro
     expect(document.title).toBe('Proj1')
     expect(link.href).toMatch(/favicon\.png$/)
 
-    // Completion on the currently viewed foreground session is completely silent.
+    // Running uses blue favicon badge (#3889ec) without mutating document.title; foreground completion stays quiet.
     act(() => useSummaries.setState({ fg: { execution_state: 'running', project_id: 'p1' } }))
-    expect(document.title).toBe('(运行中 1) Proj1')
+    expect(document.title).toBe('Proj1')
+    expect(link.href).toContain('#3889ec')
     act(() => useSummaries.setState({ fg: { execution_state: 'idle', completed_unread: true, project_id: 'p1' } }))
     expect(document.title).toBe('Proj1')
+    expect(link.href).toMatch(/favicon\.png$/)
+
+    // Mobile browsers (e.g. Android Edge/Chrome) fall back to concise static title symbols.
+    const uaSpy = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
+      'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 EdgA/131.0.0.0',
+    )
+    try {
+      const { isMobileBrowser } = await import('./WorkspaceIdentity')
+      expect(isMobileBrowser()).toBe(true)
+      expect(isMobileBrowser('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edg/131.0.0.0')).toBe(false)
+      act(() => useSummaries.setState({ 's-p1-mob': { execution_state: 'running', project_id: 'p1' } }))
+      await act(async () => root.render(createElement(WorkspaceIdentity, { title: 'Proj1', projectIds: ['p1'] })))
+      expect(document.title).toBe('● Proj1')
+      act(() => useSummaries.setState({ 's-p1-mob': { execution_state: 'idle', completed_unread: true, project_id: 'p1' } }))
+      expect(document.title).toBe('✓ Proj1')
+    } finally {
+      uaSpy.mockRestore()
+    }
   } finally {
     act(() => root.render(null))
     createEl.mockRestore()
@@ -960,5 +1058,76 @@ it('shows project-scoped 4-state tab title and favicon badge, flashes in backgro
     useNotificationPrefs.setState(getNotificationPrefs())
     link.remove()
     vi.useRealTimers()
+  }
+})
+
+it('enforces strict mutual exclusivity across knowledge, sessions, sidebar extensions, tab views, and overlays', async () => {
+  const { useActivityController } = await import('./useActivityController')
+  const { useProjectTerminal } = await import('../lib/project-terminal-state')
+  const leaf = makeLeaf(['inbox/a.md'], 'inbox/a.md')
+  useStore.setState({
+    paneLayout: leaf,
+    activePaneId: leaf.id,
+    sidebarOpen: true,
+    sidebarPanel: 'knowledge',
+    projectDirectoryOpen: false,
+    settingsOpen: false,
+    zenMode: false,
+  })
+  useProjectTerminal.setState({ open: false })
+  window.history.replaceState(null, '', '/p/demo/')
+
+  let latest!: ReturnType<typeof useActivityController>
+  function Harness() {
+    latest = useActivityController(['ext:task-admin/board'], undefined, ['ext:project-admin/files'])
+    return null
+  }
+  const el = document.createElement('div')
+  const root = createRoot(el)
+  try {
+    act(() => root.render(createElement(Harness)))
+    expect(latest.activeActivityId).toBe('knowledge')
+
+    // Open project files sidebar -> knowledge replaced, only files active.
+    act(() => latest.toggleActivity('ext:project-admin/files', 'ext:project-admin/files'))
+    expect(useStore.getState()).toMatchObject({ sidebarOpen: true, sidebarPanel: 'ext:project-admin/files' })
+    expect(latest.activeActivityId).toBe('ext:project-admin/files')
+
+    // Switch back to knowledge via hash-backed sidebar panel -> clears #ext hash and hides files.
+    window.history.replaceState(null, '', '/p/demo/#ext/project-admin/files')
+    act(() => latest.toggleActivity('knowledge', 'builtin:knowledge'))
+    expect(useStore.getState()).toMatchObject({ sidebarOpen: true, sidebarPanel: 'knowledge' })
+    expect(location.hash).toBe('')
+    expect(latest.activeActivityId).toBe('knowledge')
+
+    // Even if multiple overlays are open programmatically, clicking sidebar extension clears all of them.
+    act(() => {
+      useProjectTerminal.setState({ open: true })
+      useStore.setState({ settingsOpen: true, projectDirectoryOpen: true })
+    })
+    act(() => latest.toggleActivity('ext:project-admin/files', 'ext:project-admin/files'))
+    expect(useProjectTerminal.getState().open).toBe(false)
+    expect(useStore.getState()).toMatchObject({
+      settingsOpen: false,
+      projectDirectoryOpen: false,
+      sidebarOpen: true,
+      sidebarPanel: 'ext:project-admin/files',
+    })
+    expect(latest.activeActivityId).toBe('ext:project-admin/files')
+
+    // Opening a tab-slotted view closes the sidebar panel.
+    act(() => latest.toggleActivity('ext:task-admin/board', 'ext:task-admin/board'))
+    expect(useStore.getState().sidebarOpen).toBe(false)
+
+    // Switch to sessions and toggle off -> zero active icons.
+    act(() => latest.toggleActivity('sessions', 'builtin:sessions'))
+    expect(useStore.getState()).toMatchObject({ sidebarOpen: true, sidebarPanel: 'sessions' })
+    expect(latest.activeActivityId).toBe('sessions')
+    act(() => latest.toggleActivity('sessions', 'builtin:sessions'))
+    expect(useStore.getState().sidebarOpen).toBe(false)
+    expect(latest.activeActivityId).toBeNull()
+  } finally {
+    act(() => root.render(null))
+    useProjectTerminal.setState({ open: false })
   }
 })

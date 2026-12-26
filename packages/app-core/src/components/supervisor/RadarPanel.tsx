@@ -11,6 +11,7 @@ import type {
   SupervisorProject,
 } from '@zennotes/bridge-contract/supervisor'
 import { Choices, Empty, meta as joinMeta, projectLabel, usePlane } from './controls'
+import { CopyButton } from '../CopyButton'
 import { Sources } from './Sources'
 import { post, RequestError, useRead, type RunAction } from './feed'
 import { pipelineBase } from './pipelines'
@@ -39,6 +40,7 @@ export function UpgradePreview({ prompt }: { prompt: ApprovalCard['prompt'] }) {
     <div className="space-y-2 text-xs">
       <div className={line}>
         <strong>{prompt.source_id}</strong>
+        <CopyButton value={prompt.source_id} label="source_id" />
         <span className={badge}>{joinMeta(tr('supervisor.risk'), prompt.risk_tier)}</span>
       </div>
       {(['collector.yaml', 'parser.py'] as const).map((filename) => {
@@ -81,13 +83,23 @@ function Report({ path, fleet }: { path: string; fleet: SupervisorProject[] }) {
   const project = fleet.find((p) => path.startsWith(`${p.project_root}/.maxa/research/`))
   const api = project && pipelineBase(project)
   const file = path.split('/').pop()
-  if (!api || !file || !/^[\w-]+\.md$/.test(file)) return <code className={meta}>{path}</code>
+  if (!api || !file || !/^[\w-]+\.md$/.test(file)) {
+    return (
+      <div className="inline-flex items-center gap-1">
+        <code className={meta}>{path}</code>
+        <CopyButton value={path} label="研报路径" />
+      </div>
+    )
+  }
   const url = `${api}/notes/read?${new URLSearchParams({ path: `research/${file}` })}`
   return (
     <div>
-      <button className="text-accent underline" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {tr('supervisor.viewReport')} {file}
-      </button>
+      <div className="inline-flex items-center gap-1">
+        <button className="text-accent underline" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {tr('supervisor.viewReport')} {file}
+        </button>
+        <CopyButton value={path} label="研报路径" />
+      </div>
       {open && <ReportPreview url={url} />}
     </div>
   )
@@ -112,7 +124,7 @@ function Lead({ base, run, lead, fleet }: Controls & { lead: RadarLead; fleet: S
   const researchId = lead.deep_research_id || launch?.deep_research_id
   const { busy, project, data } = usePlane()
   const cleanup = useCleanup()
-  const [receipt, setReceipt] = useState('')
+  const [receipt, setReceipt] = useState<{ msg: string; path: string } | null>(null)
   const quota = data.agy_quota?.deep_research
   const capped = quota && (quota.monthly_used >= quota.monthly_limit || quota.daily_used >= quota.daily_limit)
   function feedback(verdict: RadarFeedback) {
@@ -139,6 +151,8 @@ function Lead({ base, run, lead, fleet }: Controls & { lead: RadarLead; fleet: S
       <Score lead={lead} />
       <div className={line}>
         <span className={meta}>{joinMeta(lead.source_id, lead.status)}</span>
+        <CopyButton value={lead.id} label="lead_id" text="lead_id" />
+        <CopyButton value={lead.source_id} label="source_id" />
         <SourceLink title={lead.payload.title} url={lead.payload.url} />
       </div>
       {typeof lead.payload.summary === 'string' && <p>{lead.payload.summary}</p>}
@@ -161,7 +175,7 @@ function Lead({ base, run, lead, fleet }: Controls & { lead: RadarLead; fleet: S
                 project_id: project?.project_id,
               })
               const msg = (result.duplicate ? (""+tr('supervisor.existing')+" ") : (""+tr('supervisor.recorded')+" ")) + result.written_path
-              setReceipt(msg)
+              setReceipt({ msg, path: result.written_path })
               return msg
             })
           }
@@ -169,8 +183,9 @@ function Lead({ base, run, lead, fleet }: Controls & { lead: RadarLead; fleet: S
           {project ? (""+tr('supervisor.collect')+" ") + project.zennotes_slug + '/.maxa/inbox/' : tr('supervisor.sendToInbox')}
         </button>
         {researchId ? (
-          <span className={meta}>
-            Deep Research · {lead.deep_research_status || launch?.status || '—'} · {researchId}
+          <span className={`${meta} inline-flex items-center gap-1`}>
+            <span>Deep Research · {lead.deep_research_status || launch?.status || '—'} · {researchId}</span>
+            <CopyButton value={researchId} label="deep_research_id" />
           </span>
         ) : (
           <button disabled={busy || capped} onClick={research}>
@@ -209,7 +224,12 @@ function Lead({ base, run, lead, fleet }: Controls & { lead: RadarLead; fleet: S
         </details>
         {cleanup.dialog}
       </div>
-      {receipt && <code>{receipt}</code>}
+      {receipt && (
+        <div className="inline-flex items-center gap-1">
+          <code>{receipt.msg}</code>
+          <CopyButton value={receipt.path} label="入箱路径" />
+        </div>
+      )}
       {lead.deep_research_report_path && <Report path={lead.deep_research_report_path} fleet={fleet} />}
     </li>
   )

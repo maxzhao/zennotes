@@ -4,8 +4,9 @@ import { SCHEDULE_TAB_PATH } from '@shared/schedule'
 import { editPreferences, usePreferences } from '../lib/server-preferences'
 import { useStore } from '../store'
 import { allLeaves, findLeaf } from '../lib/pane-layout'
-import { useProjectTerminal } from '../lib/project-terminal-state'
-import { closeKnowledgeForExternalNavigation, isNonKnowledgeTabPath } from '../lib/knowledge-panel'
+import { isTerminalTabPath, registerTerminalTabOpener, useProjectTerminal } from '../lib/project-terminal-state'
+import { closeKnowledgeForExternalNavigation, isNonKnowledgeTabPath, type SidebarPanelId } from '../lib/knowledge-panel'
+import { replaceExtensionHash } from '../lib/extension-path'
 import { focus } from './sessions/navigation'
 import { openExtensionView } from './ExtensionHost'
 
@@ -19,6 +20,7 @@ export interface Activity {
 export function useActivityController(
   paths: string[],
   directorySessions?: [boolean, (open: boolean) => void],
+  sidebarExtensionIds: SidebarPanelId[] = [],
 ) {
   const path = useStore((s) => findLeaf(s.paneLayout, s.activePaneId)?.activeTab)
   const projects = useStore((s) => s.projectDirectoryOpen)
@@ -38,8 +40,29 @@ export function useActivityController(
         : projects
           ? 'directory'
           : panel
-  const view = path === APPROVALS_TAB_PATH ? 'notifications' : path && paths.includes(path) ? path : null
+  const view =
+    path === APPROVALS_TAB_PATH
+      ? 'notifications'
+      : isTerminalTabPath(path)
+        ? 'terminal'
+        : path && paths.includes(path)
+          ? path
+          : null
   const activeActivityId = overlay ?? (dismissed === path ? null : view)
+
+  useLayoutEffect(() => {
+    registerTerminalTabOpener((tabPath) => {
+      closeKnowledgeForExternalNavigation()
+      focus(tabPath)
+    })
+  }, [])
+
+  // Close terminal popover whenever the terminal icon loses active state.
+  useLayoutEffect(() => {
+    if (terminal && activeActivityId !== 'terminal') {
+      useProjectTerminal.getState().setOpen(false)
+    }
+  }, [terminal, activeActivityId])
 
   useLayoutEffect(() => {
     if (path && isNonKnowledgeTabPath(path) && !directorySessions && useStore.getState().sidebarOpen) {
@@ -60,9 +83,16 @@ export function useActivityController(
     if (target) focus(target)
     else setDismissed(path ?? null)
   }
-  function setPanel(sidebarPanel: 'knowledge' | 'sessions', sidebarOpen: boolean) {
+  function setPanel(sidebarPanel: SidebarPanelId, sidebarOpen: boolean) {
     if (directorySessions) directorySessions[1](sidebarOpen)
-    else useStore.setState({ sidebarOpen, sidebarPanel })
+    else {
+      if (location.hash.startsWith('#ext/')) {
+        const expected = sidebarOpen && sidebarPanel.startsWith('ext:') ? `#ext/${sidebarPanel.slice(4)}` : ''
+        const hashBase = location.hash.split('?')[0]
+        if (!expected || hashBase !== expected) replaceExtensionHash(expected)
+      }
+      useStore.setState({ sidebarOpen, sidebarPanel })
+    }
   }
   const items = new Map<string, Activity>()
   function register(activity: Activity) {
@@ -82,7 +112,7 @@ export function useActivityController(
   })
   register({
     id: 'terminal',
-    kind: 'sidebar',
+    kind: 'popover',
     open: () => useProjectTerminal.getState().setOpen(true),
     close: () => useProjectTerminal.getState().setOpen(false),
   })
@@ -92,7 +122,7 @@ export function useActivityController(
     open: () => setNotifications(true),
     close: () => (notifications ? setNotifications(false) : returnToWork()),
   })
-  for (const id of ['knowledge', 'sessions'] as const)
+  for (const id of ['knowledge', 'sessions', ...sidebarExtensionIds] as SidebarPanelId[])
     register({ id, kind: 'sidebar', open: () => setPanel(id, true), close: () => setPanel(id, false) })
   for (const id of paths)
     register({
@@ -122,9 +152,19 @@ export function useActivityController(
         closeKnowledgeForExternalNavigation()
       else items.get(overlay)?.close()
     }
+    // Enforce strict mutual exclusivity even if multiple overlays/sidebars were opened programmatically.
+    if (next.kind === 'sidebar' && id !== 'terminal') {
+      if (terminal) useProjectTerminal.getState().setOpen(false)
+      if (projects) useStore.setState({ projectDirectoryOpen: false })
+      if (settings) useStore.getState().setSettingsOpen(false)
+      if (notifications) setNotifications(false)
+    } else if (next.kind === 'view' && panel && !directorySessions && useStore.getState().sidebarOpen) {
+      closeKnowledgeForExternalNavigation()
+      if (useStore.getState().sidebarOpen) useStore.setState({ sidebarOpen: false })
+    }
     setDismissed(null)
     next.open()
   }
   const bind = (id: string) => ({ active: id === activeActivityId, onClick: () => toggleActivity(id) })
-  return { activeActivityId, toggleActivity, bind, notifications, setNotifications }
+  return { activeActivityId, toggleActivity, bind, notifications, setNotifications, terminalOpen: terminal }
 }

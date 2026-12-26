@@ -22,6 +22,7 @@ import type {
 import type { WorkflowStatus } from '@shared/workflows/types'
 import { ContextMenu } from '../ContextMenu'
 import type { ContextMenuItem } from '../ContextMenu'
+import { CopyButton } from '../CopyButton'
 import { Button, IconButton } from '../ui/Button'
 import { PlusIcon } from '../icons'
 import { WorkflowStatusToggle } from './WorkflowStatusToggle'
@@ -243,7 +244,7 @@ export function WorkflowListPane({
                 onDoubleClick={() => onOpen(index)}
                 onContextMenu={(event) => openRowMenu(event, index, row.id)}
                 className={[
-                  'cursor-pointer border-l-2 px-3 py-2 transition-colors',
+                  'group cursor-pointer border-l-2 px-3 py-2 transition-colors',
                   row.selected
                     ? 'border-accent bg-accent/10'
                     : 'border-transparent hover:bg-paper-200/50',
@@ -251,9 +252,14 @@ export function WorkflowListPane({
                 ].join(' ')}
               >
                 <div className="flex items-center gap-1.5">
-                  <span className="min-w-0 truncate text-sm font-medium text-ink-900">
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink-900">
                     {row.name}
                   </span>
+                  <CopyButton
+                    value={row.id}
+                    label="工作流 ID"
+                    className="inline-flex shrink-0 items-center rounded p-0.5 text-ink-400 opacity-0 transition-opacity hover:bg-paper-200/80 hover:text-ink-900 group-hover:opacity-100 group-focus-within:opacity-100"
+                  />
                   {row.editing !== null && (
                     <span
                       title={

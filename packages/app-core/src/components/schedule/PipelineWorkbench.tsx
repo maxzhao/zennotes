@@ -7,6 +7,7 @@ import {
   type PipelineSummaryDTO,
 } from '@zennotes/bridge-contract/pipelines'
 import type { ScheduleSnapshot } from '@shared/schedule'
+import { CopyButton } from '../CopyButton'
 import { PipelineCanvas } from './PipelineCanvas'
 
 interface Props {
@@ -68,6 +69,12 @@ export function PipelineWorkbench(props: Props): JSX.Element {
             ))}
           </select>
         </label>
+        {selected && (
+          <>
+            <CopyButton value={selected.slug} label="pipeline slug" text="slug" />
+            <CopyButton value={`pipelines/${selected.slug}.md`} label="流水线路径" text="路径" />
+          </>
+        )}
         {error ? (
           <span role="alert">无法加载流水线：{error}</span>
         ) : !loaded ? (

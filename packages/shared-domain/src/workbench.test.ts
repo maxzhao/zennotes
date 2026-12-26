@@ -10,7 +10,8 @@ it('binds code tabs to the exact checkout, path and line without path traversal'
   const target = { project_id: 'p', checkout: '/dev/测试', path: 'src/a#?.ts', line: 9 }
   expect(parseProjectTab(projectTab(target))).toEqual(target)
   expect(projectTab({ ...target, checkout: '/main' })).not.toBe(projectTab(target))
-  expect(parseProjectTab(projectTab({ ...target, path: '../outside' }))).toBeNull()
+  expect(() => projectTab({ ...target, path: '../outside' })).toThrow('Forbidden project file path')
+  expect(parseProjectTab('zen://project-file/p/%2Fdev%2F%E6%B5%8B%E8%AF%95/..%2Foutside')).toBeNull()
 })
 it('keeps every recipe argument separate rather than concatenating shell text', () => {
   const argv = ['two words', 'a;b', '$HOME']

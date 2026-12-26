@@ -5,7 +5,7 @@ import { create } from 'zustand'
 import type { WorkspaceNotice } from '@zennotes/bridge-contract/web-chat'
 import { currentChat, useChatLayout, clearChatLayout } from './layout'
 import { useStore } from '../../store'
-import { openApprovals, openChatTab } from './navigation'
+import { consumePendingSessionJump, openApprovals, openChatTab } from './navigation'
 import { askKey, markSeen, useSummaries, observeNotices, resetSummaries, useSettled } from './summary'
 
 const preference = 'zen:desktop-notifications'
@@ -224,6 +224,7 @@ export function useWorkspaceNotices() {
       )
         update()
     })
+    consumePendingSessionJump()
     update()
     window.addEventListener('focus', update)
     document.addEventListener('visibilitychange', update)
@@ -314,7 +315,7 @@ export function DesktopPreference() {
           标签页状态显示
         </label>
         <p className="pl-6 text-xs text-ink-500">
-          在浏览器标签标题前缀与图标右下角角标中显示当前项目的待拍板、运行中与完成/失败未读状态。
+          在浏览器标签图标右下角角标中显示当前项目的待拍板、运行中与完成/失败未读状态，与会话状态圆点一致。
         </p>
         <label className="flex items-center gap-2 pl-6">
           <input
@@ -323,10 +324,10 @@ export function DesktopPreference() {
             disabled={!prefs.tabStatus}
             onChange={(e) => updateNotificationPref('tabFlash', e.target.checked)}
           />
-          后台完成时标签标题闪烁
+          后台完成时标签图标闪烁
         </label>
         <p className="pl-12 text-xs text-ink-500">
-          标签页处于后台或失焦时，待拍板与完成/失败会在前 8 秒按 1 秒间隔闪烁提醒，切回聚焦后自动停止。
+          标签页处于后台或失焦时，待拍板与完成/失败图标会在前 8 秒按 1 秒间隔闪烁提醒，切回聚焦后自动停止。
         </p>
       </div>
 

@@ -1,16 +1,21 @@
+.zn-sessions {
+  background: transparent;
+}
 .zn-session-row {
   display: flex;
   align-items: center;
   gap: 0.25rem;
-  padding: 0.625rem 0.375rem 0.625rem 0.625rem;
-  border-radius: 0.625rem;
-  min-height: 54px;
+  padding: 0.5rem 0.375rem 0.5rem 0.5rem;
+  border-radius: 0.5rem;
+  min-height: 50px;
+  font-size: 0.875rem;
 }
 .zn-session-row:hover {
-  background: rgb(var(--z-paper-200));
+  background: rgb(var(--z-bg-2) / 0.7);
 }
 .zn-session-row[data-selected='true'] {
-  @apply bg-paper-300/80 text-ink-900;
+  background: rgb(var(--z-bg-3) / 0.7);
+  color: rgb(var(--z-fg));
 }
 .zn-session-dot {
   width: 8px;
@@ -287,6 +292,10 @@
 .zn-chat-message[data-user='true']:first-child {
   margin-top: 0.5rem;
 }
+.zn-chat-message[data-optimistic] {
+  opacity: 0.82;
+  transition: opacity 150ms ease;
+}
 .zn-chat[data-user-accent='tint'] .zn-chat-message[data-user='true'] {
   border-color: color-mix(in srgb, rgb(var(--z-accent)) 22%, transparent);
   border-left-width: 1px;
@@ -527,6 +536,29 @@
 .zn-member-dialog::backdrop {
   background: rgb(0 0 0 / 0.35);
 }
+.zn-chat-header-main:not(:hover):not(:focus-within) .zn-hover-copy-btn,
+.zn-meeting-seat:not(:hover):not(:focus-within) .zn-seat-hover-action {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+.zn-card-hover-action,
+.zn-preview-copy-btn {
+  transition: opacity 140ms ease;
+}
+@media (hover: hover) {
+  .zn-session-card:not(:hover):not(:focus-within) .zn-card-hover-action,
+  .zn-preview-header:not(:hover):not(:focus-within) .zn-preview-copy-btn {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
 .zn-meeting-seat {
   @apply relative mb-1 flex items-center rounded-lg border border-transparent hover:bg-paper-200;
 }
@@ -709,6 +741,31 @@
 .zn-code-line-highlight {
   background: color-mix(in srgb, rgb(var(--z-accent)) 14%, transparent);
   box-shadow: inset 3px 0 0 rgb(var(--z-accent));
+}
+@keyframes zn-chat-jump-flash {
+  0% {
+    background-color: color-mix(in srgb, rgb(var(--z-accent)) 22%, transparent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, rgb(var(--z-accent)) 65%, transparent);
+  }
+  70% {
+    background-color: color-mix(in srgb, rgb(var(--z-accent)) 10%, transparent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, rgb(var(--z-accent)) 35%, transparent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 2px transparent;
+  }
+}
+.zn-chat-jump-highlight {
+  border-radius: 0.75rem;
+  outline: 2px solid color-mix(in srgb, rgb(var(--z-accent)) 55%, transparent);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .zn-chat-jump-highlight {
+    outline: none;
+    animation: zn-chat-jump-flash 2.4s ease-out forwards;
+  }
 }
 .zn-code-ln {
   width: 3.5rem;

@@ -54,9 +54,11 @@ export interface WorktreeBusy {
   checkout?: string
   status?: string
 }
+export type SessionProtectionReason = 'active_project_topic_binding'
 export interface WebSession extends SessionSignals {
   session_key: string
   protected?: boolean
+  protection_reason?: SessionProtectionReason | null
   title: string
   display_title?: string
   project_id: string
@@ -138,6 +140,8 @@ export interface MeetingSeat {
   role: string
   seatKind: 'manager' | 'member' | 'departed'
   displayName?: string
+  title?: string
+  taskTitle?: string | null
   childSaveId?: string | null
   contextPercent?: number | null
   turnsTaken?: number
@@ -161,6 +165,7 @@ export interface MeetingGroup {
 }
 export interface ChildActivity {
   id: string
+  parentCallId?: string | null
   role?: string
   title?: string
   status?: string
@@ -179,7 +184,6 @@ export interface ChildActivity {
   minutesPath?: string | null
 }
 export interface ChildActivityUpdate extends Partial<ChildActivity> {
-  parentCallId?: string | null
   meetingSaveId?: string | null
   childId?: string
   recentSteps?: (TurnTraceStep | LiveToolNode)[]
@@ -199,6 +203,7 @@ export interface SessionTreeNode {
   displayName?: string
   icon?: string
   title?: string
+  taskTitle?: string | null
   backend?: SessionBackendInfo
   status?: string
   currentTool?: string | null
@@ -414,6 +419,7 @@ export type ChatEvent = { sessionKey: string; seq: number } & (
       hasEarlier?: boolean
       oldestCycle?: number | null
       saveIdChain?: string[]
+      executionState?: ExecutionState
       loopActive?: boolean
       liveTools?: LiveToolNode[]
       pendingAsk?: ChatAsk | WorkerAsk

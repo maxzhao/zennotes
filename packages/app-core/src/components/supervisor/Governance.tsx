@@ -6,6 +6,7 @@ import type { PipelineDetailDTO } from '@zennotes/bridge-contract/pipelines'
 import { confirmApp } from '../../lib/confirm-requests'
 import { enc, post, useRead } from './feed'
 import { appendNote, pipelineBase, type PipelineState } from './pipelines'
+import { CopyButton } from '../CopyButton'
 import { meta, newThread, projectLabel, sendMessage, usePlane } from './controls'
 
 export const tiers = ['observe', 'supervised', 'autonomous'] as const
@@ -56,6 +57,8 @@ export function TreeStatus({ tree: c }: { tree: Checkout }) {
   return (
     <div className="sv-row">
       <strong title={c.path}>{meta(c.label, c.branch)}</strong>
+      <CopyButton value={c.path} label="工作树路径" />
+      <CopyButton value={c.branch} label="分支名" />
       <small>
         {meta(
           c.available ? `↑${c.ahead} ↓${c.behind} · ${c.dirty ? tr('supervisor.modified') : tr('supervisor.clean')}` : c.error,
@@ -98,7 +101,10 @@ export function Phase({ p, item, detail = false }: { p: SupervisorProject; item:
   const phases = data?.phases ?? []
   return (
     <div>
-      <strong>{meta(item.title, item.status, item.phase, tr('supervisor.unresolvedComments0', {0: item.comments ?? '—'}))}</strong>
+      <div className="inline-flex items-center gap-1">
+        <strong>{meta(item.title, item.status, item.phase, tr('supervisor.unresolvedComments0', {0: item.comments ?? '—'}))}</strong>
+        <CopyButton value={item.slug} label="pipeline slug" />
+      </div>
       <StepTrack step={phases.findIndex((n) => n.id === data?.current_phase_id) + 1} total={phases.length} />
       {detail && (
         <>

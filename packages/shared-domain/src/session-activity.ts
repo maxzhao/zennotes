@@ -51,6 +51,11 @@ export function mergeSeats(current: MeetingSeat[], updates: SeatUpdate[]) {
     if (seat.contextPercent == null && old?.contextPercent != null) {
       next.contextPercent = old.contextPercent
     }
+    const nextStatus = next.status || 'idle'
+    const seatActive = ['thinking', 'running', 'running_tool', 'speaking', 'tool', 'tool_call', 'calling_tool', 'waiting_ask', 'waiting_input'].includes(nextStatus)
+    if (!seatActive && !Object.hasOwn(seat, 'taskTitle')) {
+      delete next.taskTitle
+    }
     if (memberId !== undefined) next.memberId = memberId
     if (display_name !== undefined) next.displayName = seat.displayName ?? display_name
     if (save_id !== undefined) next.childSaveId = seat.childSaveId ?? save_id
@@ -92,7 +97,7 @@ export function activeChild(status?: string) {
   )
 }
 export function childActivityId(item: ChildActivityUpdate) {
-  return item.parentCallId || item.meetingSaveId || item.childSaveId || item.id || item.childId
+  return item.meetingSaveId || item.childSaveId || item.parentCallId || item.id || item.childId
 }
 export function normalizeChild(item: ChildActivityUpdate): ChildActivity | undefined {
   const id = childActivityId(item)
@@ -114,6 +119,7 @@ export function normalizeChild(item: ChildActivityUpdate): ChildActivity | undef
   }
   return {
     id,
+    parentCallId: item.parentCallId,
     role: item.role,
     title: item.title || item.meetingType,
     kind: meeting ? 'meeting' : item.kind,
@@ -141,10 +147,25 @@ export function normalizeChild(item: ChildActivityUpdate): ChildActivity | undef
 // into the parent timeline, even if a producer includes internal trace fields.
 export function mergeChildren(existing: ChildActivity[], updates: ChildActivity[]) {
   const children = new Map(existing.map((child) => [child.id, child]))
+  const findExistingKey = (item: ChildActivity): string => {
+    if (children.has(item.id)) return item.id
+    if (item.childSaveId) {
+      for (const [k, v] of children) {
+        if (v.childSaveId === item.childSaveId) return k
+      }
+    }
+    const callId = item.parentCallId || item.id
+    if (callId) {
+      for (const [k, v] of children) {
+        if (v.parentCallId === callId || k === callId) return k
+      }
+    }
+    return item.id
+  }
   for (const item of updates) {
-    const id = item?.id
-    if (!id) continue
-    const old = children.get(id)
+    if (!item?.id) continue
+    const key = findExistingKey(item)
+    const old = children.get(key)
     const steps = publicSteps(old?.steps)
     for (const step of publicSteps(item.steps)) {
       const index = steps.findIndex((previous) =>
@@ -161,8 +182,9 @@ export function mergeChildren(existing: ChildActivity[], updates: ChildActivity[
     const startedAt = item.startedAt ?? old?.startedAt ?? Date.now()
     const elapsedMs =
       item.elapsedMs ?? (activeChild(status) ? old?.elapsedMs : Math.max(0, Date.now() - startedAt))
-    children.set(id, {
-      id,
+    children.set(key, {
+      id: key,
+      parentCallId: item.parentCallId ?? old?.parentCallId,
       startedAt,
       elapsedMs,
       status,

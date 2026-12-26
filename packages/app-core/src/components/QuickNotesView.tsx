@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isQuickNotesViewActive, useStore } from '../store'
 import { ArrowUpRightIcon, PlusIcon, ZapIcon } from './icons'
+import { CopyButton } from './CopyButton'
 import { CollectionViewHeader } from './CollectionViewHeader'
 import { resolveQuickNoteTitle } from '../lib/quick-note-title'
 import { advanceSequence, getKeymapBinding, matchesSequenceToken } from '../lib/keymaps'
@@ -270,6 +271,7 @@ export function QuickNotesView(): JSX.Element {
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5 self-center opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+                      <CopyButton value={note.path} label="笔记路径" />
                       <button
                         type="button"
                         onClick={(e) => {

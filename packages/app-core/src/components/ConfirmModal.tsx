@@ -6,17 +6,21 @@ export interface ConfirmOptions {
   title: string
   description?: string
   confirmLabel?: string
+  alternateLabel?: string
   cancelLabel?: string
   danger?: boolean
+  alternateDanger?: boolean
 }
 
 export function ConfirmModal({
   options,
   onConfirm,
+  onAlternate,
   onCancel
 }: {
   options: ConfirmOptions
   onConfirm: () => void
+  onAlternate?: () => void
   onCancel: () => void
 }): JSX.Element {
   // Modal owns Escape (→ cancel); we only add Enter (→ confirm) here.
@@ -44,6 +48,11 @@ export function ConfirmModal({
         <Button variant="secondary" onClick={onCancel}>
           {options.cancelLabel ?? 'Cancel'}
         </Button>
+        {options.alternateLabel && onAlternate && (
+          <Button variant={options.alternateDanger ? 'danger' : 'secondary'} onClick={onAlternate}>
+            {options.alternateLabel}
+          </Button>
+        )}
         <Button variant={options.danger ? 'danger' : 'primary'} onClick={onConfirm}>
           {options.confirmLabel ?? 'Confirm'}
         </Button>

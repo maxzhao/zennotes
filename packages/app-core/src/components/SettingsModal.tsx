@@ -336,7 +336,126 @@ const preferenceKeys: Record<string,string> = {
   "theme-tweaks":"themeTweaks",
   "theme-variant": "themeId",
   "activity-bar-style": "activityBarStyle",
-  "activity-bar-size": "activityBarSize"
+  "activity-bar-size": "activityBarSize",
+  "project-files-exclude-patterns": "projectFilesExcludePatterns"
+}
+
+export const DEFAULT_PROJECT_FILES_EXCLUDE_PATTERNS = [
+  "node_modules/",
+  ".pnp.*",
+  ".venv/",
+  "venv/",
+  "__pycache__/",
+  "*.py[cod]",
+  "dist/",
+  "build/",
+  "out/",
+  "target/",
+  ".next/",
+  ".nuxt/",
+  ".output/",
+  ".svelte-kit/",
+  ".turbo/",
+  "coverage/",
+  "htmlcov/",
+  ".cache/",
+  ".pytest_cache/",
+  ".mypy_cache/",
+  ".ruff_cache/",
+  ".tox/",
+  ".nox/",
+  ".godot/",
+  ".import/",
+  ".DS_Store",
+  "Thumbs.db",
+  "*.swp",
+  "*~",
+].join("\n");
+
+function ProjectFilesExcludeSettings(): JSX.Element {
+  const scope = useContext(PreferenceScope);
+  const raw = usePreferences((s) =>
+    scope === "project"
+      ? s.effective.projectFilesExcludePatterns
+      : s.global.projectFilesExcludePatterns
+  );
+  const overridden = usePreferences(
+    (s) =>
+      scope === "project" &&
+      Object.hasOwn(s.overrides, "projectFilesExcludePatterns")
+  );
+  const effectiveValue =
+    typeof raw === "string" ? raw : DEFAULT_PROJECT_FILES_EXCLUDE_PATTERNS;
+  const [draft, setDraft] = useState(effectiveValue);
+
+  useEffect(() => {
+    setDraft(effectiveValue);
+  }, [effectiveValue]);
+
+  const isDefault = draft === DEFAULT_PROJECT_FILES_EXCLUDE_PATTERNS;
+
+  return (
+    <div
+      className="space-y-3 px-5 py-4"
+      {...settingsSearchTargetProps("project-files-exclude-patterns")}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 basis-56">
+          <div className="text-sm font-medium text-ink-900">
+            非 Git 项目文件排除规则
+          </div>
+          <div className="mt-1 text-xs leading-5 text-ink-500">
+            仅对非 Git 项目生效（Git 仓库沿用 Git 跟踪文件）。支持 .gitignore 语法：
+            <code>#</code> 注释、<code>/</code> 根锚定、目录尾斜杠 <code>/</code> 与{" "}
+            <code>!</code> 否定规则；排除目录内容并保留子文件请用 <code>build/*</code>{" "}
+            搭配 <code>!build/keep.txt</code>。<code>.maxa</code>、<code>.git</code>{" "}
+            与敏感凭据文件始终强制隐藏。
+          </div>
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {scope === "project" && overridden && (
+            <Button
+              size="sm"
+              onClick={() => resetPreference("projectFilesExcludePatterns")}
+            >
+              恢复全局默认
+            </Button>
+          )}
+          <Button
+            size="sm"
+            disabled={isDefault}
+            onClick={() => {
+              setDraft(DEFAULT_PROJECT_FILES_EXCLUDE_PATTERNS);
+              editPreferences(
+                { projectFilesExcludePatterns: DEFAULT_PROJECT_FILES_EXCLUDE_PATTERNS },
+                scope
+              );
+            }}
+          >
+            恢复默认规则
+          </Button>
+        </div>
+      </div>
+      <textarea
+        aria-label="非 Git 项目文件排除规则"
+        value={draft}
+        onChange={(e) => {
+          const next = e.target.value;
+          setDraft(next);
+          editPreferences({ projectFilesExcludePatterns: next }, scope);
+        }}
+        spellCheck={false}
+        className="h-56 w-full resize-y rounded-xl border border-paper-300/70 bg-paper-50/80 px-3.5 py-3 font-mono text-xs leading-5 text-ink-900 outline-none placeholder:text-ink-400 focus:border-accent/45"
+        placeholder="node_modules/&#10;.venv/&#10;dist/"
+      />
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-500">
+        <span>
+          当前作用域：{scope === "project" ? (overridden ? "当前项目覆盖" : "继承全局默认") : "全局默认"}
+        </span>
+        <span>{draft.split(/\r?\n/).filter((l) => l.trim() && !l.trim().startsWith("#")).length} 条规则</span>
+      </div>
+    </div>
+  );
 }
 export function PreferenceRow({settingId,children}:{settingId?:string;children:React.ReactNode}) {
   const scope=useContext(PreferenceScope)
@@ -3025,6 +3144,22 @@ export function SettingsModal(): JSX.Element {
           ],
         },
         {
+          id: "project-files-exclude-patterns",
+          title: "非 Git 项目文件排除规则",
+          description: "配置非 Git 项目文件树在「项目」模式下的 .gitignore 排除规则",
+          keywords: [
+            "project",
+            "files",
+            "exclude",
+            "ignore",
+            "gitignore",
+            "non-git",
+            "排除",
+            "忽略",
+            "项目文件",
+          ],
+        },
+        {
           id: "default-view-mode",
           title: tr('settings.defaultViewMode'),
           description:
@@ -4063,6 +4198,24 @@ export function SettingsModal(): JSX.Element {
                     </div>
                   );
                 })()}
+              </Section>
+            </div>
+          ),
+        },
+        {
+          id: "project-files",
+          title: "项目文件",
+          description: "项目文件树在「项目」模式下的扫描与排除规则",
+          searchIds: ["project-files-exclude-patterns"],
+          content: (
+            <div className="space-y-6">
+              <Section
+                title="项目文件"
+                description="保存后立即同步到当前项目文件树；Git 仓库仍沿用 Git 跟踪文件清单。"
+              >
+                <PreferenceRow settingId="project-files-exclude-patterns">
+                  <ProjectFilesExcludeSettings />
+                </PreferenceRow>
               </Section>
             </div>
           ),

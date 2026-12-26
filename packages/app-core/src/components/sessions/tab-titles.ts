@@ -31,6 +31,7 @@ export function tabMetadata(payload: unknown) {
     const type = row.meetingType ?? row.meeting_type
     const icon = row.meetingIcon ?? row.meeting_icon
     const generation = row.handoffGeneration ?? row.handoff_generation
+    const saveId = row.leafSaveId ?? row.leaf_save_id ?? row.saveId
     const meta: SessionSummary = {}
     if (typeof role === 'string' && role) meta.role = role
     if (kind === 'meeting' || kind === 'single_role' || kind === 'chat')
@@ -39,6 +40,8 @@ export function tabMetadata(payload: unknown) {
     if (typeof icon === 'string') meta.meeting_icon = icon
     if (typeof generation === 'number' && Number.isSafeInteger(generation) && generation >= 1)
       meta.handoff_generation = generation
+    if (typeof saveId === 'string' && saveId.trim() && !saveId.trim().startsWith('pending:'))
+      meta.leaf_save_id = saveId.trim()
     if (Object.keys(meta).length) summaries[key] = { ...summaries[key], ...meta }
   }
   if (payload && typeof payload === 'object') {
@@ -78,6 +81,7 @@ export function saveTabMetadata(
       meetingType: summaries[session_key]?.meeting_type,
       meetingIcon: summaries[session_key]?.meeting_icon,
       handoffGeneration: summaries[session_key]?.handoff_generation,
+      leafSaveId: summaries[session_key]?.leaf_save_id,
     }))
     if (!items.length) localStorage.removeItem(storageKey())
     else localStorage.setItem(storageKey(), JSON.stringify({ items }))

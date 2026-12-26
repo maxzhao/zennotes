@@ -242,7 +242,18 @@ it('keeps the child card on commit, requests a public trace only on click, and n
   })
   const view = c.state.getState()
   expect(view.children).toHaveLength(0)
-  const items = view.messages[0].children!
+  expect(view.messages[0].children).toBeUndefined()
+  const items = [
+    {
+      id: 'abc:1',
+      parentCallId: 'child',
+      role: 'qa',
+      status: 'done',
+      childSaveId: 'abc:1',
+      steps,
+      stageTail: '检查完成',
+    },
+  ]
   act(() => root.render(h(ChildCards, { channel: c, items })))
   expect(host.textContent).toContain('子会话')
   expect(host.textContent).not.toContain('检查文件')

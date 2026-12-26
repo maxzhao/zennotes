@@ -31,6 +31,7 @@ import {
   when,
 } from './controls'
 import { enc, post } from './feed'
+import { CopyButton } from '../CopyButton'
 import { meetingResult, MinutesLink } from '../Meetings'
 import { Notes, Phase, Tier, tiers, TreeStatus } from './Governance'
 import { usePipelines, type PipelineState } from './pipelines'
@@ -48,12 +49,13 @@ function Inspector({
 }) {
   useLiveLocale()
 
-  const { base, run, busy, go } = usePlane()
+  const { base, data, run, busy, go } = usePlane()
   const [tab, setTab] = useState('logs')
   const detail = useResource<MandateRun>(runId ? `/runs/${enc(runId)}` : '')
   const r = p && detail.data?.project_id !== p.project_id ? undefined : detail.data
   const checkout = path ?? r?.checkout ?? p?.project_root
   const meeting = meetingResult(r)
+  const meetingOwner = p ?? (r?.project_id && r.project_id !== '__global__' ? data.fleet.find((x) => x.project_id === r.project_id) : undefined)
   const diff = useResource<{ diff_text: string; truncated: boolean; changed_files: string[] }>(
     tab === 'diff' && p && checkout ? `/projects/${enc(p.project_id)}/diff` : '',
     { checkout },
@@ -80,6 +82,12 @@ function Inspector({
                   r.duration_ms != null && `${r.duration_ms / 1000}s`,
                 )}
               </small>
+              <div className="sv-row flex-wrap gap-1">
+                <CopyButton value={r.run_id} label="run_id" text="run_id" />
+                <CopyButton value={r.mandate_id} label="mandate_id" text="mandate_id" />
+                <CopyButton value={r.thread_key} label="thread_key" text="thread_key" />
+                <CopyButton value={r.checkout} label="工作树路径" text="checkout" />
+              </div>
               {r.blocked_reason && <p className="sv-warn">{meta(tr('supervisor.blocker'), r.blocked_reason)}</p>}
               {(['meeting', 'meeting_schedule'].includes(r.source_kind) || meeting.type) && (
                 <section className="sv-stack">
@@ -88,8 +96,11 @@ function Inspector({
                   <p>{tr('supervisor.finalDecision')}{meeting.verdict || tr('supervisor.noConclusion')}</p>
                   {meeting.minutes && (
                     <>
-                      <code>{meeting.minutes}</code>
-                      <MinutesLink path={meeting.minutes} owner={p} thread={r.thread_key} />
+                      <div className="sv-row gap-1">
+                        <code className="min-w-0 truncate">{meeting.minutes}</code>
+                        <CopyButton value={meeting.minutes} label="minutes_path" />
+                      </div>
+                      <MinutesLink path={meeting.minutes} owner={meetingOwner} thread={r.thread_key} />
                     </>
                   )}
                 </section>
@@ -225,16 +236,22 @@ function RunRows({
             <tr key={r.run_id}>
               <td>
                 {when(r.started_at)}
-                <small>{meta(r.checkout)}</small>
+                <div className="flex items-center gap-1">
+                  <small className="truncate">{meta(r.checkout)}</small>
+                  <CopyButton value={r.checkout} label="工作树路径" />
+                </div>
               </td>
               <td>
-                <button
-                  className="sv-link"
-                  aria-pressed={selected === r.run_id}
-                  onClick={() => choose(r.run_id)}
-                >
-                  {display(r.summary || tr('supervisor.runHistory2'))}
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    className="sv-link min-w-0 truncate text-left"
+                    aria-pressed={selected === r.run_id}
+                    onClick={() => choose(r.run_id)}
+                  >
+                    {display(r.summary || tr('supervisor.runHistory2'))}
+                  </button>
+                  <CopyButton value={r.run_id} label="run_id" />
+                </div>
                 <small>{meta(r.source_kind, r.role_id, r.has_log && r.log_bytes + (" "+tr('supervisor.bLogs')+""))}</small>
               </td>
               <td>{statusLabel(r.status)}</td>
@@ -429,13 +446,17 @@ export function Fleet() {
           </div>
           <Tier p={item} />
         </div>
-        <small>
-          {meta(
-            item.available ? tr('nav.available') : item.availability_error || tr('nav.unavailable'),
-            tr('supervisor.active0', {0: item.active_mandates}),
-            `DualRoot ${state?.drift ?? '—'}`,
-          )}
-        </small>
+        <div className="sv-row flex-wrap gap-1">
+          <small className="sv-grow">
+            {meta(
+              item.available ? tr('nav.available') : item.availability_error || tr('nav.unavailable'),
+              tr('supervisor.active0', {0: item.active_mandates}),
+              `DualRoot ${state?.drift ?? '—'}`,
+            )}
+          </small>
+          <CopyButton value={item.project_id} label="project_id" text="ID" />
+          <CopyButton value={item.project_root} label="项目路径" text="路径" />
+        </div>
         {item.checkouts.map((c) => (
           <div key={c.path}>
             <TreeStatus tree={c} />
@@ -545,7 +566,8 @@ export function Fleet() {
               <summary>{tr('supervisor.unmanaged')} {data.unmanaged_candidates.length}</summary>
               {data.unmanaged_candidates.map((c) => (
                 <div className="sv-row" key={c.path}>
-                  <code className="sv-grow">{c.path}</code>
+                  <code className="sv-grow truncate">{c.path}</code>
+                  <CopyButton value={c.path} label="路径" />
                   <button
                     disabled={!c.exists || busy}
                     onClick={async () => {

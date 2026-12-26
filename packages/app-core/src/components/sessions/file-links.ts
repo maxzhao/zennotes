@@ -1,6 +1,8 @@
 import { chatTabPath } from '@shared/web-chat'
 import { validateVaultRelativePath } from '@shared/vault-relocation'
-import { bundleManifestFromHref } from '../../lib/bundle-links'
+import { isForbiddenProjectPath, projectTab } from '@shared/workbench'
+import { assetTabPath } from '../../lib/asset-tabs'
+import { bundleManifestFromHref, redirectBundleTab } from '../../lib/bundle-links'
 import { allLeaves } from '../../lib/pane-layout'
 import { resolveWikilinkPath } from '../../lib/wikilinks'
 import { openWikilinkTarget } from '../../lib/wikilink-navigation'
@@ -37,6 +39,12 @@ const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'ico', '
 const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'opus', 'm4a', 'aac', 'flac'])
 const VIDEO_EXTS = new Set(['mp4', 'webm', 'mov', 'mkv', 'm4v'])
 const DOWNLOAD_ONLY_EXTS = new Set(['zip', 'tar', 'gz', 'tgz', '7z', 'rar', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx'])
+const VAULT_ASSET_EXTS = new Set([
+  'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'ico', 'svg', 'svgz', 'avif',
+  'mp3', 'wav', 'ogg', 'opus', 'm4a', 'aac', 'flac',
+  'mp4', 'webm', 'mov', 'mkv', 'm4v',
+  'pdf', 'csv', 'tsv', 'xlsx', 'canvas', 'excalidraw',
+])
 
 function safeDecode(value: string): string {
   try {
@@ -236,4 +244,95 @@ export async function openChatVaultNote(
   if (anchor) {
     await openWikilinkTarget(vaultPath, `#${anchor}`)
   }
+}
+
+export interface ChatFileTabOptions {
+  projectId?: string | null
+  checkout?: string | null
+  projectAdminReady: boolean
+  startLine?: number
+  isExternal?: boolean
+  binaryFallback?: boolean
+  mediaKind?: string
+}
+
+/**
+ * Resolve a previewed Chat file to a tab path supported by ZenNotes, or null
+ * when the file cannot be opened as a tab (external paths, forbidden dirs,
+ * binary/download-only items, or missing project context / service).
+ */
+export function resolveChatFileTabTarget(
+  rawPath: string | null | undefined,
+  opts: ChatFileTabOptions,
+): string | null {
+  if (!rawPath || opts.isExternal || opts.binaryFallback || opts.mediaKind === 'download') {
+    return null
+  }
+  const rel = safeDecode(rawPath.trim()).replace(/^\.\//, '')
+  if (!isSafeRelPath(rel)) return null
+
+  const manifest = bundleManifestFromHref(rel)
+  if (manifest) {
+    return redirectBundleTab(manifest) || null
+  }
+
+  const state = useStore.getState()
+  if (rel.startsWith('.maxa/')) {
+    if (rel.startsWith('.maxa/history/') || rel.startsWith('.maxa/.git/')) return null
+    const vaultRel = rel.slice('.maxa/'.length)
+    if (!vaultRel || !isSafeRelPath(vaultRel)) return null
+    if (/\.(md|markdown)$/i.test(vaultRel)) return vaultRel
+    if (
+      state.assetFiles.some((a) => a.path === vaultRel) ||
+      VAULT_ASSET_EXTS.has(fileExt(vaultRel))
+    ) {
+      return assetTabPath(vaultRel)
+    }
+    return null
+  }
+
+  if (state.notes.some((n) => n.path === rel)) return rel
+  if (state.assetFiles.some((a) => a.path === rel)) return assetTabPath(rel)
+
+  if (
+    opts.projectId &&
+    opts.projectId !== '__global__' &&
+    opts.checkout &&
+    opts.projectAdminReady &&
+    !isForbiddenProjectPath(rel)
+  ) {
+    return projectTab({
+      project_id: opts.projectId,
+      checkout: opts.checkout,
+      path: rel,
+      line: opts.startLine,
+    })
+  }
+  return null
+}
+
+export function canOpenChatFileInTab(
+  rawPath: string | null | undefined,
+  opts: ChatFileTabOptions,
+): boolean {
+  return resolveChatFileTabTarget(rawPath, opts) !== null
+}
+
+export async function openChatFileInTab(
+  chatSessionKey: string,
+  tabPath: string,
+): Promise<void> {
+  const state = useStore.getState()
+  const panes = allLeaves(state.paneLayout)
+  const existing = panes.find((p) => p.tabs.includes(tabPath))
+  if (existing) {
+    await state.openNoteInPane(existing.id, tabPath)
+    return
+  }
+  const chatPane = panes.find((p) => p.tabs.includes(chatTabPath(chatSessionKey)))
+  await state.splitPaneWithTab({
+    targetPaneId: chatPane?.id ?? state.activePaneId,
+    edge: 'right',
+    path: tabPath,
+  })
 }

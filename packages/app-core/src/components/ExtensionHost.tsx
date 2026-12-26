@@ -11,9 +11,44 @@ import {
   globalExtensionTabPath, parseExtensionHash, parseExtensionTab, replaceExtensionHash,
   subscribeExtensionSearch, type ExtensionTabRef,
 } from '../lib/extension-path'
+import {
+  isForbiddenGitPath,
+  isForbiddenProjectPath,
+  parseProjectDiffTab,
+  parseProjectTab,
+  projectDiffTab,
+  projectTab,
+  type ProjectDiffScope,
+  type ProjectGitPlane,
+} from '@shared/workbench'
 import { focusEditorNormalMode } from '../lib/editor-focus'
+import { usePreferences } from '../lib/server-preferences'
 import { webWorkspace } from '../lib/web-workspace'
-import { openApprovals } from './sessions/navigation'
+import { closeKnowledgeDrawer } from '../lib/knowledge-panel'
+import { findLeaf, updateLeaf } from '../lib/pane-layout'
+import { useProjectTerminal } from '../lib/project-terminal-state'
+import {
+  isProjectFileDirty,
+  syncProjectPathMutation,
+  type ProjectPathMutation,
+} from '../lib/project-files'
+import {
+  addReviewComment,
+  clearReviewComments,
+  dispatchToChatFromWorkspace,
+  getReviewComments,
+  onReviewCommentsChange,
+  removeReviewComment,
+  setExtensionViewBadge,
+  type DispatchToChatArgs,
+  type ExtensionViewBadge,
+  type ReviewComment,
+  type ReviewCommentFilter,
+  type ReviewCommentInput,
+} from '../lib/project-git'
+import { currentSupervisor, subscribeSupervisor } from './supervisor/feed'
+import { openApprovals, resolveTree, setTreeSelection, useTreeSelection } from './sessions/navigation'
+import { panel } from './sessions/workbench'
 
 export interface Extension {
   name: string
@@ -24,13 +59,17 @@ export interface Extension {
   apiBase?: string
   title?: string
   title_i18n?: Record<string, string>
-  views?: { id: string; title: string; title_i18n?: Record<string,string>; order?: number }[]
+  views?: { id: string; title: string; title_i18n?: Record<string,string>; order?: number; slot?: 'tab' | 'sidebar' }[]
   module?: string
   styles?: string[]
   service?: boolean
   version?: string
   order?: number
   error: string | null
+}
+export function isSidebarExtensionView(extension: Extension | undefined, viewId: string): boolean {
+  if (!extension || extension.error || extension.scope === 'singleton') return false
+  return extension.views?.some((v) => v.id === viewId && v.slot === 'sidebar') === true
 }
 export function resolveExtensionTab(ref: ExtensionTabRef, extensions: Extension[], globalExtensions: Extension[]) {
   return (ref.global ? globalExtensions : extensions).find(e => e.name === ref.name)
@@ -97,11 +136,242 @@ export function extensionServiceURL(extension: Extension, path: string): string 
   if (url.origin !== location.origin || !url.pathname.startsWith(prefix)) throw new Error('Invalid extension service path')
   return url.pathname + url.search
 }
+function getEffectiveProjectId(): string | null {
+  return currentSupervisor().overview?.fleet[0]?.project_id ?? webWorkspace.projectId ?? null
+}
+
+function getWorktreeSnapshot() {
+  if (webWorkspace.scope === 'global') {
+    return {
+      projectId: '__global__',
+      projectName: null as string | null,
+      checkout: null as string | null,
+      branch: null as string | null,
+      isPrimary: false,
+      dirty: false,
+      lockedByLocalNvim: false,
+      checkouts: [] as Array<{
+        path: string
+        branch: string | null
+        isPrimary: boolean
+        dirty: boolean
+        ahead: number
+        behind: number
+        hostState: 'sleeping' | 'starting' | 'ready' | 'degraded' | null
+        lockedByLocalNvim: boolean
+        occupancy: {
+          sessionKey: string
+          title: string
+          executionState: string
+        } | null
+      }>,
+    }
+  }
+  const sup = currentSupervisor()
+  const project = !sup.global ? sup.overview?.fleet[0] : undefined
+  const selection = useTreeSelection.getState()
+  const tree = resolveTree(project, selection)
+  const checkouts = (project?.checkouts ?? [])
+    .filter((c) => c.available)
+    .map((c) => ({
+      path: c.path,
+      branch: c.branch ?? null,
+      isPrimary: !!c.is_primary,
+      dirty: !!c.dirty,
+      ahead: c.ahead ?? 0,
+      behind: c.behind ?? 0,
+      hostState: c.host_state ?? null,
+      lockedByLocalNvim: !!c.locked_by_local_nvim,
+      occupancy: c.occupancy
+        ? {
+            sessionKey: c.occupancy.session_key,
+            title: c.occupancy.title ?? '',
+            executionState: c.occupancy.execution_state,
+          }
+        : null,
+    }))
+  return {
+    projectId: project?.project_id ?? webWorkspace.projectId ?? null,
+    projectName: project?.name ?? null,
+    checkout: tree?.path ?? null,
+    branch: tree?.branch ?? null,
+    isPrimary: !!tree?.is_primary,
+    dirty: !!tree?.dirty,
+    lockedByLocalNvim: !!tree?.locked_by_local_nvim,
+    checkouts,
+  }
+}
+
+function getActiveProjectFileSnapshot() {
+  const state = useStore.getState()
+  const activeTab = findLeaf(state.paneLayout, state.activePaneId)?.activeTab
+  const parsed = parseProjectTab(activeTab)
+  if (!parsed) return null
+  return {
+    projectId: parsed.project_id,
+    checkout: parsed.checkout,
+    path: parsed.path,
+    ...(parsed.line !== undefined ? { line: parsed.line } : {}),
+  }
+}
+
+function getActiveProjectDiffSnapshot() {
+  const state = useStore.getState()
+  const activeTab = findLeaf(state.paneLayout, state.activePaneId)?.activeTab
+  const parsed = parseProjectDiffTab(activeTab)
+  if (!parsed) return null
+  return {
+    plane: parsed.plane,
+    projectId: parsed.project_id,
+    target: parsed.target,
+    path: parsed.path,
+    scope: parsed.scope,
+    ...(parsed.ref !== undefined ? { ref: parsed.ref } : {}),
+  }
+}
+
+function openWorkspaceVirtualTab(
+  tabPath: string,
+  opts: { preview?: boolean; split?: 'right' | 'bottom' },
+) {
+  const state = useStore.getState()
+  if (opts.split === 'right' || opts.split === 'bottom') {
+    void state.splitPaneWithTab({
+      targetPaneId: state.activePaneId,
+      edge: opts.split,
+      path: tabPath,
+    })
+    closeKnowledgeDrawer()
+    return
+  }
+  const paneId = state.activePaneId
+  if (opts.preview) {
+    useStore.setState((cur) => {
+      const leaf = findLeaf(cur.paneLayout, paneId)
+      if (!leaf) return cur
+      if (leaf.tabs.includes(tabPath)) {
+        const nextLayout = updateLeaf(cur.paneLayout, paneId, (l) => ({ ...l, activeTab: tabPath })) ?? cur.paneLayout
+        return { paneLayout: nextLayout, activePaneId: paneId, selectedPath: tabPath, projectDirectoryOpen: false }
+      }
+      const prevPreview = leaf.previewTab
+      const replacePrev =
+        prevPreview &&
+        prevPreview !== tabPath &&
+        !leaf.pinnedTabs.includes(prevPreview) &&
+        !cur.noteDirty[prevPreview] &&
+        !isProjectFileDirty(parseProjectTab(prevPreview))
+      const nextLayout =
+        updateLeaf(cur.paneLayout, paneId, (l) => {
+          const tabs = replacePrev
+            ? l.tabs.map((t) => (t === prevPreview ? tabPath : t))
+            : [...l.tabs, tabPath]
+          return { ...l, tabs, activeTab: tabPath, previewTab: tabPath }
+        }) ?? cur.paneLayout
+      return { paneLayout: nextLayout, activePaneId: paneId, selectedPath: tabPath, projectDirectoryOpen: false }
+    })
+  } else {
+    useStore.setState({ projectDirectoryOpen: false })
+    void state.openNoteInPane(paneId, tabPath).then(() => {
+      const curLeaf = findLeaf(useStore.getState().paneLayout, paneId)
+      if (curLeaf?.previewTab === tabPath) {
+        useStore.getState().promoteTabInPane(paneId, tabPath)
+      }
+    })
+  }
+  closeKnowledgeDrawer()
+}
+
+function openProjectFileFromExtension(args: {
+  checkout: string
+  path: string
+  line?: number
+  preview?: boolean
+  split?: 'right' | 'bottom'
+}) {
+  if (!args || typeof args.checkout !== 'string' || !args.checkout) {
+    throw new Error('checkout is required')
+  }
+  if (typeof args.path !== 'string' || isForbiddenProjectPath(args.path)) {
+    throw new Error('Invalid or forbidden project file path')
+  }
+  const projectId = getEffectiveProjectId()
+  if (!projectId || projectId === '__global__') {
+    throw new Error('No project context for opening project file')
+  }
+  const tabPath = projectTab({
+    project_id: projectId,
+    checkout: args.checkout,
+    path: args.path,
+    line: args.line,
+  })
+  openWorkspaceVirtualTab(tabPath, args)
+}
+
+function openProjectDiffFromExtension(args: {
+  plane: ProjectGitPlane
+  checkout?: string
+  path: string
+  scope?: ProjectDiffScope
+  ref?: string
+  preview?: boolean
+  split?: 'right' | 'bottom'
+}) {
+  if (!args || (args.plane !== 'code' && args.plane !== 'vault')) {
+    throw new Error('Invalid git plane: must be "code" or "vault"')
+  }
+  if (typeof args.path !== 'string' || isForbiddenGitPath(args.plane, args.path)) {
+    throw new Error(`Invalid or forbidden ${args.plane} git path`)
+  }
+  const projectId = getEffectiveProjectId()
+  if (!projectId) {
+    throw new Error('No project context for opening project diff')
+  }
+  if (projectId === '__global__' && args.plane !== 'vault') {
+    throw new Error('Global workspace only supports vault git diff')
+  }
+  const snapshot = getWorktreeSnapshot()
+  const target =
+    projectId === '__global__'
+      ? 'global-vault'
+      : args.plane === 'code'
+        ? args.checkout || snapshot.checkout || ''
+        : args.checkout && args.checkout !== 'maxa-vault'
+          ? args.checkout
+          : 'maxa-vault'
+  if (!target) {
+    throw new Error('No target checkout available for opening diff')
+  }
+  const tabPath = projectDiffTab({
+    plane: args.plane,
+    project_id: projectId,
+    target,
+    path: args.path,
+    scope: args.scope ?? 'unstaged',
+    ref: args.ref,
+  })
+  openWorkspaceVirtualTab(tabPath, args)
+}
+
 export function makeExtensionAPI(extension: Extension) {
   const name = extension.name
   const projectOnly = () => { if (extension.scope === 'singleton') throw new Error('No project context: singleton has no implicit Vault') }
+  const workspaceOnly = () => { if (extension.scope === 'singleton') throw new Error('No project context: singleton has no implicit workspace') }
   return {
     i18n: { get locale() { return getLocale() }, onChange: onLocaleChange },
+    preferences: {
+      get<T = unknown>(key: string): T | undefined {
+        return usePreferences.getState().effective[key] as T | undefined
+      },
+      onChange(key: string, cb: (value: unknown) => void) {
+        let prev = usePreferences.getState().effective[key]
+        return usePreferences.subscribe((next) => {
+          const val = next.effective[key]
+          if (Object.is(val, prev)) return
+          prev = val
+          cb(val)
+        })
+      },
+    },
     React,
     // Optional module bridge for extension libraries with React peer imports.
     modules: {
@@ -159,6 +429,195 @@ export function makeExtensionAPI(extension: Extension) {
         const source = new EventSource(extensionServiceURL(extension, path))
         source.onmessage = onMessage
         return () => source.close()
+      },
+    },
+    workspace: {
+      getWorktree() {
+        workspaceOnly()
+        return getWorktreeSnapshot()
+      },
+      onWorktreeChange(cb: (snapshot: ReturnType<typeof getWorktreeSnapshot>) => void) {
+        workspaceOnly()
+        let lastKey = JSON.stringify(getWorktreeSnapshot())
+        const emit = () => {
+          const next = getWorktreeSnapshot()
+          const nextKey = JSON.stringify(next)
+          if (nextKey === lastKey) return
+          lastKey = nextKey
+          cb(next)
+        }
+        const offTree = useTreeSelection.subscribe(emit)
+        const offSup = subscribeSupervisor(emit)
+        return () => {
+          offTree()
+          offSup()
+        }
+      },
+      selectWorktree(checkout: string) {
+        workspaceOnly()
+        if (typeof checkout !== 'string' || !checkout) {
+          throw new Error('checkout is required')
+        }
+        const snapshot = getWorktreeSnapshot()
+        if (!snapshot.projectId || snapshot.projectId === '__global__') {
+          throw new Error('No project context for worktree selection')
+        }
+        if (!snapshot.checkouts.some((c) => c.path === checkout)) {
+          throw new Error(`Unknown or unavailable checkout: ${checkout}`)
+        }
+        setTreeSelection(snapshot.projectId, checkout)
+      },
+      openTreeSwitcher() {
+        workspaceOnly()
+        panel('trees')
+      },
+      openFile(args: { checkout: string; path: string; line?: number; preview?: boolean; split?: 'right' | 'bottom' }) {
+        workspaceOnly()
+        openProjectFileFromExtension(args)
+      },
+      getActiveFile() {
+        workspaceOnly()
+        return getActiveProjectFileSnapshot()
+      },
+      onActiveFileChange(cb: (file: ReturnType<typeof getActiveProjectFileSnapshot>) => void) {
+        workspaceOnly()
+        let lastKey = JSON.stringify(getActiveProjectFileSnapshot())
+        return useStore.subscribe(() => {
+          const next = getActiveProjectFileSnapshot()
+          const nextKey = JSON.stringify(next)
+          if (nextKey === lastKey) return
+          lastKey = nextKey
+          cb(next)
+        })
+      },
+      openDiff(args: {
+        plane: ProjectGitPlane
+        checkout?: string
+        path: string
+        scope?: ProjectDiffScope
+        ref?: string
+        preview?: boolean
+        split?: 'right' | 'bottom'
+      }) {
+        workspaceOnly()
+        openProjectDiffFromExtension(args)
+      },
+      getActiveDiff() {
+        workspaceOnly()
+        return getActiveProjectDiffSnapshot()
+      },
+      onActiveDiffChange(cb: (diff: ReturnType<typeof getActiveProjectDiffSnapshot>) => void) {
+        workspaceOnly()
+        let lastKey = JSON.stringify(getActiveProjectDiffSnapshot())
+        return useStore.subscribe(() => {
+          const next = getActiveProjectDiffSnapshot()
+          const nextKey = JSON.stringify(next)
+          if (nextKey === lastKey) return
+          lastKey = nextKey
+          cb(next)
+        })
+      },
+      setViewBadge(viewId: string, badge: ExtensionViewBadge | null) {
+        workspaceOnly()
+        if (typeof viewId !== 'string' || !viewId.trim()) {
+          throw new Error('viewId is required')
+        }
+        setExtensionViewBadge(name, viewId.trim(), badge)
+      },
+      dispatchToChat(args: DispatchToChatArgs) {
+        workspaceOnly()
+        return dispatchToChatFromWorkspace(args, getEffectiveProjectId())
+      },
+      getReviewComments(filter?: ReviewCommentFilter): ReviewComment[] {
+        workspaceOnly()
+        const projectId = getEffectiveProjectId()
+        return getReviewComments({
+          ...filter,
+          projectId: filter?.projectId ?? (projectId && projectId !== '__global__' ? projectId : undefined),
+        })
+      },
+      addReviewComment(comment: ReviewCommentInput): ReviewComment {
+        workspaceOnly()
+        const projectId = getEffectiveProjectId()
+        if (!projectId || projectId === '__global__') {
+          throw new Error('No project context for review comment')
+        }
+        return addReviewComment(comment, projectId)
+      },
+      removeReviewComment(id: string): boolean {
+        workspaceOnly()
+        return removeReviewComment(id)
+      },
+      clearReviewComments(targetFilter?: ReviewCommentFilter): number {
+        workspaceOnly()
+        const projectId = getEffectiveProjectId()
+        return clearReviewComments({
+          ...targetFilter,
+          projectId: targetFilter?.projectId ?? (projectId && projectId !== '__global__' ? projectId : undefined),
+        })
+      },
+      onReviewCommentsChange(cb: (items: ReviewComment[]) => void, filter?: ReviewCommentFilter) {
+        workspaceOnly()
+        const projectId = getEffectiveProjectId()
+        return onReviewCommentsChange(cb, {
+          ...filter,
+          projectId: filter?.projectId ?? (projectId && projectId !== '__global__' ? projectId : undefined),
+        })
+      },
+      syncPathMutation(mutation: ProjectPathMutation) {
+        workspaceOnly()
+        const projectId = getEffectiveProjectId()
+        if (!projectId || projectId === '__global__') {
+          throw new Error('No project context for path mutation sync')
+        }
+        syncProjectPathMutation(projectId, mutation)
+      },
+      openTerminal() {
+        workspaceOnly()
+        useProjectTerminal.getState().setOpen(true)
+      },
+    },
+    vim: {
+      enabled(): boolean {
+        return useStore.getState().vimMode
+      },
+      onChange(cb: (enabled: boolean) => void) {
+        let prev = useStore.getState().vimMode
+        return useStore.subscribe((next) => {
+          if (next.vimMode === prev) return
+          prev = next.vimMode
+          cb(prev)
+        })
+      },
+      focusEditor() {
+        const state = useStore.getState()
+        state.setFocusedPanel('editor')
+        requestAnimationFrame(() => {
+          const cur = useStore.getState()
+          const activeId = cur.activePaneId
+          const escaped =
+            typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+              ? CSS.escape(activeId)
+              : activeId
+          const activePane = document.querySelector<HTMLElement>(`[data-pane-id="${escaped}"]`)
+          const projectCm = activePane?.querySelector<HTMLElement>(
+            '[data-project-diff-tab] .cm-content, [data-code-editor-core] .cm-content',
+          )
+          if (projectCm) {
+            projectCm.focus({ preventScroll: true })
+            return
+          }
+          if (cur.editorViewRef && activePane?.contains(cur.editorViewRef.dom)) {
+            focusEditorNormalMode()
+            return
+          }
+          const anyPaneCm = activePane?.querySelector<HTMLElement>('.cm-content')
+          if (anyPaneCm) {
+            anyPaneCm.focus({ preventScroll: true })
+            return
+          }
+          focusEditorNormalMode()
+        })
       },
     },
     theme: {
@@ -341,6 +800,72 @@ export function ExtensionTab({ path }: { path: string }): JSX.Element {
     </div>
   )
 }
+export function ExtensionSidebarPanel({ panelId }: { panelId: string }): JSX.Element {
+  const parsed = parseExtensionTab(panelId)
+  const extension = useExtensions((s) =>
+    parsed ? resolveExtensionTab(parsed, s.extensions, s.globalExtensions) : undefined,
+  )
+  const loaded = useExtensions((s) => s.loaded)
+  const themeMode = useStore((s) => s.themeMode)
+  const [attempt, setAttempt] = React.useState(0)
+  const [View, setView] = React.useState<React.ComponentType<ExtensionViewProps> | null>(null)
+  const [error, setError] = React.useState<unknown>(null)
+  const emptyQuery = React.useMemo(() => new URLSearchParams(), [])
+  const noopReplace = React.useCallback(() => {}, [])
+
+  React.useEffect(() => {
+    let current = true
+    setView(null)
+    setError(null)
+    if (!loaded || !parsed) return
+    if (!extension || extension.error || !isSidebarExtensionView(extension, parsed.view)) {
+      setError(new Error(extension?.error || 'Unknown sidebar extension view'))
+      return
+    }
+    void activate(extension)
+      .then((views) => {
+        if (!views[parsed.view]) throw new Error('Extension view not exported')
+        if (current) setView(() => views[parsed.view])
+      })
+      .catch((err) => {
+        if (current) setError(err)
+      })
+    return () => {
+      current = false
+    }
+  }, [extension, loaded, parsed?.name, parsed?.view, attempt])
+
+  const retry = async () => {
+    try {
+      const result = await discoverWebExtensions()
+      useExtensions.setState({ ...result, loaded: true })
+    } catch {
+      /* Retry the current version when discovery is temporarily unavailable. */
+    } finally {
+      setAttempt((n) => n + 1)
+    }
+  }
+
+  return (
+    <div
+      data-extension={parsed?.name ?? ''}
+      data-extension-slot="sidebar"
+      data-theme-mode={themeMode}
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+      style={{ color: 'var(--ext-fg)' }}
+    >
+      <ExtensionBoundary key={`${extension?.version}:${attempt}`} retry={retry}>
+        {error ? (
+          <ExtensionError error={error} retry={retry} />
+        ) : View ? (
+          <View search="" query={emptyQuery} replaceSearch={noopReplace} />
+        ) : (
+          <p className="p-4 text-sm text-ink-400">Loading…</p>
+        )}
+      </ExtensionBoundary>
+    </div>
+  )
+}
 export function openExtensionView(path: string): void {
   const state = useStore.getState()
   void state
@@ -372,9 +897,25 @@ export function ExtensionRuntime(): JSX.Element | null {
       const registry = useExtensions.getState()
       const target = hashTabPath(route, registry.extensions, registry.globalExtensions)
         ?? `ext:${route.global ? 'global:' : ''}${route.name}/${route.view}`
+      const targetParsed = parseExtensionTab(target)
+      const targetExt = targetParsed && resolveExtensionTab(targetParsed, registry.extensions, registry.globalExtensions)
+      if (targetParsed && !targetParsed.global && isSidebarExtensionView(targetExt ?? undefined, targetParsed.view)) {
+        return
+      }
       if (target !== next.selectedPath) replaceExtensionHash('')
     })
   }, [restored, transitioning])
+  // Fall back to knowledge panel if an active sidebar extension disappears or is prohibited.
+  React.useEffect(() => {
+    if (!loaded) return
+    const currentPanel = useStore.getState().sidebarPanel
+    if (!currentPanel.startsWith('ext:')) return
+    const parsed = parseExtensionTab(currentPanel)
+    const ext = parsed ? resolveExtensionTab(parsed, extensions, globalExtensions) : undefined
+    if (!parsed || parsed.global || !isSidebarExtensionView(ext, parsed.view)) {
+      useStore.setState({ sidebarPanel: 'knowledge' })
+    }
+  }, [loaded, extensions, globalExtensions])
   React.useEffect(() => {
     if (window.zen.getAppInfo().runtime !== 'web' || (!vault && !(webWorkspace.mode === 'multi-project' && webWorkspace.scope === 'global'))) return
     let current = true
@@ -411,8 +952,23 @@ export function ExtensionRuntime(): JSX.Element | null {
       if (!location.hash.startsWith('#ext/')) return
       const parsed = parseExtensionHash(location.hash)
       const path = parsed && hashTabPath(parsed, extensions, globalExtensions)
-      if (path) openExtensionView(path)
-      else useExtensions.setState({ notice: '未知扩展或视图' })
+      if (!path) {
+        useExtensions.setState({ notice: '未知扩展或视图' })
+        return
+      }
+      const targetParsed = parseExtensionTab(path)
+      const targetExt = targetParsed && resolveExtensionTab(targetParsed, extensions, globalExtensions)
+      if (targetParsed && !targetParsed.global && isSidebarExtensionView(targetExt ?? undefined, targetParsed.view)) {
+        useProjectTerminal.getState().setOpen(false)
+        useStore.setState({
+          sidebarPanel: `ext:${targetParsed.name}/${targetParsed.view}`,
+          sidebarOpen: true,
+          projectDirectoryOpen: false,
+          settingsOpen: false,
+        })
+        return
+      }
+      openExtensionView(path)
     }
     const showApprovals = () => openApprovals('', webWorkspace.scope === 'global')
     openHash()

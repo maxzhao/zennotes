@@ -115,6 +115,7 @@ const PANEL_MARKERS = {
 export function getVisiblePanelsNow(state: {
   sidebarOpen: boolean
   noteListOpen: boolean
+  sidebarPanel?: string
   unifiedSidebar: boolean
   tasksViewOpen: boolean
   atlasViewOpen?: boolean
@@ -122,9 +123,11 @@ export function getVisiblePanelsNow(state: {
 }): Panel[] {
   const onScreen = (selector: string): boolean =>
     typeof document !== 'undefined' && document.querySelector(selector) !== null
+  const knowledgeListMounted =
+    state.sidebarPanel === undefined || state.sidebarPanel === 'knowledge'
   return getVisiblePanels({
     sidebarOpen: state.sidebarOpen,
-    noteListOpen: state.noteListOpen,
+    noteListOpen: state.noteListOpen && knowledgeListMounted,
     unifiedSidebar: state.unifiedSidebar,
     tasksViewOpen: state.tasksViewOpen,
     atlasViewOpen: state.atlasViewOpen,

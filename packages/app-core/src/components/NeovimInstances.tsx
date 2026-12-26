@@ -5,11 +5,17 @@ import {
   setTerminalCardSize,
   useProjectListPrefs,
 } from '../lib/project-list-prefs'
-import { projectTerminalApiBase, useProjectTerminal } from '../lib/project-terminal-state'
+import {
+  projectTerminalApiBase,
+  terminalTabKey,
+  useProjectTerminal,
+} from '../lib/project-terminal-state'
+import { disconnectTerminalSession } from '../lib/terminal-session-pool'
 import { webWorkspace } from '../lib/web-workspace'
 import { useWorktree } from './sessions/workbench'
 import { change, enc, observeInstances, post, useRead } from './supervisor/feed'
 import { Button } from './ui/Button'
+import { CopyButton } from './CopyButton'
 
 interface WorktreeHost {
   host_id: string
@@ -113,9 +119,12 @@ function HostDetails({ host }: { host: WorktreeHost }) {
   const stateLine = `宿主状态 ${host.host_state} · 执行状态 ${host.execution_state} · 执行键 ${host.active_exec_key || '—'} · 存档 ${host.occupying_save_id || '—'}`
   return (
     <div className="space-y-2.5 border-t border-paper-300 bg-paper-50 px-4 py-3 text-xs text-ink-700">
-      <p className="truncate font-mono text-[11px] text-ink-600" title={identityLine}>
-        {identityLine}
-      </p>
+      <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-ink-600" title={identityLine}>
+        <span className="min-w-0 flex-1 truncate">{identityLine}</span>
+        <CopyButton value={host.host_id} label="宿主 ID" text="host_id" />
+        <CopyButton value={host.project_id} label="项目 ID" text="project_id" />
+        <CopyButton value={host.unit} label="unit" text="unit" />
+      </div>
       <p className="truncate" title={stateLine}>
         {stateLine}
       </p>
@@ -127,8 +136,10 @@ function HostDetails({ host }: { host: WorktreeHost }) {
               .filter(Boolean)
               .join(' · ')
             return (
-              <li key={slot.session_key} className="truncate" title={line}>
-                {line}
+              <li key={slot.session_key} className="flex items-center gap-1.5" title={line}>
+                <span className="min-w-0 flex-1 truncate">{line}</span>
+                <CopyButton value={`session_key:${slot.session_key}`} label="session_key" text="key" />
+                {slot.save_id && <CopyButton value={`save_id:${slot.save_id}`} label="save_id" text="save_id" />}
               </li>
             )
           })
@@ -175,12 +186,16 @@ function HostRow({ host, close }: { host: WorktreeHost; close: () => void }) {
         <Status value={state} />
       </header>
       <div className="flex-1 space-y-1.5 bg-[#12141a] px-3.5 py-3 font-mono text-xs leading-relaxed text-zinc-200">
-        <p className="truncate" title={host.checkout}>
-          <span aria-hidden="true" className={state === 'failed' ? 'text-rose-400' : 'text-emerald-400'}>
-            ❯{' '}
-          </span>
-          <span className="text-sky-300">{host.checkout}</span>
-        </p>
+        <div className="flex items-center gap-1.5" title={host.checkout}>
+          <p className="min-w-0 flex-1 truncate">
+            <span aria-hidden="true" className={state === 'failed' ? 'text-rose-400' : 'text-emerald-400'}>
+              ❯{' '}
+            </span>
+            <span className="text-sky-300">{host.checkout}</span>
+          </p>
+          <CopyButton value={host.checkout} label="工作树路径" className="inline-flex shrink-0 items-center rounded px-1 py-0.5 text-zinc-400 hover:bg-zinc-700 hover:text-zinc-100" />
+          <CopyButton value={host.host_id} label="宿主 ID" text="ID" className="inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-700 hover:text-zinc-100" />
+        </div>
         {host.occupying_title && (
           <p className="truncate text-[11px] text-amber-300/90" title={`占用：${host.occupying_title}`}>
             <span className="text-zinc-500">active </span>占用：{host.occupying_title}
@@ -322,7 +337,7 @@ export function InstanceDialog({
           break
         case 'delete':
           await change(instanceURL(action.instance.instance_id), 'DELETE')
-          if (terminal().target?.id === action.instance.instance_id) terminal().disconnect()
+          disconnectTerminalSession(terminalTabKey(action.instance.instance_id))
           break
         case 'stop':
           await post(
@@ -331,7 +346,7 @@ export function InstanceDialog({
               : `${projectTerminalApiBase()}/project-terminal/close`,
             {},
           )
-          if (terminal().target?.id === action.id) terminal().disconnect()
+          disconnectTerminalSession(terminalTabKey(action.id))
       }
       refresh()
       close()
@@ -434,7 +449,7 @@ export function InstanceList({ hosts, instances, refresh }: Inventory) {
   const [starting, setStarting] = useState('')
   const [error, setError] = useState('')
   const connect = useProjectTerminal((s) => s.connect)
-  const connectedId = useProjectTerminal((s) => s.connected && s.target?.id)
+  const sessions = useProjectTerminal((s) => s.sessions)
   const terminalCardSize = useProjectListPrefs((s) => s.terminalCardSize)
   const gridStyle = { '--zn-card-min': `${terminalCardSize}px` } as CSSProperties
   async function start(id: string) {
@@ -530,21 +545,25 @@ export function InstanceList({ hosts, instances, refresh }: Inventory) {
                     <Status value={status} />
                   </header>
                   <div className="flex-1 space-y-1.5 bg-[#12141a] px-3.5 py-3 font-mono text-xs leading-relaxed text-zinc-200">
-                    <p className="truncate" title={`nvim ${cwd}`}>
-                      <span aria-hidden="true" className={status === 'running' ? 'text-emerald-400' : 'text-zinc-500'}>
-                        ❯{' '}
-                      </span>
-                      <span className="text-zinc-400">nvim </span>
-                      <span className="text-sky-300">{cwd}</span>
-                    </p>
+                    <div className="flex items-center gap-1.5" title={`nvim ${cwd}`}>
+                      <p className="min-w-0 flex-1 truncate">
+                        <span aria-hidden="true" className={status === 'running' ? 'text-emerald-400' : 'text-zinc-500'}>
+                          ❯{' '}
+                        </span>
+                        <span className="text-zinc-400">nvim </span>
+                        <span className="text-sky-300">{cwd}</span>
+                      </p>
+                      <CopyButton value={cwd} label="工作目录" className="inline-flex shrink-0 items-center rounded px-1 py-0.5 text-zinc-400 hover:bg-zinc-700 hover:text-zinc-100" />
+                      <CopyButton value={id} label="实例 ID" text="ID" className="inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-700 hover:text-zinc-100" />
+                    </div>
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] tabular-nums text-zinc-400">
                       {pid && <span title={`进程 PID ${pid}`}>PID {pid}</span>}
                       {attached && (
                         <span
-                          title={connectedId === id ? '当前窗口已连接到该实例' : '已有客户端连接到该实例'}
+                          title={sessions[terminalTabKey(id)]?.connected ? '当前窗口已连接到该实例' : '已有客户端连接到该实例'}
                           className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300"
                         >
-                          {connectedId === id ? '当前连接' : '已连接'}
+                          {sessions[terminalTabKey(id)]?.connected ? '当前连接' : '已连接'}
                         </span>
                       )}
                     </div>
@@ -563,7 +582,7 @@ export function InstanceList({ hosts, instances, refresh }: Inventory) {
                   </div>
                   <footer className="flex flex-wrap items-center gap-2 border-t border-paper-300 bg-paper-50 px-3 py-2">
                     <Button variant="primary" onClick={() => connect(id, name)}>
-                      {connectedId === id ? '返回终端' : '连接'}
+                      {sessions[terminalTabKey(id)]?.connected ? '返回终端' : '连接'}
                     </Button>
                     {status === 'running' ? (
                       <Button onClick={() => setAction({ kind: 'stop', id, name })}>停止</Button>

@@ -8,7 +8,7 @@ export function AskCard({ ask, channel }: { ask: ChatAsk; channel: SessionChanne
   const closed = useSettled((ids) => ids.has(askKey(ask.requestId)))
   if (closed) return null
   return (
-    <div className="zn-session-card">
+    <div className="zn-session-card" data-ask-request={askKey(ask.requestId)} tabIndex={-1}>
       <AskForm
         id={ask.requestId}
         question={ask}

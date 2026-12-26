@@ -10,10 +10,13 @@ import type {
   SessionBackendInfo,
   SessionTreeNode,
 } from '@zennotes/bridge-contract/web-chat'
+import { ContextMenu } from '../ContextMenu'
+import { CopyIcon } from '../icons'
 import { request, enc } from '../supervisor/feed'
 import { activeNode, type SessionChannel } from './channel'
 import { Generation, RoleIcon } from './SessionIndicator'
 import { closeStream, RichText } from './RichContent'
+import { copySessionIdText, resolveChildCopyPayload, sessionIdMenuItem } from './session-id'
 import { lookupRoleDisplayName, useRoleCatalog } from './summary'
 
 interface PreviewMessage {
@@ -256,6 +259,7 @@ export function ChildPreview({
   const live = online && !!(node.ephemeral || activeNode(node))
   const { nodeId, childSaveId } = node
   const [data, set] = useState<Preview>(empty)
+  const [headerMenu, setHeaderMenu] = useState<{ x: number; y: number }>()
   const list = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
   useLayoutEffect(() => {
@@ -318,7 +322,7 @@ export function ChildPreview({
       if (
         e.key === 'Escape' &&
         !e.isComposing &&
-        !(e.target instanceof Element && e.target.closest('.zn-composer,.session-messages,dialog,[aria-modal="true"]'))
+        !(e.target instanceof Element && e.target.closest('.zn-composer,.session-messages,dialog,[aria-modal="true"],[data-ctx-menu]'))
       ) {
         e.stopPropagation()
         onClose.current()
@@ -355,12 +359,23 @@ export function ChildPreview({
   const generation = data.generation ?? node.handoffGeneration
   const hasGeneration = Number.isSafeInteger(generation) && (generation as number) >= 2
   const streamActive = live && activeNode({ ...node, status: statusRaw })
+  const copyPayload = resolveChildCopyPayload({
+    childSaveId: node.childSaveId,
+    leafChildSaveId: data.leafChildSaveId,
+    ephemeral: node.ephemeral,
+  })
   return (
     <aside
       aria-label={tr('sessions.contextPreview')}
       className={`absolute z-30 flex min-h-0 select-text flex-col rounded-lg border border-paper-300 bg-paper-50 px-3 py-2 text-sm shadow-xl ${drawer ? 'inset-0' : 'inset-y-2 right-[224px] w-[min(440px,52%)] max-[1024px]:inset-0 max-[1024px]:w-auto'}`}
     >
-      <header className="flex flex-col gap-0.5 border-b border-paper-300 pb-1.5">
+      <header
+        className="zn-preview-header flex flex-col gap-0.5 border-b border-paper-300 pb-1.5"
+        onContextMenu={(e) => {
+          e.preventDefault()
+          setHeaderMenu({ x: e.clientX, y: e.clientY })
+        }}
+      >
         <div className="flex min-w-0 items-center gap-1.5">
           <RoleIcon role={node.role} icon={node.icon} size={15} />
           <span data-child-role className="shrink-0 font-semibold text-ink-900" title={roleLabel}>
@@ -387,6 +402,17 @@ export function ChildPreview({
               <span className="zn-chat-status-dot !h-1.5 !w-1.5" aria-hidden="true" />
               <span>{statusText}</span>
             </span>
+          )}
+          {copyPayload && (
+            <button
+              type="button"
+              onClick={() => void copySessionIdText(copyPayload)}
+              aria-label={tr('sessions.copySessionId')}
+              title={`${tr('sessions.copySessionId')}: ${copyPayload}`}
+              className="zn-preview-copy-btn shrink-0 rounded p-1 text-ink-500 hover:bg-paper-200 hover:text-ink-900"
+            >
+              <CopyIcon width={13} height={13} aria-hidden="true" />
+            </button>
           )}
           <button
             type="button"
@@ -437,6 +463,14 @@ export function ChildPreview({
         {live && data.liveTools.length > 0 && <PreviewToolList tools={data.liveTools} live />}
         {data.stream && <RichText text={closeStream(data.stream)} channel={channel} streaming={streamActive} />}
       </div>
+      {headerMenu && (
+        <ContextMenu
+          x={headerMenu.x}
+          y={headerMenu.y}
+          items={[sessionIdMenuItem(copyPayload)]}
+          onClose={() => setHeaderMenu(undefined)}
+        />
+      )}
     </aside>
   )
 }

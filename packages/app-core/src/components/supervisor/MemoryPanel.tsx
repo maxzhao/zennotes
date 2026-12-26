@@ -3,6 +3,7 @@ import { useI18n as useLiveLocale } from '../../lib/i18n'
 import { useState } from 'react'
 import type { ApprovalCard, MemoryOverview, MemoryProposal } from '@zennotes/bridge-contract/supervisor'
 import { Empty, meta, openHost, usePlane, useResource, when } from './controls'
+import { CopyButton } from '../CopyButton'
 import { enc } from './feed'
 import { useHistoryFilters, LoadMoreBar, usePages } from './LoadMoreBar'
 import { useCleanup } from './ConfirmCleanupDialog'
@@ -16,8 +17,14 @@ export function MemoryChangePreview({ prompt }: { prompt: ApprovalCard['prompt']
   if (!target || !filenames[target]) return <p role="alert">{tr('supervisor.missingMemoryDocumentTarget')}</p>
   return (
     <div className="space-y-2 rounded-md p-3 text-xs">
-      <strong>{filenames[target]}</strong>
-      <p>{tr('supervisor.sourceMandate')}{prompt.source_mandate_id ?? '—'}</p>
+      <div className="inline-flex items-center gap-1">
+        <strong>{filenames[target]}</strong>
+        <CopyButton value={filenames[target]} label="记忆文件路径" />
+      </div>
+      <p className="flex items-center gap-1">
+        <span>{tr('supervisor.sourceMandate')}{prompt.source_mandate_id ?? '—'}</span>
+        <CopyButton value={prompt.source_mandate_id} label="source_mandate_id" />
+      </p>
       {prompt.pinned_sha256 && (
         <p>
           {tr('supervisor.proposalBaseVersion')} <code title={prompt.pinned_sha256}>{prompt.pinned_sha256.slice(0, 12)}</code>
@@ -55,7 +62,10 @@ export function MemoryStatus() {
     <section className="sv-card space-y-3" aria-label={tr('supervisor.memory')}>
       <div className="sv-row">
         <h2 className="sv-grow">{project ? tr('supervisor.projectRulesAndMemory') : tr('supervisor.personalMemory')}</h2>
-        <code>{project ? filenames.project_agents : filenames.global_agents}</code>
+        <div className="inline-flex items-center gap-1">
+          <code>{project ? filenames.project_agents : filenames.global_agents}</code>
+          <CopyButton value={project ? filenames.project_agents : filenames.global_agents} label="记忆文件路径" />
+        </div>
       </div>
       <div className="sv-row">
         <strong className={over ? 'text-danger' : ''}>
@@ -142,10 +152,16 @@ export function MemoryPanel() {
         <ul className="mt-2 divide-y divide-paper-300 text-xs">
           {audit.items.map((p) => (
             <li key={p.id} className="flex flex-wrap gap-2 py-2">
-              <strong>{filenames[p.target] || tr('supervisor.pastProposals')}</strong>
+              <strong className="inline-flex items-center gap-1">
+                <span>{filenames[p.target] || tr('supervisor.pastProposals')}</span>
+                <CopyButton value={filenames[p.target]} label="记忆文件路径" />
+              </strong>
               <span>{p.action}</span>
               <span>{p.status}</span>
-              <code>{p.id}</code>
+              <span className="inline-flex items-center gap-0.5">
+                <code>{p.id}</code>
+                <CopyButton value={p.id} label="proposal_id" />
+              </span>
               {p.status !== 'pending' && (
                 <button
                   onClick={() =>
@@ -159,7 +175,12 @@ export function MemoryPanel() {
                   {tr('supervisor.deleteProposal')}
                 </button>
               )}
-              <span>{p.source_mandate_id}</span>
+              {p.source_mandate_id && (
+                <span className="inline-flex items-center gap-0.5">
+                  <span>{p.source_mandate_id}</span>
+                  <CopyButton value={p.source_mandate_id} label="source_mandate_id" />
+                </span>
+              )}
               <time>{new Date(p.resolved_at ?? p.created_at).toLocaleString()}</time>
             </li>
           ))}

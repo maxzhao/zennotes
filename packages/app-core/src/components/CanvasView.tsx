@@ -410,20 +410,30 @@ function CanvasFile({ card, editing }: { card: CanvasNode; editing: boolean }): 
 }
 const nodeTypes = { canvasCard: CanvasCard }
 
+export interface CanvasExternalAdapter {
+  body: string
+  readonly?: boolean
+  onChange: (body: string) => void
+  onSave?: () => void
+  resolveAssetUrl?: (file: string) => string
+}
+
 export function CanvasView({
   path,
-  embedded = false
+  embedded = false,
+  external
 }: {
   path: string
   embedded?: boolean
+  external?: CanvasExternalAdapter
 }): JSX.Element {
   return (
     <ReactFlowProvider>
-      <CanvasEditor path={path} embedded={embedded} />
+      <CanvasEditor path={path} embedded={embedded} external={external} />
     </ReactFlowProvider>
   )
 }
-function CanvasEditor({ path, embedded }: { path: string; embedded: boolean }): JSX.Element {
+function CanvasEditor({ path, embedded, external }: { path: string; embedded: boolean; external?: CanvasExternalAdapter }): JSX.Element {
   const content = useStore((s) => s.noteContents[path]),
     root = useStore((s) => s.vault?.root ?? '')
   const notes = useStore((s) => s.notes),
@@ -432,7 +442,7 @@ function CanvasEditor({ path, embedded }: { path: string; embedded: boolean }): 
     [embedError, setEmbedError] = useState('')
   useEffect(() => {
     let cancelled = false
-    if (embedded)
+    if (embedded && !external)
       void window.zen.readNote(path).then(
         (n) => {
           if (!cancelled) setEmbedBody(n.body)
@@ -444,8 +454,8 @@ function CanvasEditor({ path, embedded }: { path: string; embedded: boolean }): 
     return () => {
       cancelled = true
     }
-  }, [embedded, path, notes])
-  const raw = embedded ? embedBody : content?.body
+  }, [embedded, external, path, notes])
+  const raw = external ? external.body : embedded ? embedBody : content?.body
   const parsed = useMemo(() => {
     try {
       return { doc: raw == null ? empty() : parseCanvas(raw), error: '' }
@@ -524,8 +534,9 @@ function CanvasEditor({ path, embedded }: { path: string; embedded: boolean }): 
       return component && element ? { item: canvasItem(path, component), rects: [element.getBoundingClientRect()] } : null
     }
   }, !embedded)
-  const conflict = useVersionConflicts((s) => s.conflicts[conflictKey(root, path)])
-  const locked = embedded || readonly || !!parsed.error
+  const storeConflict = useVersionConflicts((s) => s.conflicts[conflictKey(root, path)])
+  const conflict = external ? undefined : storeConflict
+  const locked = embedded || readonly || !!external?.readonly || !!parsed.error
   const commit = (next: CanvasDocument, record = true): void => {
     if (locked) return
     const prev = serializeCanvas(docRef.current),
@@ -536,7 +547,8 @@ function CanvasEditor({ path, embedded }: { path: string; embedded: boolean }): 
       history.current.redo = []
     }
     docRef.current = next
-    useStore.getState().updateNoteBody(path, body)
+    if (external) external.onChange(body)
+    else useStore.getState().updateNoteBody(path, body)
   }
   const patch = (id: string, value: Partial<CanvasNode>): void =>
     commit(patchCanvasNode(docRef.current, id, value))
@@ -571,7 +583,8 @@ function CanvasEditor({ path, embedded }: { path: string; embedded: boolean }): 
     to.push(serializeCanvas(docRef.current))
     const next = parseCanvas(body)
     docRef.current = next
-    useStore.getState().updateNoteBody(path, body)
+    if (external) external.onChange(body)
+    else useStore.getState().updateNoteBody(path, body)
   }
   useEffect(() => {
     history.current = { undo: [], redo: [] }
@@ -1360,7 +1373,10 @@ function CanvasEditor({ path, embedded }: { path: string; embedded: boolean }): 
         Cannot open Canvas: {embedError || parsed.error}. Original bytes have not been changed.
       </div>
     )
-  const assetUrl = (file: string): string => window.zen.resolveVaultAssetUrl(root, file) ?? ''
+  const assetUrl = (file: string): string =>
+    external?.resolveAssetUrl
+      ? external.resolveAssetUrl(file)
+      : (window.zen.resolveVaultAssetUrl(root, file) ?? '')
   return (
     <Cards.Provider
       value={{

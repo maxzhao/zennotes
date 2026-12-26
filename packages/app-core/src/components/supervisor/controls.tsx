@@ -234,10 +234,11 @@ export function ProjectSelect({
   useLiveLocale()
 
   const { data } = usePlane()
+  const selectValue = global && value === '__global__' ? '' : value
   return (
     <label>
       {label}
-      <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value)}>
+      <select aria-label={label} value={selectValue} onChange={(e) => onChange(e.target.value)}>
         <option value="">{emptyLabel ?? (global ? tr('sessions.opcCoordinator') : tr('supervisor.chooseProject'))}</option>
         {data.fleet.map((p) => (
           <option disabled={!p.enabled || !p.available} key={p.project_id} value={p.project_id}>

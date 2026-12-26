@@ -86,6 +86,8 @@ import type {
 } from '@shared/workflows/types'
 import { useStore } from '../store'
 import type { WorkflowRunRecord } from '../store'
+import { absoluteVaultPath, copyMenuItem } from '../lib/copy-item'
+import { toProjectRelativePath } from '../lib/vault-layout'
 import { getSystemFolderLabel } from '../lib/system-folder-labels'
 import { useToastStore } from '../lib/toast'
 import { createVaultReader } from '../lib/workflow-vault-reader'
@@ -3864,6 +3866,22 @@ export function WorkflowsView(): JSX.Element {
         hint: menuHint('y'),
         onSelect: () => void copyWorkflow(item)
       })
+      const wfState = useStore.getState()
+      items.push(copyMenuItem('Copy Workflow ID', item.workflow.id, '工作流 ID'))
+      items.push(
+        copyMenuItem(
+          'Copy Source Path',
+          toProjectRelativePath(item.file.sourcePath, wfState.vaultSettings),
+          '工作流路径'
+        )
+      )
+      items.push(
+        copyMenuItem(
+          'Copy Absolute Path',
+          wfState.vault?.root ? absoluteVaultPath(wfState.vault.root, item.file.sourcePath) : '',
+          '工作流绝对路径'
+        )
+      )
       if (canExportFile) {
         items.push({ label: 'Export to file…', onSelect: () => void exportWorkflowToFile(item) })
       }

@@ -194,6 +194,7 @@ export const Preview = memo(function Preview({
   onRendered,
   readOnly = false,
   onChange,
+  projectMode,
 }: {
   readOnly?: boolean;
   onChange?: (body: string) => void;
@@ -201,6 +202,11 @@ export const Preview = memo(function Preview({
   notePath: string;
   onRequestEdit?: ((request?: PreviewEditRequest | null) => void) | null;
   onRendered?: (() => void) | null;
+  projectMode?: {
+    checkout: string;
+    resolveRawUrl: (relativePath: string) => string | null;
+    onOpenFile: (relativePath: string, line?: number) => void;
+  };
 }): JSX.Element {
   const ref = useRef<HTMLDivElement | null>(null);
   const mathRenderer = useStore((s) => s.mathRenderer);
@@ -319,7 +325,7 @@ export const Preview = memo(function Preview({
   const expandedForCurrent =
     embedExpansion?.src === markdown ? embedExpansion.out : null;
   useEffect(() => {
-    if (!hasEmbeds || expandedForCurrent != null) return;
+    if (projectMode || !hasEmbeds || expandedForCurrent != null) return;
     let cancelled = false;
     const replacements: EmbedReplacement[] = [];
     const timer = setTimeout(() => {
@@ -381,7 +387,7 @@ export const Preview = memo(function Preview({
   );
   // Tag-driven Typst definitions for this note (#486). Empty unless the setting
   // is on and the note's tags match a preamble, so most notes pay one lookup.
-  const typstPreamble = useStore((s) => selectTypstPreambleFor(s, notePath));
+  const typstPreamble = useStore((s) => (projectMode ? "" : selectTypstPreambleFor(s, notePath)));
   const typstPreambleRef = useRef(typstPreamble);
   typstPreambleRef.current = typstPreamble;
   const notesRef = useRef(notes);
@@ -513,6 +519,16 @@ export const Preview = memo(function Preview({
       // there until the next tap. A real pointer that is still over a link
       // puts it back on its next move. (#820)
       setHoveredLink(null);
+      if (projectMode) {
+        const rawHref = anchor.getAttribute("href") || "";
+        if (rawHref && !rawHref.startsWith("#") && !/^[a-z]+:/i.test(rawHref) && !rawHref.startsWith("//")) {
+          e.preventDefault();
+          const [filePart, frag] = rawHref.split("#");
+          const lineMatch = frag?.match(/^L(\d+)$/i);
+          projectMode.onOpenFile(filePart, lineMatch ? Number(lineMatch[1]) : undefined);
+        }
+        return;
+      }
       if (window.zen.getLinks && !anchor.classList.contains("hashtag")) {
         const raw = anchor.dataset.wikilink || anchor.dataset.localAssetHref || anchor.getAttribute("href") || "";
         if (anchor.classList.contains("wikilink") || (!externalLinkUrl(raw) && !/^[a-z]+:/i.test(raw))) {
@@ -847,22 +863,31 @@ export const Preview = memo(function Preview({
       }
     });
 
-    enhanceLocalAssetNodes(stage, {
-      vaultRoot: vault?.root,
-      notePath,
-      onRequestEdit,
-      pinnedAssetPath,
-      onActivatePinnedRef: () => {
-        if (!pinnedRefVisible) togglePinnedRefVisible();
-      },
-      onOpenAsset: (path) => {
-        void openNoteInTabRef.current(assetTabPath(path));
-      },
-      cloudSyncNotice:
-        oversizedFiles.size > 0
-          ? (assetPath) => oversizedCloudFileNotice(oversizedFiles, assetPath)
-          : null,
-    });
+    if (projectMode) {
+      stage.querySelectorAll<HTMLImageElement>("img[src]").forEach((img) => {
+        const src = img.getAttribute("src") || "";
+        if (!src || /^(https?:|data:|blob:)/i.test(src) || src.startsWith("/")) return;
+        const resolved = projectMode.resolveRawUrl(src);
+        if (resolved) img.src = resolved;
+      });
+    } else {
+      enhanceLocalAssetNodes(stage, {
+        vaultRoot: vault?.root,
+        notePath,
+        onRequestEdit,
+        pinnedAssetPath,
+        onActivatePinnedRef: () => {
+          if (!pinnedRefVisible) togglePinnedRefVisible();
+        },
+        onOpenAsset: (path) => {
+          void openNoteInTabRef.current(assetTabPath(path));
+        },
+        cloudSyncNotice:
+          oversizedFiles.size > 0
+            ? (assetPath) => oversizedCloudFileNotice(oversizedFiles, assetPath)
+            : null,
+      });
+    }
 
     enhancePreviewHeadingFolds(stage);
     enhanceCodeBlockCopy(stage, { notePath });

@@ -16,6 +16,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { NoteContent } from '@shared/ipc'
 import { parseOutline } from '../lib/outline'
 import { useStore } from '../store'
+import { CopyButton } from './CopyButton'
 import { usePanelResize } from '../lib/use-panel-resize'
 import { PanelResizeHandle } from './PanelResizeHandle'
 
@@ -76,8 +77,11 @@ export function OutlinePanel({ note, activeLine, onJump, fitWidth }: Props): JSX
     >
       <PanelResizeHandle onStart={startResize} />
       <div className="border-b border-paper-300/60 px-4 py-4">
-        <div className="text-xs font-medium uppercase tracking-[0.16em] text-ink-400">
-          Outline
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-xs font-medium uppercase tracking-[0.16em] text-ink-400">
+            Outline
+          </div>
+          <CopyButton value={note.path} label="笔记路径" />
         </div>
         <div className="mt-2 text-xs text-ink-500">
           {items.length === 0
@@ -110,6 +114,14 @@ export function OutlinePanel({ note, activeLine, onJump, fitWidth }: Props): JSX
                 <li
                   key={`${item.line}-${item.from}`}
                   ref={isActive ? activeItemRef : undefined}
+                  className={[
+                    'group flex min-w-0 items-center rounded transition-colors',
+                    isCursor
+                      ? 'bg-accent text-white ring-2 ring-white/45'
+                      : isActive
+                        ? 'bg-accent/12 font-medium text-accent'
+                        : 'text-ink-700 hover:bg-paper-200 hover:text-ink-900'
+                  ].join(' ')}
                 >
                   <button
                     type="button"
@@ -119,14 +131,7 @@ export function OutlinePanel({ note, activeLine, onJump, fitWidth }: Props): JSX
                     data-outline-idx={rowIndex}
                     data-outline-line={item.line}
                     data-outline-cursor={isCursor ? 'true' : undefined}
-                    className={[
-                      'flex w-full min-w-0 items-center gap-2 rounded px-2 py-1 text-left text-sm transition-colors',
-                      isCursor
-                        ? 'bg-accent text-white ring-2 ring-white/45'
-                        : isActive
-                          ? 'bg-accent/12 font-medium text-accent'
-                          : 'text-ink-700 hover:bg-paper-200 hover:text-ink-900'
-                    ].join(' ')}
+                    className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1 text-left text-sm"
                     style={{ paddingLeft: `${8 + (item.level - 1) * 12}px` }}
                   >
                     <span
@@ -139,6 +144,14 @@ export function OutlinePanel({ note, activeLine, onJump, fitWidth }: Props): JSX
                     </span>
                     <span className="min-w-0 flex-1 truncate">{item.text}</span>
                   </button>
+                  <CopyButton
+                    value={`${note.path}:${item.line}`}
+                    label="标题位置"
+                    className={[
+                      'mr-1 inline-flex shrink-0 items-center rounded p-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100',
+                      isCursor ? 'text-white/80 hover:bg-white/15 hover:text-white' : 'text-ink-400 hover:bg-paper-300/60 hover:text-ink-900'
+                    ].join(' ')}
+                  />
                 </li>
               )
             })}

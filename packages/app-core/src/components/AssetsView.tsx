@@ -6,6 +6,7 @@ import { MediaPlayer } from './asset-previews/AssetPreview'
 import { usePaneScroll } from '../lib/use-tab-scroll-memory'
 import type { AssetMeta } from '@shared/ipc'
 import { useStore, type AssetSortColumn, type AssetSortOrder } from '../store'
+import { absoluteVaultPath, copyMenuItem } from '../lib/copy-item'
 import { toProjectRelativePath } from '../lib/vault-layout'
 import { assetTabPath } from '../lib/asset-tabs'
 import { focusEditorNormalMode } from '../lib/editor-focus'
@@ -207,12 +208,21 @@ export function AssetsView(): JSX.Element {
     }
   }
 
+  const workspaceMode = useStore((s) => s.workspaceMode)
+  const absolutePathLabel =
+    workspaceMode === 'remote' ? 'Copy Server Path' : 'Copy Absolute Path'
+
   const menuItems = (asset: AssetMeta): ContextMenuItem[] => [
     { label: 'Open', onSelect: () => void openNoteInTab(assetTabPath(asset.path)) },
     { label: 'Copy embed', onSelect: () => copyEmbed(asset) },
     { label: 'Copy Path', onSelect: () => void window.zen.clipboardWriteText(
       toProjectRelativePath(asset.path, useStore.getState().vaultSettings)
     ) },
+    copyMenuItem(
+      absolutePathLabel,
+      vaultRoot ? absoluteVaultPath(vaultRoot, asset.path) : '',
+      absolutePathLabel
+    ),
     { label: 'Reveal in file manager', onSelect: () => void window.zen.revealNote(asset.path) },
     { label: 'Rename…', onSelect: () => void renameAsset(asset) },
     {

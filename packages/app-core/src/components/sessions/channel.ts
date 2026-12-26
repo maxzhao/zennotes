@@ -166,6 +166,14 @@ function scheduleChatDraftSave(sessionKey: string, value: string): void {
   }, DRAFT_DEBOUNCE_MS)
 }
 
+export function seedChatDraft(sessionKey: string, value: string): void {
+  scheduleChatDraftSave(sessionKey, value)
+}
+
+export function clearChatDraft(sessionKey: string): void {
+  scheduleChatDraftSave(sessionKey, '')
+}
+
 export function clearChatDrafts(): void {
   if (draftSaveTimer !== undefined) {
     clearTimeout(draftSaveTimer)
@@ -205,12 +213,16 @@ interface FormRequest {
   resolve: (value: unknown) => void
   reject: (error: Error) => void
 }
+export interface TimelineMessage extends SettledMessage {
+  optimistic?: 'sending' | 'queued'
+  pendingAttachments?: string[]
+}
 interface View {
   tree: SessionTreeNode[]
   seats: MeetingSeat[]
   children: ChildActivity[]
   session?: WebSession
-  messages: SettledMessage[]
+  messages: TimelineMessage[]
   before?: number
   info: SessionInfo
   network: SessionNetwork
@@ -307,6 +319,9 @@ function mergeTreeNode(old: SessionTreeNode | undefined, next: SessionTreeNode):
     ...(next.contextPercent == null && old.contextPercent != null
       ? { contextPercent: old.contextPercent }
       : {}),
+    ...(next.childSaveId == null && old.childSaveId != null
+      ? { childSaveId: old.childSaveId }
+      : {}),
   }
 }
 function replaceTreePreservingContext(prev: SessionTreeNode[], incoming: SessionTreeNode[]) {
@@ -345,8 +360,8 @@ function timelineMessage(message: SettledMessage): SettledMessage {
   if (typeof message.traceToolCount === 'number') row.traceToolCount = message.traceToolCount
   return row
 }
-function merge(first: SettledMessage[], second: SettledMessage[]) {
-  const byId = new Map<string, SettledMessage>()
+function merge(first: TimelineMessage[], second: TimelineMessage[]): TimelineMessage[] {
+  const byId = new Map<string, TimelineMessage>()
   for (const m of [...first, ...second])
     if (m && (m.role === 'user' || m.role === 'assistant' || m.kind === 'handoff_boundary')) {
       const old = byId.get(String(m.id))
@@ -355,7 +370,22 @@ function merge(first: SettledMessage[], second: SettledMessage[]) {
         old?.children?.length ? { ...m, children: mergeChildren(old.children, m.children || []) } : m,
       )
     }
-  return [...byId.values()]
+  const settled: TimelineMessage[] = []
+  const optimistic: TimelineMessage[] = []
+  for (const m of byId.values()) {
+    if (m.optimistic) optimistic.push(m)
+    else settled.push(m)
+  }
+  return [...settled, ...optimistic]
+}
+function dropMatchingOptimistic(messages: TimelineMessage[], committed: SettledMessage): TimelineMessage[] {
+  const target = committed.content.trim()
+  let idx = messages.findIndex(
+    (m) => m.optimistic && m.role === 'user' && m.content.trim() === target,
+  )
+  if (idx < 0) idx = messages.findIndex((m) => m.optimistic && m.role === 'user')
+  if (idx < 0) return messages
+  return [...messages.slice(0, idx), ...messages.slice(idx + 1)]
 }
 function normalizeInfo(previous: SessionInfo, meta: SessionMeta = {}): SessionInfo {
   // Title/context updates are sparse. Never carry another account's quota or
@@ -392,6 +422,9 @@ function hydrateHistory(
   oldestCycle?: number | null,
 ): Pick<View, 'messages' | 'before'> {
   const previous = new Map(view.messages.filter((m) => m.children?.length).map((m) => [m.id, m.children]))
+  const settledPrev = view.messages.filter((m) => !m.optimistic)
+  const settledPrevIds = new Set(settledPrev.map((m) => String(m.id)))
+  const pendingOptimistic = view.messages.filter((m) => m.optimistic)
   const page = merge(
     [],
     list(incoming).map((raw) => {
@@ -400,15 +433,21 @@ function hydrateHistory(
       return row
     }),
   )
+  const remainingOptimistic = pendingOptimistic.filter((opt) => {
+    const target = opt.content.trim()
+    return !page.some(
+      (m) => m.role === 'user' && !settledPrevIds.has(String(m.id)) && m.content.trim() === target,
+    )
+  })
   if (!page.length) {
     // A live-only update has no authority over paginated disk history.
     if (oldestCycle === undefined) return { messages: view.messages, before: view.before }
-    return { messages: [], before: undefined }
+    return { messages: remainingOptimistic, before: undefined }
   }
   const first = page[0]
-  const overlap = view.messages.findIndex((m) => m.id === first.id)
+  const overlap = settledPrev.findIndex((m) => m.id === first.id)
   const start = oldestCycle ?? first.cycle
-  const prefix = overlap >= 0 ? view.messages.slice(0, overlap) : view.messages.filter((m) => m.cycle < start)
+  const prefix = overlap >= 0 ? settledPrev.slice(0, overlap) : settledPrev.filter((m) => m.cycle < start)
   const before =
     prefix.length || (overlap === 0 && view.before == null)
       ? view.before
@@ -417,7 +456,7 @@ function hydrateHistory(
         : hasEarlier
           ? start
           : undefined
-  return { messages: merge(prefix, page), before }
+  return { messages: merge(merge(prefix, page), remainingOptimistic), before }
 }
 function normalizeAsk(ask?: WorkerAsk | ChatAsk): ChatAsk | undefined {
   if (!ask) return undefined
@@ -442,15 +481,24 @@ export function projectEvent(view: View, e: ChatEvent): Partial<View> {
   switch (e.type) {
     case 'session.hydrated': {
       const info = normalizeInfo(view.info, e.meta)
+      const stateExec = e.executionState
+        ? executing(e.executionState)
+        : e.meta?.execution_state
+          ? executing(e.meta.execution_state)
+          : undefined
       const running =
-        e.loopActive ??
-        (e.meta?.execution_state ? executing(e.meta.execution_state) : info.loopActive) ??
-        view.running
+        stateExec === false
+          ? false
+          : (e.loopActive ?? stateExec ?? info.loopActive ?? view.running)
       return {
         ...hydrateHistory(view, e.messages, e.hasEarlier, e.oldestCycle),
         tree: e.tree ? replaceTreePreservingContext(view.tree, e.tree) : view.tree,
         seats: e.group ? replaceSeatsPreservingContext(view.seats, mergeSeats([], groupSeats(e.group))) : view.seats,
-        children: e.children ? mergeChildren([], list(e.children)) : view.children,
+        children: e.children
+          ? mergeChildren([], list(e.children))
+          : running
+            ? view.children
+            : [],
         running,
         info: { ...info, loopActive: running },
         stream: running ? e.activeStream?.text || '' : '',
@@ -479,29 +527,47 @@ export function projectEvent(view: View, e: ChatEvent): Partial<View> {
       }
       return patch
     }
-    case 'activity.tool_upsert':
-      return { running: true, tools: list(e.tools), stream: '' }
-    case 'activity.cleared':
+    case 'activity.tool_upsert': {
+      const tools = list(e.tools)
+      return { running: tools.length > 0 ? true : view.running, tools, stream: '' }
+    }
+    case 'activity.cleared': {
+      const now = Date.now()
+      const settle = (child: ChildActivity) =>
+        activeChild(child.status)
+          ? { ...child, status: 'completed', elapsedMs: Math.max(child.elapsedMs ?? 0, now - (child.startedAt ?? now)) }
+          : child
+      const hasActiveInMessages = view.messages.some((m) => m.children?.some((c) => activeChild(c.status)))
       return {
         running: false,
         tools: [],
         stream: '',
         ask: undefined,
-        children: view.children.map((child) =>
-          activeChild(child.status)
-            ? { ...child, status: 'completed', elapsedMs: Date.now() - (child.startedAt ?? Date.now()) }
-            : child,
-        ),
+        children: view.children.map(settle),
+        ...(hasActiveInMessages
+          ? {
+              messages: view.messages.map((m) =>
+                m.children?.some((c) => activeChild(c.status))
+                  ? { ...m, children: m.children.map(settle) }
+                  : m,
+              ),
+            }
+          : {}),
       }
+    }
     case 'message.committed': {
       const message = timelineMessage(e.message)
-      const attach = view.children.filter(
-        (child) => message.role === 'assistant' && (child.cycle == null || child.cycle === message.cycle),
-      )
-      if (attach.length) message.children = mergeChildren(attach, message.children || [])
+      // Match post-refresh clean timeline: settle/clear live subagent cards on assistant commit
+      // instead of attaching them below the final reply bubble.
+      const remainingChildren =
+        message.role === 'assistant'
+          ? view.children.filter((child) => child.cycle != null && child.cycle !== message.cycle)
+          : view.children
+      const baseMessages =
+        message.role === 'user' ? dropMatchingOptimistic(view.messages, message) : view.messages
       return {
-        children: view.children.filter((child) => !attach.includes(child)),
-        messages: merge(view.messages, [message]),
+        children: remainingChildren,
+        messages: merge(baseMessages, [message]),
         stream: '',
         running: e.message.role === 'user' || view.running,
       }
@@ -514,7 +580,9 @@ export function projectEvent(view: View, e: ChatEvent): Partial<View> {
     case 'stream.delta':
       return e.kind === 'reasoning'
         ? {}
-        : { stream: e.kind === 'reset' ? '' : view.stream + e.delta, running: true }
+        : e.kind === 'reset'
+          ? { stream: '' }
+          : { stream: view.stream + e.delta, running: true }
     case 'interaction.ask_opened':
       return { ask: normalizeAsk(e.ask), running: true }
     case 'interaction.ask_closed':
@@ -543,6 +611,7 @@ export class SessionChannel {
   readonly state = createStore<View>(() => ({ ...initial }))
   readonly url: string
   private _draft = ''
+  private draftListeners = new Set<(draft: string, force?: boolean) => void>()
   get draft(): string {
     return this._draft
   }
@@ -550,6 +619,19 @@ export class SessionChannel {
     if (this._draft === value) return
     this._draft = value
     scheduleChatDraftSave(this.key, value)
+  }
+  onDraftChange(listener: (draft: string, force?: boolean) => void) {
+    this.draftListeners.add(listener)
+    return () => {
+      this.draftListeners.delete(listener)
+    }
+  }
+  private syncDraft(value: string, force = false) {
+    this.draft = value
+    for (const listener of this.draftListeners) listener(value, force)
+  }
+  replaceDraft(value: string) {
+    this.syncDraft(value, true)
   }
   scrollAnchor?: ChatScrollAnchor
   private readonly bottomListeners = new Set<() => void>()
@@ -745,7 +827,7 @@ export class SessionChannel {
         ...hydrateHistory(view, data.messages, data.has_more, data.oldest_cycle ?? null),
         tree: data.tree ? replaceTreePreservingContext(view.tree, data.tree) : view.tree,
         seats: data.group ? replaceSeatsPreservingContext(view.seats, mergeSeats([], groupSeats(data.group))) : view.seats,
-        children: data.children ? mergeChildren([], data.children) : view.children,
+        children: data.children ? mergeChildren([], data.children) : executing(s.execution_state) ? view.children : [],
         network: historyOnly ? 'disconnected' : 'connecting',
         tools: [],
         stream: '',
@@ -942,7 +1024,11 @@ export class SessionChannel {
     if (frame.sessionKey !== this.key) return
     if (frame.type === 'session.runtime_changed') {
       const session = this.state.getState().session
-      summarize(this.key, frame, this.focused)
+      summarize(
+        this.key,
+        session?.project_id ? { ...frame, project_id: session.project_id } : frame,
+        this.focused,
+      )
       if (session) this.runtime({ ...session, ...frame, session_key: this.key })
       return
     }
@@ -984,19 +1070,22 @@ export class SessionChannel {
       const title = meta?.display_title || (channel ? session && sessionTitle(session) : meta?.title)
       setSessionTitle(this.key, title)
     }
+    const pidPatch = this.state.getState().session?.project_id
+      ? { project_id: this.state.getState().session!.project_id }
+      : {}
     if (frame.type === 'interaction.ask_closed') {
       this.settle(frame.requestId)
-      summarize(this.key, { execution_state: 'running' })
+      summarize(this.key, { execution_state: 'running', ...pidPatch })
     }
     if (frame.type === 'interaction.ask_opened') {
       const ask = normalizeAsk(frame.ask)
       if (ask && useSettled.getState().has(askKey(ask.requestId))) return
-      summarize(this.key, { execution_state: 'waiting_ask', waiting_input: ask?.mode === 'input' })
+      summarize(this.key, { execution_state: 'waiting_ask', waiting_input: ask?.mode === 'input', ...pidPatch })
     }
     if (frame.type === 'message.committed' && frame.message.role === 'user')
-      summarize(this.key, { execution_state: 'running' })
+      summarize(this.key, { execution_state: 'running', ...pidPatch })
     if (frame.type === 'activity.cleared') {
-      summarize(this.key, { execution_state: 'idle' }, this.focused)
+      summarize(this.key, { execution_state: 'idle', ...pidPatch }, this.focused)
       this.finishForm()
       refreshOverview()
     }
@@ -1053,18 +1142,57 @@ export class SessionChannel {
       view = this.state.getState()
       if (!confirmed || !canSend(view)) return false
     }
-    this.scrollToBottom()
+    const messageId = crypto.randomUUID()
+    const optimisticId = `optimistic:${messageId}`
+    const submittedFiles = [...files]
+    const optimisticMessage: TimelineMessage = {
+      id: optimisticId,
+      cycle: 0,
+      role: 'user',
+      content: text,
+      kind: 'normal',
+      createdAt: Date.now(),
+      optimistic: 'sending',
+      ...(submittedFiles.length ? { pendingAttachments: submittedFiles.map((f) => f.name) } : {}),
+    }
     const preparing = view.network !== 'online' || view.hostState !== 'ready'
-    this.state.setState({ sending: true, preparing, problem: undefined })
+    const clearedDraft = this.draft === text && text ? text : ''
+    if (clearedDraft) this.syncDraft('')
+    this.state.setState((s) => ({
+      sending: true,
+      preparing,
+      problem: undefined,
+      sentMessageId: messageId,
+      files: s.files.filter((f) => !submittedFiles.includes(f)),
+      messages: merge(s.messages, [optimisticMessage]),
+    }))
+    this.scrollToBottom()
+
+    const rollback = () => {
+      this.state.setState((s) => ({
+        sentMessageId: s.sentMessageId === messageId ? undefined : s.sentMessageId,
+        messages: s.messages.filter((m) => m.id !== optimisticId),
+        files: submittedFiles.length
+          ? [...submittedFiles.filter((f) => !s.files.includes(f)), ...s.files]
+          : s.files,
+      }))
+      if (clearedDraft && !this.draft) {
+        this.syncDraft(clearedDraft)
+      }
+    }
+
     try {
       // A cold ticket may still be in flight. Wait for this connection only;
       // never automatically retry a mutation after a transport failure.
       if (view.network === 'disconnected') await this.connect(true)
       if (this.state.getState().network === 'connecting') await this.waitForConnection(hostWakeTimeoutMs)
       const connected = this.state.getState()
-      if (connected.network !== 'online' || !canSend(connected)) return false
+      if (connected.network !== 'online' || !canSend(connected)) {
+        rollback()
+        return false
+      }
       const paths = []
-      for (const file of files) {
+      for (const file of submittedFiles) {
         const body = new FormData()
         body.append('file', file)
         const { attachment: asset } = await request<{ attachment: WebAsset }>(this.url + '/upload', {
@@ -1081,15 +1209,21 @@ export class SessionChannel {
       await this.rpc({
         op: 'chat.send',
         ...(current && { allowConcurrent: true }),
-        messageId: crypto.randomUUID(),
+        messageId,
         text,
         attachmentPaths: paths,
         delivery,
       })
-      this.state.setState((s) => ({ files: s.files.filter((f) => !files.includes(f)) }))
+      if (delivery === 'queue') {
+        this.state.setState((s) => ({
+          messages: s.messages.map((m) =>
+            m.id === optimisticId ? { ...m, optimistic: 'queued' } : m,
+          ),
+        }))
+      }
       return true
     } catch (e) {
-      this.state.setState({ sentMessageId: undefined })
+      rollback()
       this.report(e)
       return false
     } finally {

@@ -1,5 +1,6 @@
-import { t as tr } from '@shared/i18n'
+import { getLocale, t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
+import { useProjectAdminServiceReady } from '../../lib/project-files'
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import type { LiveToolNode, WebAsset } from '@zennotes/bridge-contract/web-chat'
 import { EditorView } from '@codemirror/view'
@@ -11,12 +12,19 @@ import { attachInlineDiagramPanZoom } from '../../lib/inline-diagram-pan-zoom'
 import { scanBlocks, type Block } from '../../lib/mdxcn/blocks'
 import { decorate } from '../../lib/mdxcn/decorate'
 import { mountMdxcnPreview } from '../../lib/mdxcn/preview'
+import { currentBundleIndex } from '../../bundles'
 import { bundleManifestFromHref } from '../../lib/bundle-links'
 import { useStore } from '../../store'
 import { MediaViewerModal, UnifiedMediaView, type UnifiedMediaKind } from '../media'
 import { DiagramViewerModal, type ViewerDiagram, type ViewerDiagramKind } from '../DiagramViewerModal'
 import { useChatDisplayPrefs } from './chat-display-prefs'
-import { openChatVaultNote, resolveChatLinkTarget, type ChatLinkAction } from './file-links'
+import {
+  openChatFileInTab,
+  openChatVaultNote,
+  resolveChatFileTabTarget,
+  resolveChatLinkTarget,
+  type ChatLinkAction,
+} from './file-links'
 import { openBundle, assetFromPath, localPath } from './actions'
 import type { SessionChannel } from './channel'
 
@@ -40,6 +48,42 @@ function mediaUrl(channel: SessionChannel, path: string) {
   return channel.url + '/media?path=' + encodeURIComponent(path)
 }
 
+function OpenInTabModalAction({
+  channel,
+  rawPath,
+  checkout,
+  mediaKind,
+  onDone,
+}: {
+  channel: SessionChannel
+  rawPath?: string | null
+  checkout?: string | null
+  mediaKind?: string
+  onDone: () => void
+}) {
+  const projectAdminReady = useProjectAdminServiceReady()
+  const session = channel.state.getState().session
+  const tabPath = resolveChatFileTabTarget(rawPath, {
+    projectId: session?.project_id,
+    checkout: checkout ?? session?.checkout,
+    projectAdminReady,
+    mediaKind,
+  })
+  if (!tabPath) return null
+  return (
+    <button
+      type="button"
+      className="rounded-md border border-paper-300 bg-paper-100 px-2.5 py-1 hover:bg-paper-200"
+      onClick={() => {
+        void openChatFileInTab(channel.key, tabPath).catch(channel.report)
+        onDone()
+      }}
+    >
+      {getLocale() === 'en-US' ? 'Open in Tab' : '在 Tab 中打开'}
+    </button>
+  )
+}
+
 export function Media({ channel, asset }: { channel: SessionChannel; asset: WebAsset }) {
   useLiveLocale()
 
@@ -47,6 +91,14 @@ export function Media({ channel, asset }: { channel: SessionChannel; asset: WebA
   const { path, name } = asset,
     url = chatMediaUrl(channel, path, asset.timestamp),
     kind = mediaKindFromAsset(asset)
+  const popoutAction = (
+    <OpenInTabModalAction
+      channel={channel}
+      rawPath={path}
+      mediaKind={kind ?? 'download'}
+      onDone={() => setPopout(false)}
+    />
+  )
   if (bundleManifestFromHref(path))
     return (
       <button
@@ -68,6 +120,7 @@ export function Media({ channel, asset }: { channel: SessionChannel; asset: WebA
             subtitle={path !== name ? path : undefined}
             downloadUrl={url}
             downloadName={name}
+            headerActions={popoutAction}
             onClose={() => setPopout(false)}
           >
             <UnifiedMediaView
@@ -110,6 +163,7 @@ export function Media({ channel, asset }: { channel: SessionChannel; asset: WebA
             subtitle={path !== name ? path : undefined}
             downloadUrl={url}
             downloadName={name}
+            headerActions={popoutAction}
             onClose={() => setPopout(false)}
           >
             <UnifiedMediaView
@@ -156,6 +210,7 @@ export function Media({ channel, asset }: { channel: SessionChannel; asset: WebA
             downloadUrl={url}
             downloadName={name}
             defaultFullscreen
+            headerActions={popoutAction}
             onClose={() => setPopout(false)}
           >
             <UnifiedMediaView
@@ -254,6 +309,32 @@ function ensureDiagramExpandButton(el: HTMLElement, kind: ViewerDiagramKind, sou
   toolbar.appendChild(btn)
 }
 
+const AUTO_BUNDLE_RE = /(?:^|[\s(`])([^\s`<>()[\]*?]+\/zenbundle\.json)(?=$|[\s)`])/g
+const EXCLUDED_VAULT_BUNDLE_RE = /^(?:drafts|artifacts|upload)\//
+
+function normalizeVaultBundlePath(manifest: string): string | null {
+  const clean = manifest.replace(/^\.\//, '').replace(/^\/+/, '')
+  const vaultRel = clean.startsWith('.maxa/') ? clean.slice('.maxa/'.length) : clean
+  if (!vaultRel || !vaultRel.includes('/')) return null
+  if (vaultRel.split('/').some((seg) => !seg || seg === '.' || seg === '..' || seg === '...')) {
+    return null
+  }
+  return vaultRel
+}
+
+export function extractBundleCandidates(text: string): string[] {
+  if (!text.includes('zenbundle.json')) return []
+  const byVaultRel = new Map<string, string>()
+  for (const m of text.matchAll(AUTO_BUNDLE_RE)) {
+    const manifest = bundleManifestFromHref(m[1])
+    if (!manifest || !manifest.includes('/')) continue
+    const vaultRel = normalizeVaultBundlePath(manifest)
+    if (!vaultRel || byVaultRel.has(vaultRel)) continue
+    byVaultRel.set(vaultRel, manifest)
+  }
+  return Array.from(byVaultRel.values())
+}
+
 export type SelectItem = (quote: string, send: boolean) => void
 export const RichText = memo(function RichText({
   text,
@@ -273,11 +354,14 @@ export const RichText = memo(function RichText({
   useLiveLocale()
 
   const root = useRef<HTMLDivElement>(null)
-  const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string } | null>(null)
+  const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string; relPath?: string } | null>(null)
   const [expandedDiagram, setExpandedDiagram] = useState<ViewerDiagram | null>(null)
   const themeId = useStore((s) => s.themeId)
   const themeMode = useStore((s) => s.themeMode)
   const mathRenderer = useStore((s) => s.mathRenderer)
+  const assetFiles = useStore((s) => s.assetFiles)
+  const bundleIndex = useStore(currentBundleIndex)
+  const [probedBundles, setProbedBundles] = useState<string[]>([])
   const renderDiagramsEnabled = useChatDisplayPrefs((s) => s.renderMermaid)
   const deferDiagrams = streaming || !renderDiagramsEnabled
   const themeKey = `${themeId}:${themeMode}`
@@ -295,9 +379,11 @@ export const RichText = memo(function RichText({
       el.removeAttribute('poster')
       el.removeAttribute('src')
       try {
-        el.setAttribute('src', mediaUrl(channel, localPath(path)))
+        const resolvedLocal = localPath(path)
+        el.setAttribute('src', mediaUrl(channel, resolvedLocal))
         if (el.tagName === 'IMG') {
           el.setAttribute('loading', 'lazy')
+          el.setAttribute('data-chat-media-path', resolvedLocal)
           el.classList.add('zn-chat-inline-img')
         }
       } catch {
@@ -349,15 +435,74 @@ export const RichText = memo(function RichText({
       item.setAttribute('role', 'button')
       item.setAttribute('tabindex', '0')
     })
-    const bundles = Array.from(
-      new Set(
-        [...text.matchAll(/(?:^|[\s(`])([^\s`<>()[\]]*zenbundle\.json)(?=$|[\s)`])/g)]
-          .map((m) => bundleManifestFromHref(m[1]))
-          .filter((s): s is string => !!s),
-      ),
-    )
-    return { html: template.innerHTML, actions, bundles }
+    const bundleCandidates = extractBundleCandidates(text)
+    return { html: template.innerHTML, actions, bundleCandidates }
   }, [text, channel, !!onSelect, deferDiagrams, streaming, mathRenderer])
+
+  const indexedBundles = useMemo(() => {
+    if (!render.bundleCandidates.length) return { found: [] as string[], toProbe: [] as string[] }
+    const assetSet = new Set(assetFiles.map((a) => a.path))
+    const found: string[] = []
+    const toProbe: string[] = []
+    for (const candidate of render.bundleCandidates) {
+      const vaultRel = normalizeVaultBundlePath(candidate)
+      if (!vaultRel) continue
+      const indexed =
+        assetSet.has(vaultRel) ||
+        (bundleIndex.status === 'ready' && bundleIndex.paths.has(vaultRel))
+      if (indexed) {
+        found.push(candidate)
+      } else if (!streaming && EXCLUDED_VAULT_BUNDLE_RE.test(vaultRel)) {
+        toProbe.push(candidate)
+      }
+    }
+    return { found, toProbe }
+  }, [render.bundleCandidates, assetFiles, bundleIndex, streaming])
+
+  const probeKey = indexedBundles.toProbe.join('\0')
+  useEffect(() => {
+    if (!probeKey || typeof fetch !== 'function') {
+      setProbedBundles((prev) => (prev.length ? [] : prev))
+      return
+    }
+    let cancelled = false
+    const controller = new AbortController()
+    const candidates = probeKey.split('\0')
+    void Promise.all(
+      candidates.map(async (candidate) => {
+        const vaultRel = normalizeVaultBundlePath(candidate)
+        if (!vaultRel) return null
+        try {
+          const res = await fetch(chatMediaUrl(channel, `.maxa/${vaultRel}`), {
+            method: 'GET',
+            headers: { Range: 'bytes=0-0' },
+            credentials: 'same-origin',
+            signal: controller.signal,
+          })
+          if (res.body && typeof res.body.cancel === 'function') {
+            void res.body.cancel().catch(() => {})
+          }
+          return res.ok ? candidate : null
+        } catch {
+          return null
+        }
+      }),
+    ).then((results) => {
+      if (cancelled) return
+      setProbedBundles(results.filter((p): p is string => !!p))
+    })
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [channel, probeKey])
+
+  const visibleBundles = useMemo(() => {
+    if (!probedBundles.length) return indexedBundles.found
+    const allowed = new Set(indexedBundles.toProbe)
+    const verified = probedBundles.filter((p) => allowed.has(p))
+    return verified.length ? Array.from(new Set([...indexedBundles.found, ...verified])) : indexedBundles.found
+  }, [indexedBundles.found, indexedBundles.toProbe, probedBundles])
 
   useEffect(() => {
     const host = root.current
@@ -441,7 +586,11 @@ export const RichText = memo(function RichText({
     }
     if (target instanceof HTMLImageElement && target.classList.contains('zn-chat-inline-img') && target.src) {
       event?.preventDefault()
-      setLightboxImage({ src: target.src, alt: target.alt || '' })
+      setLightboxImage({
+        src: target.src,
+        alt: target.alt || '',
+        relPath: target.getAttribute('data-chat-media-path') || undefined,
+      })
       return
     }
     const fileLink = target.closest<HTMLElement>('[data-chat-link-kind]')
@@ -463,7 +612,11 @@ export const RichText = memo(function RichText({
         return
       }
       if (action.type === 'media' && action.mediaKind === 'image') {
-        setLightboxImage({ src: mediaUrl(channel, action.relPath), alt: action.label })
+        setLightboxImage({
+          src: mediaUrl(channel, action.relPath),
+          alt: action.label,
+          relPath: action.relPath,
+        })
         return
       }
       if (action.type === 'media' && action.mediaKind === 'download') {
@@ -499,7 +652,7 @@ export const RichText = memo(function RichText({
           }
         }}
       />
-      {render.bundles.map((path) => (
+      {visibleBundles.map((path) => (
         <Media key={path} asset={assetFromPath(path)} channel={channel} />
       ))}
       {lightboxImage && (
@@ -507,6 +660,15 @@ export const RichText = memo(function RichText({
           title={lightboxImage.alt || tr('sessions.imagePreview')}
           downloadUrl={lightboxImage.src}
           downloadName={lightboxImage.alt || 'image'}
+          headerActions={
+            <OpenInTabModalAction
+              channel={channel}
+              rawPath={lightboxImage.relPath}
+              checkout={projectRoot}
+              mediaKind="image"
+              onDone={() => setLightboxImage(null)}
+            />
+          }
           onClose={() => setLightboxImage(null)}
         >
           <UnifiedMediaView

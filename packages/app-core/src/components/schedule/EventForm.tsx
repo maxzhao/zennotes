@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { isScheduleVersionConflict } from '@zennotes/bridge-contract/schedule'
+import { CopyButton } from '../CopyButton'
 import { MEETING_STATUS_LABELS } from './schedule-ui'
 import type {
   ScheduleMeetingItem,
@@ -74,8 +75,12 @@ export function EventForm({
       </header>
       {event ? (
         <div className="space-y-3">
-          <p>
-            {event.project_name || '个人 / 全局'} · {MEETING_STATUS_LABELS[event.status] ?? event.status}
+          <p className="flex flex-wrap items-center gap-1.5">
+            <span>
+              {event.project_name || '个人 / 全局'} · {MEETING_STATUS_LABELS[event.status] ?? event.status}
+            </span>
+            <CopyButton value={event.meeting_id} label="会议 ID" text="ID" />
+            <CopyButton value={event.minutes_ref} label="纪要路径" text="纪要" />
           </p>
           <p>
             {new Date(event.start_at).toLocaleString()} – {new Date(event.end_at).toLocaleString()}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { makeLeaf, type PaneLayout, type PaneLeaf } from './pane-layout'
-import { chromeCarriesWindowDrag, isPaneOnTopEdge } from './window-chrome'
+import { chromeCarriesWindowDrag, isPaneOnTopEdge, isTopLeftPane } from './window-chrome'
 
 function split(direction: 'row' | 'column', children: PaneLayout[]): PaneLayout {
   return {
@@ -65,5 +65,26 @@ describe('isPaneOnTopEdge', () => {
 
   it('an unknown pane is not on the top edge', () => {
     expect(isPaneOnTopEdge(makeLeaf(), 'missing')).toBe(false)
+  })
+})
+
+describe('isTopLeftPane', () => {
+  it('returns true only for the single top-left leaf pane', () => {
+    const only = makeLeaf()
+    expect(isTopLeftPane(only, only.id)).toBe(true)
+
+    const topLeft = makeLeaf()
+    const topRight = makeLeaf()
+    const bottomLeft = makeLeaf()
+    const rightTop = makeLeaf()
+    const root = split('row', [
+      split('column', [split('row', [topLeft, topRight]), bottomLeft]),
+      rightTop
+    ])
+    expect(isTopLeftPane(root, topLeft.id)).toBe(true)
+    expect(isTopLeftPane(root, topRight.id)).toBe(false)
+    expect(isTopLeftPane(root, bottomLeft.id)).toBe(false)
+    expect(isTopLeftPane(root, rightTop.id)).toBe(false)
+    expect(isTopLeftPane(root, 'missing')).toBe(false)
   })
 })

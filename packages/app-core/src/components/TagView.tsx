@@ -12,6 +12,7 @@ import {
   type TagViewRow
 } from '../lib/tag-view-rows'
 import { resolveTypstPreambleFolder } from '../lib/typst-preamble'
+import { CopyButton } from './CopyButton'
 import { TagIcon, CloseIcon, DocumentIcon } from './icons'
 import { ContextMenu, type ContextMenuItem } from './ContextMenu'
 import { TaggedBlockText } from './TaggedBlockText'
@@ -672,70 +673,88 @@ export function TagView(): JSX.Element {
             if (row.kind === 'block') {
               const { note, block } = row
               return (
-                <button
+                <div
                   key={row.key}
-                  type="button"
                   data-tag-view-index={i}
                   data-tag-block-row={`${note.path}:${block.startLine + 1}`}
                   onMouseMove={() => moveTo(i)}
-                  onClick={() => {
-                    moveTo(i)
-                    void openBlock(note, block)
-                  }}
-                  title={`Open ${note.title || 'note'} at line ${block.startLine + 1}`}
                   className={[
-                    'flex w-full items-start gap-2 rounded-md py-1.5 pl-9 pr-3 text-left transition-colors',
+                    'group flex w-full items-start gap-2 rounded-md py-1.5 pl-9 pr-3 transition-colors',
                     isCursor ? 'vim-cursor' : 'hover:bg-current/5'
                   ].join(' ')}
                 >
-                  <span className="min-w-0 flex-1 border-l-2 border-paper-300/70 pl-2.5">
-                    <TaggedBlockText block={block} tags={selectedTags} highlight={filter} />
-                  </span>
-                  <span className="shrink-0 pt-0.5 font-mono text-2xs text-current/40">
-                    L{block.startLine + 1}
-                  </span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      moveTo(i)
+                      void openBlock(note, block)
+                    }}
+                    title={`Open ${note.title || 'note'} at line ${block.startLine + 1}`}
+                    className="flex min-w-0 flex-1 items-start gap-2 text-left"
+                  >
+                    <span className="min-w-0 flex-1 border-l-2 border-paper-300/70 pl-2.5">
+                      <TaggedBlockText block={block} tags={selectedTags} highlight={filter} />
+                    </span>
+                    <span className="shrink-0 pt-0.5 font-mono text-2xs text-current/40">
+                      L{block.startLine + 1}
+                    </span>
+                  </button>
+                  <CopyButton
+                    value={`${note.path}:${block.startLine + 1}`}
+                    label="块位置"
+                    className="inline-flex shrink-0 items-center rounded p-0.5 text-current/40 opacity-0 transition-opacity hover:bg-current/10 hover:text-current/90 group-hover:opacity-100 group-focus-within:opacity-100"
+                  />
+                </div>
               )
             }
             const { note } = row
             return (
-              <button
+              <div
                 key={row.key}
-                type="button"
                 data-tag-view-index={i}
                 data-tag-row={note.path}
                 onMouseMove={() => moveTo(i)}
-                onClick={() => {
-                  moveTo(i)
-                  void openNote(note)
-                }}
                 className={[
-                  'group flex w-full items-start gap-3 rounded-md px-3 py-2 text-left transition-colors',
+                  'group flex w-full items-start gap-2 rounded-md px-3 py-2 transition-colors',
                   isCursor ? 'vim-cursor' : 'hover:bg-current/5'
                 ].join(' ')}
               >
-                <span className="mt-0.5 shrink-0 text-current/50">
-                  <DocumentIcon width={14} height={14} />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm text-current/90">
-                    {note.title || '(untitled)'}
-                  </div>
-                  <div className="mt-0.5 truncate text-xs text-current/50">
-                    {folderLabel(note) || note.folder}
-                  </div>
-                  {/* The tagged blocks listed below say more than the opening
-                      of the note, so the excerpt only shows without them. */}
-                  {note.excerpt && row.blockCount === 0 && (
-                    <div className="mt-0.5 truncate text-xs text-current/40">
-                      {note.excerpt}
+                <button
+                  type="button"
+                  onClick={() => {
+                    moveTo(i)
+                    void openNote(note)
+                  }}
+                  className="flex min-w-0 flex-1 items-start gap-3 text-left"
+                >
+                  <span className="mt-0.5 shrink-0 text-current/50">
+                    <DocumentIcon width={14} height={14} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm text-current/90">
+                      {note.title || '(untitled)'}
                     </div>
-                  )}
-                </div>
-                <span className="shrink-0 text-xs text-current/40">
-                  {formatDate(note.updatedAt)}
-                </span>
-              </button>
+                    <div className="mt-0.5 truncate text-xs text-current/50">
+                      {folderLabel(note) || note.folder}
+                    </div>
+                    {/* The tagged blocks listed below say more than the opening
+                        of the note, so the excerpt only shows without them. */}
+                    {note.excerpt && row.blockCount === 0 && (
+                      <div className="mt-0.5 truncate text-xs text-current/40">
+                        {note.excerpt}
+                      </div>
+                    )}
+                  </div>
+                  <span className="shrink-0 text-xs text-current/40">
+                    {formatDate(note.updatedAt)}
+                  </span>
+                </button>
+                <CopyButton
+                  value={note.path}
+                  label="笔记路径"
+                  className="mt-0.5 inline-flex shrink-0 items-center rounded p-0.5 text-current/40 opacity-0 transition-opacity hover:bg-current/10 hover:text-current/90 group-hover:opacity-100 group-focus-within:opacity-100"
+                />
+              </div>
             )
           })
         )}

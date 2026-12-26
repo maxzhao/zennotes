@@ -17,6 +17,7 @@ import { assetTabPath } from '../lib/asset-tabs'
 import { LazyNoteHoverPreview as NoteHoverPreview } from './LazyNoteHoverPreview'
 import { promptApp } from '../lib/prompt-requests'
 import { focusEditorNormalMode } from '../lib/editor-focus'
+import { CopyButton } from './CopyButton'
 import { usePanelResize } from '../lib/use-panel-resize'
 import { PanelResizeHandle } from './PanelResizeHandle'
 
@@ -506,25 +507,32 @@ function ConnectionRow({
   // clicked); the chip on it names VimNav's key, so it exists only in Vim mode.
   const vimMode = useStore((s) => s.vimMode)
   return (
-    <button
-      type="button"
+    <div
+      role="button"
+      tabIndex={0}
       onClick={onOpen}
+      onKeyDown={(event) => {
+        if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+          event.preventDefault()
+          onOpen()
+        }
+      }}
       onPointerEnter={(event) => onHover(event.currentTarget.getBoundingClientRect())}
       onPointerLeave={onLeave}
       data-connections-idx={rowIndex}
       data-connections-type="note"
       data-connections-path={note.path}
       className={[
-        'group rounded-2xl border p-3 text-left transition-colors',
+        'group relative cursor-pointer rounded-2xl border p-3 text-left transition-colors',
         active
           ? 'bg-accent text-white ring-2 ring-white/45'
           : tone === 'mention'
-            ? 'border-paper-300/65 bg-paper-100/55 hover:border-accent/30 hover:bg-paper-100'
+            ? 'border-paper-300/50 bg-paper-50/55 hover:border-accent/30 hover:bg-paper-50/85'
             : 'border-paper-300/65 bg-paper-50/80 hover:border-accent/35 hover:bg-paper-50'
       ].join(' ')}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 flex-1 text-left">
           <div className={['truncate text-sm font-medium', active ? 'text-white' : 'text-ink-900'].join(' ')}>
             {note.displayTitle || note.title}
           </div>
@@ -532,16 +540,28 @@ function ConnectionRow({
             {note.path}
           </div>
         </div>
-        <span
-          className={[
-            'rounded-full px-2 py-1 text-2xs uppercase tracking-[0.14em]',
-            active ? 'bg-white/12 text-white/80' : 'bg-paper-200/80 text-ink-500'
-          ].join(' ')}
-        >
-          hover
-        </span>
+        <div className="flex shrink-0 items-center gap-1">
+          <CopyButton
+            value={note.path}
+            label="笔记路径"
+            className={[
+              'inline-flex shrink-0 items-center rounded p-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100',
+              active ? 'text-white/80 hover:bg-white/15 hover:text-white' : 'text-ink-400 hover:bg-paper-200/80 hover:text-ink-900'
+            ].join(' ')}
+          />
+          <span
+            className={[
+              'rounded-full px-2 py-1 text-2xs uppercase tracking-[0.14em]',
+              active ? 'bg-white/12 text-white/80' : 'bg-paper-200/80 text-ink-500'
+            ].join(' ')}
+          >
+            hover
+          </span>
+        </div>
       </div>
-      <div className={['mt-2 line-clamp-3 text-xs leading-5', active ? 'text-white/85' : 'text-ink-600'].join(' ')}>
+      <div
+        className={['mt-2 line-clamp-3 text-left text-xs leading-5', active ? 'text-white/85' : 'text-ink-600'].join(' ')}
+      >
         {summary}
       </div>
       {active && vimMode && (
@@ -549,7 +569,7 @@ function ConnectionRow({
           <ConnectionKeyHint keyLabel="p" label="preview" active />
         </div>
       )}
-    </button>
+    </div>
   )
 }
 
@@ -572,21 +592,28 @@ function AttachmentConnectionRow({
   const name = link.assetPath.split('/').pop() ?? link.assetPath
   const vimMode = useStore((s) => s.vimMode)
   return (
-    <button
-      type="button"
+    <div
+      role="button"
+      tabIndex={0}
       onClick={onOpen}
+      onKeyDown={(event) => {
+        if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+          event.preventDefault()
+          onOpen()
+        }
+      }}
       data-connections-idx={rowIndex}
       data-connections-type="attachment"
       data-connections-path={link.assetPath}
       className={[
-        'group rounded-2xl border p-3 text-left transition-colors',
+        'group cursor-pointer rounded-2xl border p-3 text-left transition-colors',
         active
           ? 'bg-accent text-white ring-2 ring-white/45'
           : 'border-paper-300/65 bg-paper-50/80 hover:border-accent/35 hover:bg-paper-50'
       ].join(' ')}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 flex-1 text-left">
           <div className={['truncate text-sm font-medium', active ? 'text-white' : 'text-ink-900'].join(' ')}>
             {name}
           </div>
@@ -594,16 +621,28 @@ function AttachmentConnectionRow({
             {link.assetPath}
           </div>
         </div>
-        <span
-          className={[
-            'rounded-full px-2 py-1 text-2xs uppercase tracking-[0.14em]',
-            active ? 'bg-white/12 text-white/80' : 'bg-paper-200/80 text-ink-500'
-          ].join(' ')}
-        >
-          file
-        </span>
+        <div className="flex shrink-0 items-center gap-1">
+          <CopyButton
+            value={link.assetPath}
+            label="附件路径"
+            className={[
+              'inline-flex shrink-0 items-center rounded p-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100',
+              active ? 'text-white/80 hover:bg-white/15 hover:text-white' : 'text-ink-400 hover:bg-paper-200/80 hover:text-ink-900'
+            ].join(' ')}
+          />
+          <span
+            className={[
+              'rounded-full px-2 py-1 text-2xs uppercase tracking-[0.14em]',
+              active ? 'bg-white/12 text-white/80' : 'bg-paper-200/80 text-ink-500'
+            ].join(' ')}
+          >
+            file
+          </span>
+        </div>
       </div>
-      <div className={['mt-2 line-clamp-2 text-xs leading-5', active ? 'text-white/85' : 'text-ink-600'].join(' ')}>
+      <div
+        className={['mt-2 line-clamp-2 text-left text-xs leading-5', active ? 'text-white/85' : 'text-ink-600'].join(' ')}
+      >
         A file in this vault, not a note. Click to open it.
       </div>
       {active && vimMode && (
@@ -611,7 +650,7 @@ function AttachmentConnectionRow({
           <ConnectionKeyHint keyLabel="↵" label="open" active />
         </div>
       )}
-    </button>
+    </div>
   )
 }
 
@@ -634,23 +673,31 @@ function MissingConnectionRow({
 }): JSX.Element {
   const vimMode = useStore((s) => s.vimMode)
   return (
-    <button
-      type="button"
-      onClick={onCreate}
-      disabled={ambiguous}
+    <div
+      role="button"
+      tabIndex={ambiguous ? -1 : 0}
+      aria-disabled={ambiguous || undefined}
+      onClick={ambiguous ? undefined : onCreate}
+      onKeyDown={(event) => {
+        if (!ambiguous && event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+          event.preventDefault()
+          onCreate()
+        }
+      }}
       data-connections-idx={rowIndex}
       data-connections-type="missing"
       data-connections-target={target}
       data-connections-suggested-path={suggestedPath}
       className={[
         'group rounded-2xl border p-3 text-left transition-colors',
+        ambiguous ? 'cursor-default' : 'cursor-pointer',
         active
           ? 'bg-accent text-white ring-2 ring-white/45'
           : 'border-amber-500/25 bg-amber-500/8 hover:border-amber-500/40 hover:bg-amber-500/12'
       ].join(' ')}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 flex-1 text-left">
           <div className={['truncate text-sm font-medium', active ? 'text-white' : 'text-ink-900'].join(' ')}>
             {target}
           </div>
@@ -658,16 +705,28 @@ function MissingConnectionRow({
             {suggestedPath}
           </div>
         </div>
-        <span
-          className={[
-            'rounded-full px-2 py-1 text-2xs uppercase tracking-[0.14em]',
-            active ? 'bg-white/12 text-white/80' : 'bg-amber-500/12 text-amber-200'
-          ].join(' ')}
-        >
-          {ambiguous ? "ambiguous" : "create"}
-        </span>
+        <div className="flex shrink-0 items-center gap-1">
+          <CopyButton
+            value={target}
+            label="未解析链接目标"
+            className={[
+              'inline-flex shrink-0 items-center rounded p-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100',
+              active ? 'text-white/80 hover:bg-white/15 hover:text-white' : 'text-ink-400 hover:bg-paper-200/80 hover:text-ink-900'
+            ].join(' ')}
+          />
+          <span
+            className={[
+              'rounded-full px-2 py-1 text-2xs uppercase tracking-[0.14em]',
+              active ? 'bg-white/12 text-white/80' : 'bg-amber-500/12 text-amber-200'
+            ].join(' ')}
+          >
+            {ambiguous ? "ambiguous" : "create"}
+          </span>
+        </div>
       </div>
-      <div className={['mt-2 line-clamp-2 text-xs leading-5', active ? 'text-white/85' : 'text-ink-600'].join(' ')}>
+      <div
+        className={['mt-2 line-clamp-2 text-left text-xs leading-5', active ? 'text-white/85' : 'text-ink-600'].join(' ')}
+      >
         {ambiguous ? `Ambiguous: ${candidates?.join(", ")}. Use an explicit path.` : "No note resolves this link yet. Click to create it."}
       </div>
       {active && vimMode && (
@@ -675,7 +734,7 @@ function MissingConnectionRow({
           <ConnectionKeyHint keyLabel="↵" label="create" active />
         </div>
       )}
-    </button>
+    </div>
   )
 }
 

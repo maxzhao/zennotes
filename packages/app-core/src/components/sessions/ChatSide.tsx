@@ -2,9 +2,12 @@ import { t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
 import { Generation, SessionIcon } from './SessionIndicator'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { ContextMenu } from '../ContextMenu'
+import { CloseIcon } from '../icons'
+import { resolveSessionCopyPayload, sessionIdMenuItem } from './session-id'
 import { useSessionTitles } from './summary'
 import { useStore } from '../../store'
-import { hideSide, moveMain, moveSide, showSide, useChatLayout } from './layout'
+import { hideSide, moveMain, moveSide, releaseSide, showSide, useChatLayout } from './layout'
 
 const SessionTab = lazy(() => import('./SessionTab'))
 function clamp(width: number) {
@@ -17,6 +20,7 @@ export function ChatSide() {
   const titles = useSessionTitles()
   const aside = useRef<HTMLElement>(null)
   const [dragWidth, setDragWidth] = useState<number>()
+  const [headerMenu, setHeaderMenu] = useState<{ x: number; y: number }>()
   const width = dragWidth ?? dockWidth
   const [narrow, setNarrow] = useState(() => window.innerWidth < 820)
   const drawer = !!visible && (narrow || sides[visible] === 'overlay')
@@ -100,7 +104,13 @@ export function ChatSide() {
             }}
           />
         )}
-        <header className="flex items-center gap-3 border-b border-paper-300 px-3 py-2 text-xs">
+        <header
+          className="flex items-center gap-2 border-b border-paper-300 px-3 py-2 text-xs"
+          onContextMenu={(e) => {
+            e.preventDefault()
+            setHeaderMenu({ x: e.clientX, y: e.clientY })
+          }}
+        >
           <SessionIcon sessionKey={visible} /><Generation sessionKey={visible} />
           <select
             aria-label={tr('sessions.dockSession')}
@@ -115,13 +125,48 @@ export function ChatSide() {
             ))}
           </select>
           {!narrow && (
-            <button onClick={() => void moveSide(visible, drawer ? 'dock' : 'overlay')}>
+            <button
+              type="button"
+              className="shrink-0 whitespace-nowrap"
+              onClick={() => void moveSide(visible, drawer ? 'dock' : 'overlay')}
+            >
               {drawer ? tr('sessions.dockRight') : tr('sessions.overlay')}
             </button>
           )}
-          <button onClick={() => void moveMain(visible)}>{tr('sessions.moveToMainEditor')}</button>
-          <button onClick={hideSide}>{tr('sessions.collapse')}</button>
+          <button
+            type="button"
+            className="shrink-0 whitespace-nowrap"
+            onClick={() => void moveMain(visible)}
+          >
+            {tr('sessions.moveToMainEditor')}
+          </button>
+          <button
+            type="button"
+            className="shrink-0 whitespace-nowrap"
+            onClick={hideSide}
+          >
+            {tr('sessions.collapse')}
+          </button>
+          <span aria-hidden="true" className="mx-0.5 h-3.5 w-px shrink-0 bg-paper-300" />
+          <button
+            type="button"
+            data-chat-side-close=""
+            aria-label={tr('sessions.close')}
+            title={tr('sessions.close')}
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-ink-500 transition-colors hover:bg-paper-200 hover:text-ink-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+            onClick={() => releaseSide(visible)}
+          >
+            <CloseIcon width={14} height={14} aria-hidden="true" />
+          </button>
         </header>
+        {headerMenu && (
+          <ContextMenu
+            x={headerMenu.x}
+            y={headerMenu.y}
+            items={[sessionIdMenuItem(resolveSessionCopyPayload(visible))]}
+            onClose={() => setHeaderMenu(undefined)}
+          />
+        )}
         <Suspense fallback={<p role="status">{tr('sessions.openingSession')}</p>}>
           <SessionTab key={visible} sessionKey={visible} paneId="side" />
         </Suspense>

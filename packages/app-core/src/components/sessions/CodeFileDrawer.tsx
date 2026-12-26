@@ -1,9 +1,11 @@
-import { t as tr } from '@shared/i18n'
+import { getLocale, t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import hljs from 'highlight.js'
 import { request } from '../supervisor/feed'
 import { openExternalFileLink } from '../../lib/external-file-link'
+import { useProjectAdminServiceReady } from '../../lib/project-files'
+import { openChatFileInTab, resolveChatFileTabTarget } from './file-links'
 import type { SessionChannel } from './channel'
 
 export interface CodeFilePreviewTarget {
@@ -67,13 +69,18 @@ function highlightLines(content: string, language: string): string[] {
 export function CodeFileDrawer({
   channel,
   target,
+  projectId,
+  checkout,
   onClose,
 }: {
   channel: SessionChannel
   target: CodeFilePreviewTarget
+  projectId?: string | null
+  checkout?: string | null
   onClose: () => void
 }) {
   useLiveLocale()
+  const projectAdminReady = useProjectAdminServiceReady()
 
   const [payload, setPayload] = useState<WorkspaceFilePayload | null>(null)
   const [error, setError] = useState('')
@@ -163,6 +170,31 @@ export function CodeFileDrawer({
       : null
   const mediaDownloadUrl = `${channel.url}/media?path=${encodeURIComponent(target.path)}`
   const desktopCanOpen = typeof window.zen?.openExternalFile === 'function'
+  const sessionMeta = channel.state.getState().session
+  const tabPath = useMemo(
+    () =>
+      resolveChatFileTabTarget(target.path, {
+        projectId: projectId ?? sessionMeta?.project_id,
+        checkout: checkout ?? sessionMeta?.checkout,
+        projectAdminReady,
+        startLine: target.startLine,
+        isExternal: target.kind === 'external',
+        binaryFallback: binaryFallback || !!error,
+      }),
+    [
+      binaryFallback,
+      checkout,
+      error,
+      projectAdminReady,
+      projectId,
+      sessionMeta?.checkout,
+      sessionMeta?.project_id,
+      target.kind,
+      target.path,
+      target.startLine,
+    ],
+  )
+  const openInTabLabel = getLocale() === 'en-US' ? 'Open in Tab' : '在 Tab 中打开'
 
   return (
     <div
@@ -192,6 +224,18 @@ export function CodeFileDrawer({
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
+            {tabPath && (
+              <button
+                type="button"
+                className="zn-chat-header-btn"
+                onClick={() => {
+                  void openChatFileInTab(channel.key, tabPath).catch(channel.report)
+                  onClose()
+                }}
+              >
+                {openInTabLabel}
+              </button>
+            )}
             <button
               type="button"
               className="zn-chat-header-btn"

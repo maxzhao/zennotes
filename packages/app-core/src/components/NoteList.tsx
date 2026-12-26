@@ -16,6 +16,7 @@ import { ContextMenu, type ContextMenuItem } from './ContextMenu'
 import { ResizeHandle } from './ResizeHandle'
 import { Button, IconButton } from './ui/Button'
 import { buildMoveNotePrompt, moveNoteVocabulary, parseMoveNoteTarget } from '../lib/move-note'
+import { absoluteVaultPath, copyMenuItem } from '../lib/copy-item'
 import { assetMoveTargetDir, buildMoveAssetPrompt } from '../lib/move-asset'
 import { naturalCompare } from '../lib/natural-sort'
 import { extractTags } from '../lib/tags'
@@ -244,6 +245,13 @@ export function NoteList(): JSX.Element {
     items.push({ label: 'Copy Path', onSelect: () => {
       void window.zen.clipboardWriteText(toProjectRelativePath(n.path, vaultSettings))
     } })
+    items.push(
+      copyMenuItem(
+        absolutePathLabel,
+        vault?.root ? absoluteVaultPath(vault.root, n.path) : '',
+        absolutePathLabel
+      )
+    )
     items.push({
       label: 'Open in Floating Window',
       onSelect: async () => {
@@ -291,6 +299,7 @@ export function NoteList(): JSX.Element {
 
     return items
   }, [
+    absolutePathLabel,
     canRevealInFileManager,
     menu,
     notes,
@@ -303,6 +312,8 @@ export function NoteList(): JSX.Element {
     moveNote,
     tabsEnabled,
     openNoteInTab,
+    vault?.root,
+    vaultSettings,
     folderLabels.archive,
     folderLabels.inbox,
     folderLabels.trash

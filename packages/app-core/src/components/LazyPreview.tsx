@@ -10,13 +10,20 @@ const DiagramTabViewImpl = lazy(() =>
   import('./Preview').then((mod) => ({ default: mod.DiagramTabView }))
 )
 
+export interface PreviewProjectMode {
+  checkout: string
+  resolveRawUrl: (relativePath: string) => string | null
+  onOpenFile: (relativePath: string, line?: number) => void
+}
+
 export function LazyPreview({
   markdown,
   notePath,
   onRequestEdit,
   onRendered,
   readOnly,
-  onChange
+  onChange,
+  projectMode
 }: {
   readOnly?: boolean
   onChange?: (body: string) => void
@@ -24,6 +31,7 @@ export function LazyPreview({
   notePath: string
   onRequestEdit?: ((request?: PreviewEditRequest | null) => void) | null
   onRendered?: (() => void) | null
+  projectMode?: PreviewProjectMode
 }): JSX.Element {
   return (
     <Suspense fallback={null}>
@@ -34,6 +42,7 @@ export function LazyPreview({
         onRendered={onRendered}
         readOnly={readOnly}
         onChange={onChange}
+        projectMode={projectMode}
       />
     </Suspense>
   )

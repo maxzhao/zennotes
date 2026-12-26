@@ -1,6 +1,7 @@
 import { quickQuery, projectTab, parseProjectTab } from '@shared/workbench'
 import type { ProjectFileIndex } from '@zennotes/bridge-contract/supervisor'
 import { useWorktree, useWorkbench } from './sessions/workbench'
+import { useProjectAdminServiceReady } from '../lib/project-files'
 import { enc, query as endpoint, useRead } from './supervisor/feed'
 import { allLeaves } from '../lib/pane-layout'
 import { scoreMatch } from '../lib/fuzzy-score'
@@ -27,6 +28,7 @@ import { isPrimaryNotesAtRoot, noteFolderLabel } from '../lib/vault-layout'
 import { useToastStore } from '../lib/toast'
 import { openTaggedBlock, useTagBlockIndex } from '../lib/tag-block-index'
 import { buildSearchPaletteRows, type SearchPaletteRow } from '../lib/search-palette-rows'
+import { CopyButton } from './CopyButton'
 import { Modal } from './ui/Modal'
 import { SearchCreateForm, type SearchCreateTarget } from './SearchCreateForm'
 import { TaggedBlockText } from './TaggedBlockText'
@@ -53,6 +55,7 @@ export function SearchPalette(): JSX.Element {
   const { text: query, line } = quickQuery(value)
   const [segment, setSegment] = useState<typeof segments[number]>('全部')
   const { project, tree, base } = useWorktree()
+  const projectAdminReady = useProjectAdminServiceReady()
   const layout = useStore((s) => s.paneLayout)
   const history = useStore((s) => s.noteBackstack)
   const closed = useStore((s) => s.closedTabStack)
@@ -136,8 +139,16 @@ export function SearchPalette(): JSX.Element {
       const file = parseProjectTab(path)
       return file && file.checkout === tree.path && file.project_id === project.project_id ? [file.path] : []
     })
-    const remote = segment === '已打开' ? [] : (files.data?.items ?? []).map((item) => typeof item === 'string' ? item : item.path)
+    const remote = segment === '已打开'
+      ? []
+      : (files.data?.items ?? []).flatMap((item) => {
+          if (typeof item === 'string') return item.startsWith('.maxa/') || item === '.maxa' ? [] : [item]
+          const kind = (item as { path: string; kind?: string }).kind
+          if (kind === 'vault' || item.path === '.maxa' || item.path.startsWith('.maxa/')) return []
+          return [item.path]
+        })
     const projectRows = [...new Set([...previous, ...remote])]
+      .filter((path) => path !== '.maxa' && !path.startsWith('.maxa/') && path !== '.git' && !path.startsWith('.git/'))
       .filter((path) => !query || scoreMatch(query,path)>0)
       .map((path): FileRow => ({kind:'project',path,key: projectTab({project_id:project.project_id, checkout:tree.path,path,line})}))
     if (!query) return [...projectRows.filter((row) => previous.includes(row.path)), ...noteRows, ...projectRows.filter((row) => !previous.includes(row.path))]
@@ -350,36 +361,66 @@ export function SearchPalette(): JSX.Element {
           ) : (
             rows.map((row, i) => {
               const isActive = i === active
-              if (row.kind === 'project') return <button key={row.key} data-search-idx={i}
-                onClick={(e) => void openRow(row,e.ctrlKey || e.metaKey)} onMouseMove={() => setActive(i)}
-                className={`flex w-full gap-3 px-4 py-2 text-left text-sm ${isActive ? 'bg-paper-200' : 'hover:bg-paper-200/70'}`}>
-                <span className="min-w-0 flex-1 truncate">{row.path}{line && ':' + line}</span><small>项目文件 · 只读</small>
-              </button>
+              if (row.kind === 'project') {
+                const copyValue = line ? `${row.path}:${line}` : row.path
+                return (
+                  <div
+                    key={row.key}
+                    data-search-idx={i}
+                    onMouseMove={() => setActive(i)}
+                    className={`group flex w-full min-w-0 items-center gap-2 px-4 py-2 text-sm ${isActive ? 'bg-paper-200' : 'hover:bg-paper-200/70'}`}
+                  >
+                    <button
+                      type="button"
+                      onClick={(e) => void openRow(row, e.ctrlKey || e.metaKey)}
+                      className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                    >
+                      <span className="min-w-0 flex-1 truncate">{row.path}{line && ':' + line}</span>
+                      <small>{projectAdminReady ? '项目文件' : '项目文件 · 只读'}</small>
+                    </button>
+                    <CopyButton
+                      value={copyValue}
+                      label="文件路径"
+                      className="inline-flex shrink-0 items-center rounded p-0.5 text-ink-400 opacity-0 transition-opacity hover:bg-paper-300/60 hover:text-ink-900 group-hover:opacity-100 group-focus-within:opacity-100"
+                    />
+                  </div>
+                )
+              }
               if (row.kind === 'block') {
                 return (
-                  <button
+                  <div
                     key={row.key}
                     data-search-idx={i}
                     data-search-block={`${row.note.path}:${row.block.startLine + 1}`}
-                    onClick={() => void openRow(row)}
                     onMouseMove={() => setActive(i)}
                     className={[
-                      'flex w-full min-w-0 items-start gap-2 py-1.5 pl-8 pr-4 text-left',
+                      'group flex w-full min-w-0 items-start gap-2 py-1.5 pl-8 pr-4',
                       isActive ? 'bg-paper-200' : 'hover:bg-paper-200/70'
                     ].join(' ')}
                   >
-                    <span className="min-w-0 flex-1 border-l-2 border-paper-300/70 pl-2.5 text-ink-800">
-                      <TaggedBlockText
-                        block={row.block}
-                        tags={tagTokens}
-                        highlight={freeText}
-                        clampClassName="line-clamp-2"
-                      />
-                    </span>
-                    <span className="shrink-0 pt-0.5 font-mono text-2xs text-ink-400">
-                      L{row.block.startLine + 1}
-                    </span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => void openRow(row)}
+                      className="flex min-w-0 flex-1 items-start gap-2 text-left"
+                    >
+                      <span className="min-w-0 flex-1 border-l-2 border-paper-300/70 pl-2.5 text-ink-800">
+                        <TaggedBlockText
+                          block={row.block}
+                          tags={tagTokens}
+                          highlight={freeText}
+                          clampClassName="line-clamp-2"
+                        />
+                      </span>
+                      <span className="shrink-0 pt-0.5 font-mono text-2xs text-ink-400">
+                        L{row.block.startLine + 1}
+                      </span>
+                    </button>
+                    <CopyButton
+                      value={`${row.note.path}:${row.block.startLine + 1}`}
+                      label="块位置"
+                      className="inline-flex shrink-0 items-center rounded p-0.5 text-ink-400 opacity-0 transition-opacity hover:bg-paper-300/60 hover:text-ink-900 group-hover:opacity-100 group-focus-within:opacity-100"
+                    />
+                  </div>
                 )
               }
               if (row.kind === 'more') {
@@ -405,41 +446,51 @@ export function SearchPalette(): JSX.Element {
               const n = row.note
               const dir = noteFolderLabel(n, vaultSettings)
               return (
-                <button
+                <div
                   key={row.key}
                   data-search-idx={i}
-                  onClick={(e) => void openRow(row,e.ctrlKey || e.metaKey)}
                   onMouseMove={() => setActive(i)}
                   className={[
-                    'flex w-full min-w-0 items-center gap-3 px-4 py-2 text-left',
+                    'group flex w-full min-w-0 items-center gap-2 px-4 py-2',
                     isActive ? 'bg-paper-200' : 'hover:bg-paper-200/70'
                   ].join(' ')}
                 >
-                  {/* Notes that share a name differ only by folder, so the row
-                      shows the folder the way the buffer switcher and the [[
-                      picker do (noteFolderLabel, #635, #982): the title keeps
-                      its natural width and the path takes what is left, losing
-                      its head first (dir="rtl", with the LRE/PDF embedding
-                      keeping the path itself left-to-right). A note at the top
-                      of the main notes area has no folder to show and keeps its
-                      area label. */}
-                  <span className="min-w-0 truncate text-sm font-medium text-ink-900">
-                    {n.displayTitle || n.title}
-                  </span>
-                  {dir ? (
-                    <span
-                      dir="rtl"
-                      data-search-dir
-                      className="min-w-0 flex-1 truncate text-xs text-ink-400"
-                    >
-                      {`\u202A${dir}\u202C`}
+                  <button
+                    type="button"
+                    onClick={(e) => void openRow(row, e.ctrlKey || e.metaKey)}
+                    className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                  >
+                    {/* Notes that share a name differ only by folder, so the row
+                        shows the folder the way the buffer switcher and the [[
+                        picker do (noteFolderLabel, #635, #982): the title keeps
+                        its natural width and the path takes what is left, losing
+                        its head first (dir="rtl", with the LRE/PDF embedding
+                        keeping the path itself left-to-right). A note at the top
+                        of the main notes area has no folder to show and keeps its
+                        area label. */}
+                    <span className="min-w-0 truncate text-sm font-medium text-ink-900">
+                      {n.displayTitle || n.title}
                     </span>
-                  ) : (
-                    <span className="ml-auto shrink-0 text-xs uppercase tracking-wide text-ink-400">
-                      {n.folder}
-                    </span>
-                  )}
-                </button>
+                    {dir ? (
+                      <span
+                        dir="rtl"
+                        data-search-dir
+                        className="min-w-0 flex-1 truncate text-xs text-ink-400"
+                      >
+                        {`\u202A${dir}\u202C`}
+                      </span>
+                    ) : (
+                      <span className="ml-auto shrink-0 text-xs uppercase tracking-wide text-ink-400">
+                        {n.folder}
+                      </span>
+                    )}
+                  </button>
+                  <CopyButton
+                    value={line ? `${n.path}:${line}` : n.path}
+                    label="笔记路径"
+                    className="inline-flex shrink-0 items-center rounded p-0.5 text-ink-400 opacity-0 transition-opacity hover:bg-paper-300/60 hover:text-ink-900 group-hover:opacity-100 group-focus-within:opacity-100"
+                  />
+                </div>
               )
             })
           )}

@@ -70,7 +70,7 @@ import {
 } from '../lib/cloud-auto-sync'
 import { requestSettingsTarget } from '../lib/settings-navigation'
 import { hideWindowToTray, useTrayStore } from '../lib/tray-runtime'
-import { EXCALIDRAW_SURFACE, SELF_KEYED_SURFACES } from '../lib/self-keyed-surfaces'
+import { EXCALIDRAW_SURFACE, GLOBAL_VIM_PASSTHROUGH_SURFACES, SELF_KEYED_SURFACES } from '../lib/self-keyed-surfaces'
 import { isWorkspaceVirtualTabPath } from '../lib/workspace-tabs'
 import {
   isExcalidrawPath,
@@ -695,10 +695,14 @@ export function VimNav(): JSX.Element | null {
         state.focusedPanel,
         isAtlasViewActive(state)
       )
+      const bracketsOwnedBySurface =
+        !!target?.closest(GLOBAL_VIM_PASSTHROUGH_SURFACES) ||
+        !!target?.closest('[data-project-file-tab], [data-code-editor-core]')
       if (
         !leaderPending.current &&
         !isEditorFocused(state.editorViewRef) &&
-        !atlasOwnsBrackets
+        !atlasOwnsBrackets &&
+        !bracketsOwnedBySurface
       ) {
         const consumeBufferKey = (): void => {
           e.preventDefault()
@@ -807,7 +811,10 @@ export function VimNav(): JSX.Element | null {
         ctrlWPending.current = false
         if (ctrlWTimer.current) clearTimeout(ctrlWTimer.current)
         clearEditorPendingVimStatus(state.editorViewRef)
-        const editorHasFocus = isEditorFocused(state.editorViewRef)
+        const projectEditorEl = document.activeElement instanceof HTMLElement
+          ? document.activeElement.closest('[data-project-diff-tab], [data-project-file-tab], [data-code-editor-core]')
+          : null
+        const editorHasFocus = isEditorFocused(state.editorViewRef) || !!projectEditorEl
 
         // <C-w>v / <C-w>s → vim-style splits. Clones the active pane's
         // current tab into a new pane. Works for any tab, including the
@@ -864,6 +871,21 @@ export function VimNav(): JSX.Element | null {
           return
         }
 
+        if (paneDir === 'h' || paneDir === 'l') {
+          const activeSplit = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>(
+            '[data-project-diff-tab] [data-diff-split-side]',
+          )
+          if (activeSplit) {
+            const diffRoot = activeSplit.closest<HTMLElement>('[data-project-diff-tab]')
+            const ev = new CustomEvent('zen:diff-pane-nav', {
+              cancelable: true,
+              detail: { direction: paneDir },
+            })
+            diffRoot?.dispatchEvent(ev)
+            if (ev.defaultPrevented) return
+          }
+        }
+
         if (
           paneDir &&
           (editorHasFocus ||
@@ -877,7 +899,8 @@ export function VimNav(): JSX.Element | null {
 
         const panels = getVisiblePanelsNow({
           sidebarOpen: state.sidebarOpen,
-          noteListOpen: state.noteListOpen,
+          noteListOpen: state.noteListOpen && state.sidebarPanel === 'knowledge',
+          sidebarPanel: state.sidebarPanel,
           unifiedSidebar: state.unifiedSidebar,
           tasksViewOpen: isTasksViewActive(state),
           atlasViewOpen: isAtlasViewActive(state),
@@ -916,7 +939,10 @@ export function VimNav(): JSX.Element | null {
         if (isEditorFocused(state.editorViewRef) && isEditorInsertMode(state.editorViewRef, state.vimMode)) return
         e.preventDefault()
         e.stopImmediatePropagation()
-        if (isEditorFocused(state.editorViewRef)) state.setFocusedPanel('editor')
+        const inProjectEditor =
+          document.activeElement instanceof HTMLElement &&
+          !!document.activeElement.closest('[data-project-diff-tab], [data-project-file-tab], [data-code-editor-core]')
+        if (isEditorFocused(state.editorViewRef) || inProjectEditor) state.setFocusedPanel('editor')
         clearEditorPendingVimStatus(state.editorViewRef)
         ctrlWPending.current = true
         if (ctrlWTimer.current) clearTimeout(ctrlWTimer.current)
@@ -1273,7 +1299,8 @@ export function VimNav(): JSX.Element | null {
           previewEl &&
           !leaderPending.current &&
           !editorInsertMode &&
-          !isEditorFocused(state.editorViewRef)
+          !isEditorFocused(state.editorViewRef) &&
+          !target?.closest(GLOBAL_VIM_PASSTHROUGH_SURFACES)
         ) {
           const tag = (e.target as HTMLElement | null)?.tagName
           if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
@@ -1338,7 +1365,7 @@ export function VimNav(): JSX.Element | null {
       // Handing the keyboard to a panel blurs the canvas first (see
       // releaseSelfKeyedSurfaceFocus), which is what makes DOM focus the
       // right test here.
-      if (target?.closest(EXCALIDRAW_SURFACE)) return
+      if (target?.closest(EXCALIDRAW_SURFACE) || target?.closest(GLOBAL_VIM_PASSTHROUGH_SURFACES)) return
 
       // Next / previous tab (#973) belong to the app handler in every panel.
       // The panel handlers below take every ArrowLeft / ArrowRight whatever
@@ -1355,6 +1382,7 @@ export function VimNav(): JSX.Element | null {
       // When focusedPanel is 'sidebar', always handle here — even if the
       // editor still holds stale DOM focus from a previous interaction.
       if (state.focusedPanel === 'sidebar') {
+        if (state.sidebarPanel.startsWith('ext:')) return
         handleSidebarKey(e, state)
         return
       }
@@ -1512,7 +1540,7 @@ export function VimNav(): JSX.Element | null {
     if (e.isComposing || e.keyCode === 229) return false
     if (document.querySelector('.cm-tooltip-autocomplete, .zn-chat-completions')) return false
     if (target?.closest('.cm-table-cell')?.getAttribute('contenteditable') === 'true') return false
-    if (target?.closest(SELF_KEYED_SURFACES)) return false
+    if (target?.closest(SELF_KEYED_SURFACES) || target?.closest(GLOBAL_VIM_PASSTHROUGH_SURFACES)) return false
 
     const chatRoot = target?.closest<HTMLElement>('.zn-chat') ?? null
     const composerEl = target?.closest<HTMLElement>('.zn-composer .cm-editor') ?? null

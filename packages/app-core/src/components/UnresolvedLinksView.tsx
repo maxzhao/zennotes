@@ -21,6 +21,7 @@ import {
 } from '../lib/keymaps'
 import { linkCreateDestination } from '../lib/link-popover'
 import { getSystemFolderLabel } from '../lib/system-folder-labels'
+import { CopyButton } from './CopyButton'
 import { Button } from './ui'
 import { LinkIcon, SearchIcon } from './icons'
 
@@ -414,6 +415,11 @@ function LegacyUnresolvedLinksView(): JSX.Element {
                     <span className="shrink-0 text-xs tabular-nums text-ink-500">
                       {count === 1 ? 'linked from 1 note' : `linked from ${count} notes`}
                     </span>
+                    <CopyButton
+                      value={row.group.target}
+                      label="未解析链接目标"
+                      className="inline-flex shrink-0 items-center rounded p-1 text-ink-400 opacity-0 transition-opacity hover:bg-paper-200/80 hover:text-ink-900 group-hover:opacity-100 group-focus-within:opacity-100"
+                    />
                     <Button
                       size="sm"
                       variant={selected ? 'primary' : 'secondary'}
@@ -464,6 +470,11 @@ function LegacyUnresolvedLinksView(): JSX.Element {
                       'Reading…'
                     )}
                   </span>
+                  <CopyButton
+                    value={row.occurrence ? `${row.note.path}:${row.occurrence.line}` : row.note.path}
+                    label="引用位置"
+                    className="inline-flex shrink-0 items-center rounded p-1 text-ink-400 opacity-0 transition-opacity hover:bg-paper-200/80 hover:text-ink-900 group-hover:opacity-100 group-focus-within:opacity-100"
+                  />
                 </li>
               )
             })}

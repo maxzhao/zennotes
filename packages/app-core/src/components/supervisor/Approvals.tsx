@@ -2,7 +2,10 @@ import { t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
 import { MeetingIcon } from '../sessions/SessionIndicator'
 import { AskForm } from '../sessions/AskForm'
+import { openChatSessionAt, stashPendingSessionJump } from '../sessions/navigation'
+import { isGlobalApprovalProjectId } from '../sessions/scope'
 import { askKey, settleAsk, useSettled } from '../sessions/summary'
+import { navigateWorkspace, webWorkspace } from '../../lib/web-workspace'
 import type { AskQuestion } from '@zennotes/bridge-contract/web-chat'
 import { usePages, LoadMoreBar, useHistoryFilters } from './LoadMoreBar'
 import { useCleanup } from './ConfirmCleanupDialog'
@@ -26,6 +29,8 @@ import {
   when,
 } from './controls'
 import { enc, post } from './feed'
+import { MinutesLink } from '../Meetings'
+import { CopyButton } from '../CopyButton'
 import { MemoryChangePreview } from './MemoryPanel'
 import { UpgradePreview } from './RadarPanel'
 import { StepTrack } from './Governance'
@@ -143,19 +148,22 @@ export function Approvals() {
                 <strong>{c.prompt?.meeting_type && <MeetingIcon type={c.prompt.meeting_type} />}{title(c)}</strong>
                 <small>{when(c.created_at)}</small>
               </button>
-              {c.status === 'settled' && (
-                <button
-                  onClick={() =>
-                    cleanup.open({
-                      title: tr('supervisor.deleteRecord'),
-                      scope: meta(title(c), when(c.created_at)),
-                      path: '/approvals/' + enc(c.request_id),
-                    })
-                  }
-                >
-                  {tr('supervisor.deleteRecord')}
-                </button>
-              )}
+              <div className="sv-row mt-0.5 justify-end gap-1">
+                <CopyButton value={c.request_id} label="request_id" text="ID" />
+                {c.status === 'settled' && (
+                  <button
+                    onClick={() =>
+                      cleanup.open({
+                        title: tr('supervisor.deleteRecord'),
+                        scope: meta(title(c), when(c.created_at)),
+                        path: '/approvals/' + enc(c.request_id),
+                      })
+                    }
+                  >
+                    {tr('supervisor.deleteRecord')}
+                  </button>
+                )}
+              </div>
             </div>
           ))}
           <LoadMoreBar page={result} />
@@ -276,10 +284,18 @@ function Pills({ card, meetingType, count }: { card: ApprovalCard; meetingType?:
     </div>
   ) : null
 }
-export function Detail({ card: c, review }: { card: ApprovalCard; review?: () => void }) {
+export function Detail({
+  card: c,
+  review,
+  onOpenSession,
+}: {
+  card: ApprovalCard
+  review?: () => void
+  onOpenSession?: () => void
+}) {
   useLiveLocale()
 
-  const { base, data, run, busy } = usePlane()
+  const { base, data, project, run, busy } = usePlane()
   const [pid, setPid] = useState('')
   const inbox =
     c.kind === 'ask' &&
@@ -315,6 +331,51 @@ export function Detail({ card: c, review }: { card: ApprovalCard; review?: () =>
     !ask &&
     (!['risk_gate', 'memory_write', 'config_change', 'radar_upgrade'].includes(c.kind) ||
       JSON.stringify(prompt).length > 1600)
+  const linkedSessionKey =
+    text(prompt.session_key) || text(prompt.thread_key) || text(mandate?.thread_key)
+  const linkedMessageId =
+    text(prompt.message_id) ||
+    text(prompt.source_message_id) ||
+    text(prompt.turn_message_id) ||
+    undefined
+  const isGlobalCard = isGlobalApprovalProjectId(c.project_id)
+  const targetProject = !isGlobalCard
+    ? data.fleet.find((p) => p.project_id === c.project_id)
+    : undefined
+  const sameWorkspace =
+    webWorkspace.mode === 'legacy'
+      ? true
+      : webWorkspace.scope === 'global'
+        ? isGlobalCard
+        : !isGlobalCard &&
+          !!c.project_id &&
+          (c.project_id === webWorkspace.projectId || c.project_id === project?.project_id)
+  const crossWorkspaceDestination = sameWorkspace
+    ? ''
+    : isGlobalCard
+      ? webWorkspace.globalURL
+      : targetProject?.zennotes_slug
+        ? `${webWorkspace.deploymentBase}/p/${encodeURIComponent(targetProject.zennotes_slug)}/`
+        : ''
+  const handleOpenSession = () => {
+    if (!linkedSessionKey) return
+    if (sameWorkspace) {
+      onOpenSession?.()
+      openChatSessionAt(linkedSessionKey, {
+        messageId: linkedMessageId,
+        requestId: c.request_id,
+      })
+      return
+    }
+    if (!crossWorkspaceDestination) return
+    stashPendingSessionJump(crossWorkspaceDestination, {
+      sessionKey: linkedSessionKey,
+      messageId: linkedMessageId,
+      requestId: c.request_id,
+    })
+    onOpenSession?.()
+    void navigateWorkspace(crossWorkspaceDestination)
+  }
   const summary = text(prompt.summary) || text(prompt.text) || text(prompt.body)
   const context = meeting
     ? {
@@ -359,11 +420,39 @@ export function Detail({ card: c, review }: { card: ApprovalCard; review?: () =>
   }
   return (
     <article className="sv-card sv-decision">
-      <small title={when(c.created_at)}>
-        {meta(kinds[c.kind], projectName(data, c.project_id), relativeTime(c.created_at))}
-      </small>
+      <div className="sv-row flex-wrap gap-1">
+        <small className="sv-grow" title={when(c.created_at)}>
+          {meta(kinds[c.kind], projectName(data, c.project_id), relativeTime(c.created_at))}
+        </small>
+        <CopyButton value={c.request_id} label="request_id" text="request_id" />
+        <CopyButton value={c.mandate_id} label="mandate_id" text="mandate_id" />
+        <CopyButton
+          value={text(prompt.session_key) || text(prompt.thread_key) || text(mandate?.thread_key)}
+          label="session_key"
+          text="session_key"
+        />
+      </div>
       <h2>{(prompt.meeting_type || mandate?.meeting_type) && <MeetingIcon type={prompt.meeting_type || mandate?.meeting_type} />}{title(c)}</h2>
-      {review && <button onClick={review}>{tr('supervisor.reviewDetails')}</button>}
+      {(review || linkedSessionKey) && (
+        <div className="sv-row flex-wrap gap-1.5">
+          {review && <button onClick={review}>{tr('supervisor.reviewDetails')}</button>}
+          {linkedSessionKey && (
+            <button
+              type="button"
+              data-open-approval-session=""
+              disabled={!sameWorkspace && !crossWorkspaceDestination}
+              title={
+                !sameWorkspace && !crossWorkspaceDestination
+                  ? tr('supervisor.openSessionUnavailable')
+                  : tr('supervisor.openSessionHint')
+              }
+              onClick={handleOpenSession}
+            >
+              {tr('supervisor.openSession')}
+            </button>
+          )}
+        </div>
+      )}
       {summary && summary !== title(c) && <p className="sv-brief">{summary}</p>}
       {c.kind === 'config_change' && prompt.rationale && prompt.rationale !== summary && (
         <p className="sv-brief">{tr('supervisor.proposalReason')}{prompt.rationale}</p>
@@ -381,6 +470,13 @@ export function Detail({ card: c, review }: { card: ApprovalCard; review?: () =>
         <div className="sv-preview">
           <UpgradePreview prompt={prompt} />
         </div>
+      )}
+      {!compact && c.kind === 'meeting_verdict' && text(prompt.minutes_path) && (
+        <MinutesLink
+          path={text(prompt.minutes_path)}
+          owner={c.project_id === '__global__' ? undefined : data.fleet.find((x) => x.project_id === c.project_id)}
+          thread={text(prompt.thread_key)}
+        />
       )}
       {typeof prompt.phase_count === 'number' &&
         prompt.phase_count > 1 &&

@@ -5,11 +5,13 @@ import type { ChildActivity, ChildTrace, TurnTraceStep } from '@zennotes/bridge-
 import { RoleIcon } from './SessionIndicator'
 import { useEffect, useRef, useState } from 'react'
 import type { LiveToolNode, SettledMessage, WebSession } from '@zennotes/bridge-contract/web-chat'
+import { ContextMenu } from '../ContextMenu'
 import { enc, request } from '../supervisor/feed'
 import { Activity, RichText, closeStream } from './RichContent'
 import { useChatDisplayPrefs } from './chat-display-prefs'
 import type { SessionChannel } from './channel'
 import { canEditTitle, renameSession, useSessionTitles } from './navigation'
+import { copySessionIdText, resolveChildCopyPayload, sessionIdMenuItem } from './session-id'
 
 export function SessionTitle({ channel, session }: { channel: SessionChannel; session?: WebSession }) {
   useLiveLocale()
@@ -66,13 +68,22 @@ export function SessionTitle({ channel, session }: { channel: SessionChannel; se
   )
 }
 
+function childMatchesTool(child: ChildActivity, tool: LiveToolNode): boolean {
+  if (!tool.callId) return false
+  if (child.parentCallId === tool.callId || child.id === tool.callId) return true
+  if (tool.members?.length) return tool.members.some((m) => childMatchesTool(child, m))
+  return false
+}
+
 export function RunningActivity({
   channel,
   tools,
+  children = [],
   stream,
 }: {
   channel: SessionChannel
   tools: LiveToolNode[]
+  children?: ChildActivity[]
   stream: string
 }) {
   useLiveLocale()
@@ -84,6 +95,30 @@ export function RunningActivity({
   }, [autoExpandTools])
   let node = tools.at(-1)
   while (node?.members?.length) node = node.members.at(-1)
+  const matchedIds = new Set<string>()
+  const toolSlots = tools.map((tool) => {
+    const matched = children.filter((child) => {
+      if (matchedIds.has(child.id)) return false
+      if (childMatchesTool(child, tool)) {
+        matchedIds.add(child.id)
+        return true
+      }
+      return false
+    })
+    return { tool, matched }
+  })
+  const unmatchedChildren = children
+    .filter((child) => !matchedIds.has(child.id))
+    .slice()
+    .sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0))
+  const activeChildSummary = children.find((c) => activeChild(c.status))
+  const collapsedLabel =
+    node?.view?.summary ||
+    node?.summary ||
+    node?.name ||
+    activeChildSummary?.title ||
+    activeChildSummary?.role ||
+    tr('sessions.running2')
   return (
     <section className="zn-session-card text-xs" aria-label={tr('sessions.activity')}>
       <button
@@ -93,17 +128,23 @@ export function RunningActivity({
         onClick={() => show(!expanded)}
       >
         <span className="min-w-0 flex-1 truncate" role="status">
-          {expanded ? tr('sessions.activity') : node?.view?.summary || node?.summary || node?.name || tr('sessions.running2')}
+          {expanded ? tr('sessions.activity') : collapsedLabel}
         </span>
         <span className="shrink-0 text-ink-500">{expanded ? tr('sessions.hideActivity') : tr('sessions.showActivity')}</span>
       </button>
       {expanded && (
-        <div className="mt-2 max-h-[42vh] overflow-auto overscroll-contain">
-          {tools.map((n, i) => (
-            <Activity channel={channel} node={n} key={n.callId || i} />
+        <div className="mt-2 max-h-[42vh] space-y-2 overflow-auto overscroll-contain">
+          {toolSlots.map(({ tool, matched }, i) => (
+            <div key={tool.callId || i} className="space-y-1.5">
+              <Activity channel={channel} node={tool} />
+              {matched.length > 0 && <ChildCards channel={channel} items={matched} />}
+            </div>
           ))}
+          {unmatchedChildren.length > 0 && <ChildCards channel={channel} items={unmatchedChildren} />}
           {stream && <div data-stream-body><RichText channel={channel} text={closeStream(stream)} streaming /></div>}
-          {!tools.length && !stream && <span className="text-ink-500">{tr('sessions.waitingForNextStep')}</span>}
+          {!tools.length && !unmatchedChildren.length && !stream && (
+            <span className="text-ink-500">{tr('sessions.waitingForNextStep')}</span>
+          )}
         </div>
       )}
     </section>
@@ -134,11 +175,13 @@ export function TraceDrawer({
   url,
   close,
   child,
+  childSaveId,
 }: {
   channel: SessionChannel
   url: string
   close: () => void
   child?: string
+  childSaveId?: string
 }) {
   useLiveLocale()
 
@@ -162,6 +205,9 @@ export function TraceDrawer({
     }
   }, [url])
   const steps = trace?.steps ?? trace?.traces?.flatMap((t) => t.steps ?? []) ?? []
+  const copyPayload = child
+    ? resolveChildCopyPayload({ childSaveId, leafChildSaveId: trace?.leaf_child_save_id })
+    : null
   return (
     <dialog
       ref={dialog}
@@ -170,11 +216,23 @@ export function TraceDrawer({
       onCancel={close}
       onKeyDown={(e) => e.stopPropagation()}
     >
-      <header className="sticky top-0 flex items-center justify-between border-b border-paper-300 bg-paper-100 px-5 py-3">
-        <h1 className="font-semibold">{child || tr('sessions.publicActivity')}</h1>
-        <button className="rounded-md px-2 py-1 hover:bg-paper-200" onClick={close}>
-          {tr('sessions.close')}
-        </button>
+      <header className="sticky top-0 flex items-center justify-between gap-3 border-b border-paper-300 bg-paper-100 px-5 py-3">
+        <h1 className="min-w-0 flex-1 truncate font-semibold">{child || tr('sessions.publicActivity')}</h1>
+        <div className="flex shrink-0 items-center gap-2">
+          {copyPayload && (
+            <button
+              type="button"
+              className="rounded-md px-2 py-1 text-xs text-ink-600 hover:bg-paper-200 hover:text-ink-900"
+              title={copyPayload}
+              onClick={() => void copySessionIdText(copyPayload)}
+            >
+              {tr('sessions.copySessionId')}
+            </button>
+          )}
+          <button className="rounded-md px-2 py-1 hover:bg-paper-200" onClick={close}>
+            {tr('sessions.close')}
+          </button>
+        </div>
       </header>
       <div className="space-y-4 p-5">
         {error ? (
@@ -238,14 +296,15 @@ export function PublicSteps({ channel, steps }: { channel: SessionChannel; steps
 }
 function Elapsed({ item }: { item: ChildActivity }) {
   const [now, tick] = useState(Date.now)
-  const active = activeChild(item.status)
+  const paused = item.status === 'waiting_ask' || item.status === 'waiting_input'
+  const ticking = activeChild(item.status) && !paused
   useEffect(() => {
-    if (!active) return
+    if (!ticking) return
     const timer = window.setInterval(() => tick(Date.now()), 1000)
     return () => window.clearInterval(timer)
-  }, [active])
+  }, [ticking])
   const elapsed =
-    active && item.startedAt ? Math.max(item.elapsedMs ?? 0, now - item.startedAt) : (item.elapsedMs ?? 0)
+    ticking && item.startedAt ? Math.max(item.elapsedMs ?? 0, now - item.startedAt) : (item.elapsedMs ?? 0)
   return <time className="shrink-0 tabular-nums">{Math.floor(elapsed / 1000)}s</time>
 }
 const statuses: Record<string, string> = {
@@ -263,12 +322,20 @@ function ChildCard({ channel, item }: { channel: SessionChannel; item: ChildActi
 
   const [expanded, expand] = useState(false)
   const [inspect, show] = useState(false)
+  const [cardMenu, setCardMenu] = useState<{ x: number; y: number }>()
   const type = item.kind === 'meeting' ? tr('sessions.submeeting') : tr('sessions.childSessions')
   const title = item.title || item.role || type
-  const saved =
-    !item.ephemeral && item.childSaveId && !['.', '..'].includes(item.childSaveId) ? item.childSaveId : null
+  const copyPayload = resolveChildCopyPayload({ childSaveId: item.childSaveId, ephemeral: item.ephemeral })
+  const saved = copyPayload ? copyPayload.slice('save_id:'.length) : null
   return (
-    <article className="zn-session-card text-xs" aria-label={`${type} · ${title}`}>
+    <article
+      className="zn-session-card text-xs"
+      aria-label={`${type} · ${title}`}
+      onContextMenu={(e) => {
+        e.preventDefault()
+        setCardMenu({ x: e.clientX, y: e.clientY })
+      }}
+    >
       <header className="flex flex-wrap items-center gap-2">
         <RoleIcon role={item.role} size={16} />
         <span className="text-ink-500">{type}</span>
@@ -280,13 +347,23 @@ function ChildCard({ channel, item }: { channel: SessionChannel; item: ChildActi
       {item.summary && <p className="my-2 break-words">{item.summary}</p>}
       {item.verdict && <p>{tr('sessions.decision')}{item.verdict}</p>}
       {item.minutesPath && <p className="break-all">{tr('sessions.minutes')}{item.minutesPath}</p>}
-      <div className="mt-2 flex gap-3 text-accent">
+      <div className="mt-2 flex flex-wrap gap-3 text-accent">
         <button type="button" aria-expanded={expanded} onClick={() => expand(!expanded)}>
           {expanded ? tr('sessions.hideActivity') : tr('sessions.showActivity')}
         </button>
         {saved && (
           <button type="button" aria-haspopup="dialog" onClick={() => show(true)}>
             {tr('sessions.openSeparately')}
+          </button>
+        )}
+        {copyPayload && (
+          <button
+            type="button"
+            className="zn-card-hover-action"
+            title={copyPayload}
+            onClick={() => void copySessionIdText(copyPayload)}
+          >
+            {tr('sessions.copySessionId')}
           </button>
         )}
       </div>
@@ -298,10 +375,19 @@ function ChildCard({ channel, item }: { channel: SessionChannel; item: ChildActi
           )}
         </section>
       )}
+      {cardMenu && (
+        <ContextMenu
+          x={cardMenu.x}
+          y={cardMenu.y}
+          items={[sessionIdMenuItem(copyPayload)]}
+          onClose={() => setCardMenu(undefined)}
+        />
+      )}
       {inspect && saved && (
         <TraceDrawer
           channel={channel}
           child={title}
+          childSaveId={saved}
           url={`${channel.url}/children/${enc(saved)}/trace`}
           close={() => show(false)}
         />

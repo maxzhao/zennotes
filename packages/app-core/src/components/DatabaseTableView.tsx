@@ -30,6 +30,7 @@ import {
   joinNoteLinks,
   isCheckboxTrue
 } from '../lib/database-cells'
+import { copyMenuItem } from '../lib/copy-item'
 import { ContextMenu, type ContextMenuItem } from './ContextMenu'
 import { IconButton } from './ui/Button'
 import { MoreIcon, TrashIcon, PlusIcon, DocumentIcon, DocumentTextIcon, ArrowUpRightIcon } from './icons'
@@ -397,8 +398,11 @@ export function DatabaseTableView({ csvPath, doc, view, isActive }: Props): JSX.
 
   const rowMenuItems = (rowId: string): ContextMenuItem[] => {
     const multi = selected.has(rowId) && selected.size > 1
+    const pagePath = doc.pages?.[rowId]
     return [
       { label: 'Open page', onSelect: () => openPage(rowId) },
+      copyMenuItem('Copy Row ID', rowId, '行 ID'),
+      ...(pagePath ? [copyMenuItem('Copy Page Path', pagePath, '记录页面路径')] : []),
       { kind: 'separator' },
       {
         label: multi ? `Delete ${selected.size} rows` : 'Delete row',
@@ -410,6 +414,8 @@ export function DatabaseTableView({ csvPath, doc, view, isActive }: Props): JSX.
   }
 
   const fieldMenuItems = (field: DbField): ContextMenuItem[] => [
+    copyMenuItem('Copy Field ID', field.id, '字段 ID'),
+    { kind: 'separator' },
     { label: 'Sort ascending', onSelect: () => updateDatabaseSchema(csvPath, updateView(doc, view.id, { sorts: [{ fieldId: field.id, direction: 'asc' }] })) },
     { label: 'Sort descending', onSelect: () => updateDatabaseSchema(csvPath, updateView(doc, view.id, { sorts: [{ fieldId: field.id, direction: 'desc' }] })) },
     { label: 'Clear sort', disabled: view.sorts.length === 0, onSelect: () => updateDatabaseSchema(csvPath, updateView(doc, view.id, { sorts: [] })) },

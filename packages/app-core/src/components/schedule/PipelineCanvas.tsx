@@ -21,6 +21,7 @@ import {
 import { Detail } from '../supervisor/Approvals'
 import { WorktreeDiff } from '../supervisor/WorktreeDiff'
 import { openApprovals, openChatTab } from '../sessions/navigation'
+import { CopyButton } from '../CopyButton'
 import { LoadMoreBar, usePages } from '../supervisor/LoadMoreBar'
 import { enc } from '../supervisor/feed'
 const button =
@@ -221,6 +222,11 @@ export function PipelineCanvas(props: Props) {
         >
           <div className="sv-row p-3">
             <h2 className="sv-grow">{slice?.title || phase?.title || p.title}</h2>
+            <CopyButton
+              value={slice ? `${p.slug}/${phase?.id ?? ''}/${slice.id}` : phase ? `${p.slug}/${phase.id}` : p.slug}
+              label="节点引用"
+              text="ref"
+            />
             <button aria-label="关闭节点检查" onClick={() => select(undefined)}>
               ×
             </button>
@@ -296,9 +302,19 @@ function Sessions({
   const driver = pipeline.driver_save_id || pipeline.last_chat_save_id
   const meeting = slice?.meeting_summary?.chat_save_id || phase?.meeting_summary?.chat_save_id
   return (
-    <div className="sv-row">
-      {driver && <button onClick={() => openChatTab(driver)}>打开驱动会话</button>}
-      {meeting && <button onClick={() => openChatTab(meeting)}>打开关联会议</button>}
+    <div className="sv-row flex-wrap">
+      {driver && (
+        <span className="inline-flex items-center gap-1">
+          <button onClick={() => openChatTab(driver)}>打开驱动会话</button>
+          <CopyButton value={driver} label="驱动会话 save_id" />
+        </span>
+      )}
+      {meeting && (
+        <span className="inline-flex items-center gap-1">
+          <button onClick={() => openChatTab(meeting)}>打开关联会议</button>
+          <CopyButton value={meeting} label="会议 save_id" />
+        </span>
+      )}
     </div>
   )
 }
@@ -322,7 +338,13 @@ function Logs({ checkout }: { checkout?: string }) {
           </button>
         ))}
       <LoadMoreBar page={page} />
-      {row?.thread_key && <button onClick={() => openChatTab(row.thread_key!)}>打开运行会话</button>}
+      {row && (
+        <div className="sv-row flex-wrap gap-1">
+          <CopyButton value={row.run_id} label="run_id" text="run_id" />
+          <CopyButton value={row.thread_key} label="thread_key" text="thread_key" />
+          {row.thread_key && <button onClick={() => openChatTab(row.thread_key!)}>打开运行会话</button>}
+        </div>
+      )}
       <pre>{detail.error || detail.data?.log_redacted || '暂无日志'}</pre>
     </>
   )

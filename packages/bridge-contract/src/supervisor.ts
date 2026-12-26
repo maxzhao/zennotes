@@ -168,6 +168,14 @@ export interface SupervisorDecision {
   overruled_at: string | null
 }
 
+export interface GlobalHostStatus {
+  host_state: HostState
+  active_exec_key?: string | null
+  active_exec_keys?: string[]
+  occupancy: CheckoutOccupancy | null
+  occupying_sessions?: CheckoutOccupancy[]
+}
+
 export interface SupervisorOverview {
   registry_revision: number
   needs_you: ApprovalCard[]
@@ -182,6 +190,7 @@ export interface SupervisorOverview {
   roles_catalog?: { role_id: string; display_name: string; description: string; read_only: boolean; icon?: string; tags?: string[] }[]
   channel_health: ChannelHealth
   fleet: SupervisorProject[]
+  global_host?: GlobalHostStatus | null
   unmanaged_candidates: { name: string; path: string; exists: boolean }[]
   triggers: SupervisorTrigger[]
   decision_audit: SupervisorDecision[]
@@ -336,6 +345,7 @@ export interface Checkout {
   host_state: HostState
   locked_by_local_nvim?: boolean
   occupancy: CheckoutOccupancy | null
+  occupying_sessions?: CheckoutOccupancy[]
   pending_ask_id?: string | null
 }
 export interface ActiveMandate {

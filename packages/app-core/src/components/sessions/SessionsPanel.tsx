@@ -1,5 +1,6 @@
 import { t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
+import { clearChatDraft } from './channel'
 import { releaseSide } from './layout'
 import { sessionGroup } from '@shared/web-chat'
 import { Generation, SessionIcon, SessionIndicator } from './SessionIndicator'
@@ -29,10 +30,10 @@ import { api, change, enc, post, query, refreshOverview, request, useSupervisor 
 import { Modal, openHost, PlaneContext, projectName } from '../supervisor/controls'
 import { minutesNote, roleTag } from '../Meetings'
 import { ThreadForm } from './ThreadForm'
+import { resolveSessionCopyPayload, sessionIdMenuItem } from './session-id'
 import {
   openChatTab,
   forkSession,
-  executionLabels,
   useTreeSelection,
   getSavedTree,
   resolveTree,
@@ -73,7 +74,6 @@ export function SessionRow({
   useLiveLocale()
 
   const title = useSessionTitles((state) => state[s.session_key]) || sessionTitle(s)
-  const label = s.locked_by_local_nvim ? tr('sessions.busyInLocalNeovim') : executionLabels[s.execution_state]
   const meeting = s.session_mode === 'meeting',
     badge = sourceBadge(s)
   const mode = meeting
@@ -95,9 +95,6 @@ export function SessionRow({
             {title}
             <Generation sessionKey={s.session_key} value={s.handoff_generation} />
           </span>
-          {(s.locked_by_local_nvim || s.execution_state !== 'idle') && (
-            <small className={s.execution_state === 'failed' ? 'text-red-500' : 'text-accent'}>{label}</small>
-          )}
         </span>
         <span className="mt-1 flex items-center gap-1 text-xs text-ink-500">
           <span aria-label={meeting ? tr('sessions.meeting') : tr('sessions.chat')} title={meeting ? tr('sessions.meeting') : tr('sessions.chat')}>
@@ -105,7 +102,7 @@ export function SessionRow({
           </span>
           {owner && (
             <span
-              className="max-w-[50%] shrink-0 truncate rounded bg-paper-200 px-1 text-ink-700"
+              className="max-w-[50%] shrink-0 truncate rounded bg-paper-200/70 px-1 text-ink-700"
               title={owner}
             >
               {owner}
@@ -113,7 +110,7 @@ export function SessionRow({
           )}
           <span className="truncate">{mode}</span>
           {badge && (
-            <span className="truncate rounded bg-paper-300/60 px-1" title={badge}>
+            <span className="truncate rounded bg-paper-300/50 px-1" title={badge}>
               {badge}
             </span>
           )}
@@ -121,7 +118,7 @@ export function SessionRow({
       </button>
       <button
         aria-label={tr('sessions.moreActionsFor0', {0: title})}
-        className="rounded-md px-2 py-1 text-ink-500 hover:bg-paper-300"
+        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-500 [@media(hover:hover)]:hover:bg-paper-200/70 [@media(hover:hover)]:hover:text-ink-900"
         onClick={(e) => {
           const { left, bottom } = e.currentTarget.getBoundingClientRect()
           menu(left, bottom)
@@ -278,7 +275,10 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
   function actions(s: WebSession): ContextMenuItem[] {
     const key = s.session_key,
       endpoint = base + '/sessions/' + enc(key)
-    const items: ContextMenuItem[] = [{ label: tr('sessions.open'), onSelect: () => open(s) }]
+    const items: ContextMenuItem[] = [
+      { label: tr('sessions.open'), onSelect: () => open(s) },
+      sessionIdMenuItem(resolveSessionCopyPayload(key, { leafSaveId: s.leaf_save_id })),
+    ]
     const add = (label: string, fn: () => Promise<unknown>, disabled = false, danger = false) =>
       items.push({ label, disabled: busy || disabled, danger, onSelect: () => perform(fn) })
     const manual = s.origin_kind === 'manual',
@@ -286,13 +286,15 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
     if (manual && !s.protected) {
       items.push({ label: tr('sessions.rename'), disabled: !canEditTitle(s), onSelect: () => rename(s) })
       if (s.session_mode === 'meeting') {
-        const owner = data?.fleet.find((p) => p.project_id === s.project_id)
-        const path = owner && s.minutes_path && minutesNote(s.minutes_path, owner)
+        const isGlobal = !s.project_id || s.project_id === '__global__'
+        const owner = isGlobal ? undefined : data?.fleet.find((p) => p.project_id === s.project_id)
+        const canOpenHere = isGlobal ? global : !!owner && project?.project_id === owner.project_id
+        const path = (isGlobal || owner) && s.minutes_path ? minutesNote(s.minutes_path, owner) : undefined
         items.push({
           label: tr('sessions.viewMinutes'),
-          disabled: !path,
+          disabled: !path || !canOpenHere,
           onSelect: () => {
-            if (path) openHost(path)
+            if (path && canOpenHere) openHost(path)
           },
         })
       } else
@@ -360,14 +362,23 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
       },
       lockedSession(s),
     )
-    if (!channel && !s.protected)
+    if (s.protected) {
+      items.push({
+        label: tr('sessions.deleteSession'),
+        hint: tr('sessions.boundToProjectTopic'),
+        disabled: true,
+        danger: true,
+      })
+    } else {
       add(
-        manual ? tr('sessions.deleteSession') : tr('sessions.clearThisRecord'),
+        manual || channel ? tr('sessions.deleteSession') : tr('sessions.clearThisRecord'),
         async () => {
           if (
             !(await confirmApp({
               title: tr('sessions.delete0', {0: s.title || tr('sessions.untitledSession')}),
-              description: tr('sessions.permanentlyDeleteChatHistoryAndUploadsThis'),
+              description: channel
+                ? tr('sessions.permanentlyDeleteChannelHistoryAndUploads')
+                : tr('sessions.permanentlyDeleteChatHistoryAndUploadsThis'),
               confirmLabel: tr('sessions.deletePermanently'),
               danger: true,
             }))
@@ -380,11 +391,13 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
             if (leaf.tabs.includes(path)) await state.closeTabInPane(leaf.id, path)
           releaseSide(key)
           await change(endpoint + '?confirm=true', 'DELETE')
+          clearChatDraft(key)
           sessionMembershipChanged(key)
         },
         lockedSession(s),
         true,
       )
+    }
     return items
   }
   const sessions = (page?.items ?? [])
@@ -397,19 +410,22 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
   return (
     <section
       aria-label={tr('sessions.sessionList')}
-      className="zn-sessions flex min-h-0 flex-1 flex-col gap-2 px-2 text-sm text-ink-900"
+      className="zn-sessions flex min-h-0 flex-1 flex-col text-sm text-ink-900"
     >
-      <header className="flex items-center justify-between gap-2 px-1">
-        <h2 className="text-base font-semibold">{tr('nav.sessions')}</h2>
+      <header className="flex shrink-0 items-center gap-1 px-3 pb-2">
+        <h2 className="min-w-0 flex-1 truncate text-base font-semibold">{tr('nav.sessions')}</h2>
         <button
-          className="ml-auto rounded p-1 text-ink-500 hover:bg-paper-200"
+          type="button"
+          className="zn-panel-header-button flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-ink-600 [@media(hover:hover)]:hover:bg-paper-200/70"
           aria-label={tr('sessions.refreshSessions')}
+          title={tr('sessions.refreshSessions')}
           onClick={() => void read()}
         >
           <Glyph name="refresh" size={16} />
         </button>
         <button
-          className="text-xs text-ink-500"
+          type="button"
+          className="zn-panel-header-button flex h-8 shrink-0 items-center rounded-md px-2 text-xs text-ink-600 [@media(hover:hover)]:hover:bg-paper-200/70 aria-pressed:bg-paper-300/70 aria-pressed:font-medium aria-pressed:text-ink-900"
           aria-pressed={rules}
           onClick={() => {
             setRules(!rules)
@@ -420,20 +436,64 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
         </button>
         {!rules && (
           <button
+            type="button"
             disabled={!data || busy}
-            className="flex items-center gap-1 rounded-md bg-accent px-2 py-1 text-xs text-paper-50"
+            aria-label={tr('sessions.new')}
+            title={tr('sessions.new')}
+            className="zn-panel-header-button flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-ink-600 [@media(hover:hover)]:hover:bg-paper-200/70 disabled:cursor-not-allowed disabled:opacity-40"
             onClick={() => create(true)}
           >
-            <PlusIcon width={14} />
-            {tr('sessions.new')}
+            <PlusIcon width={14} height={14} />
+            <span>{tr('sessions.new')}</span>
           </button>
         )}
       </header>
+      {!rules && (
+        <div className="shrink-0 px-3">
+          <label className="flex h-9 w-full items-center gap-2 rounded-lg border border-paper-300 bg-transparent px-2.5 text-sm text-ink-600 focus-within:border-accent focus-within:text-ink-900">
+            <Glyph name="search" size={16} />
+            <input
+              type="search"
+              className="w-full min-w-0 bg-transparent text-ink-900 placeholder:text-ink-500 outline-none"
+              aria-label={tr('sessions.searchSessions')}
+              placeholder={tr('sessions.searchSessions')}
+              value={q}
+              onChange={(e) => search(e.target.value)}
+            />
+          </label>
+        </div>
+      )}
+      {!rules && (
+        <div
+          role="group"
+          aria-label={tr('sessions.sessionList')}
+          className="mx-3 mt-3 flex shrink-0 rounded-lg border border-paper-300 p-0.5"
+        >
+          {Object.entries({
+            all: tr('sessions.all'),
+            manual: tr('sessions.manual'),
+            cron: tr('sessions.scheduled'),
+            channel: tr('sessions.channel'),
+          }).map(
+            ([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={origin === value}
+                onClick={() => choose(value)}
+                className="zn-panel-segment h-8 min-w-0 flex-1 truncate rounded-md px-1 text-sm text-ink-600 [@media(hover:hover)]:hover:bg-paper-200/70 aria-pressed:bg-paper-300/70 aria-pressed:font-medium aria-pressed:text-ink-900"
+              >
+                {label}
+              </button>
+            ),
+          )}
+        </div>
+      )}
       {!rules && global && (
-        <label className="flex items-center justify-between px-1 text-xs text-ink-500">
-          {tr('sessions.scope')}
+        <label className="mx-3 mt-2 flex shrink-0 items-center justify-between gap-2 text-xs text-ink-500">
+          <span>{tr('sessions.scope')}</span>
           <select
-            className="rounded-md border border-paper-300 bg-paper-50 px-2 py-1 text-ink-900"
+            className="rounded-lg border border-paper-300 bg-transparent px-2 py-1 text-xs text-ink-900 outline-none focus:border-accent"
             aria-label={tr('sessions.sessionScope')}
             value={allProjects ? 'project' : 'global'}
             onChange={(event) => {
@@ -447,12 +507,13 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
         </label>
       )}
       {!rules && selectedProject && (
-        <div className="flex items-center gap-1 text-xs">
+        <div className="mx-3 mt-2 flex shrink-0 items-center gap-1 text-xs">
           {[false, true].map((all) => (
             <button
               key={String(all)}
+              type="button"
               aria-pressed={allTrees === all}
-              className="shrink-0 rounded px-1 py-1 aria-pressed:bg-accent/15 aria-pressed:text-accent"
+              className="shrink-0 rounded-md px-2 py-1 text-ink-600 [@media(hover:hover)]:hover:bg-paper-200/70 aria-pressed:bg-paper-300/70 aria-pressed:font-medium aria-pressed:text-ink-900"
               onClick={() => setAllTrees(all)}
             >
               {all ? tr('sessions.allWorktrees') : tr('sessions.currentWorktree')}
@@ -460,7 +521,7 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
           ))}
           {!allTrees && (
             <select
-              className="min-w-0 flex-1 rounded border border-paper-300 bg-paper-50 p-1"
+              className="min-w-0 flex-1 rounded-lg border border-paper-300 bg-transparent px-2 py-1 text-xs text-ink-900 outline-none focus:border-accent"
               aria-label={tr('sessions.sessionWorktree')}
               value={currentTree}
               onChange={(e) => selectTree(selectedProject.project_id, e.target.value)}
@@ -476,43 +537,12 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
           )}
         </div>
       )}
-      {!rules && (
-        <label className="flex items-center gap-1 rounded-md border border-paper-300 bg-paper-50 px-2 py-1.5 focus-within:border-accent">
-          <Glyph name="search" size={16} />
-          <input
-            type="search"
-            className="w-full min-w-0 bg-transparent outline-none"
-            aria-label={tr('sessions.searchSessions')}
-            placeholder={tr('sessions.searchSessions')}
-            value={q}
-            onChange={(e) => search(e.target.value)}
-          />
-        </label>
-      )}
-      {!rules && (
-        <div className="flex gap-1 rounded-lg bg-paper-200 p-1 text-xs">
-          {Object.entries({
-            all: tr('sessions.all'),
-            manual: tr('sessions.manual'),
-            cron: tr('sessions.scheduled'),
-            channel: tr('sessions.channel'),
-          }).map(
-            ([value, label]) => (
-              <button
-                key={value}
-                aria-pressed={origin === value}
-                onClick={() => choose(value)}
-                className="flex-1 rounded-md py-1 aria-pressed:bg-paper-50 aria-pressed:shadow-sm"
-              >
-                {label}
-              </button>
-            ),
-          )}
-        </div>
-      )}
       {rules ? (
-        <div className="sv rounded-lg">
-          <div className="sv-stack min-h-0 overflow-auto p-2">
+        <div
+          className="sv zn-sidebar-scroll mt-1 min-h-0 flex-1 overflow-y-auto px-3 pb-3"
+          style={{ scrollbarGutter: 'stable', background: 'transparent' }}
+        >
+          <div className="sv-stack">
             <ServiceScope>
               <Cron />
             </ServiceScope>
@@ -520,9 +550,9 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
         </div>
       ) : (
         <>
-          <div className="flex items-center justify-between px-1 text-xs text-ink-500">
+          <div className="mx-3 mt-2 flex shrink-0 items-center justify-between px-0.5 text-xs text-ink-500">
             <select
-              className="bg-transparent"
+              className="bg-transparent text-ink-600 outline-none hover:text-ink-900"
               aria-label={tr('sessions.archiveStatus')}
               value={archived ? '1' : '0'}
               onChange={(e) => archive(e.target.value === '1')}
@@ -533,17 +563,20 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
             <span>{page && tr('sessions.0Sessions', {0: page.total_count ?? page.items.length})}</span>
           </div>
           {message && (
-            <p role="alert" className="break-words p-2 text-xs text-red-500">
+            <p role="alert" className="mx-3 mt-1 break-words rounded-lg px-2 py-1.5 text-xs text-red-500">
               {message}
             </p>
           )}
-          <div className="min-h-0 flex-1 overflow-auto overscroll-contain pb-4">
+          <div
+            className="zn-sidebar-scroll mt-2 min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3"
+            style={{ scrollbarGutter: 'stable' }}
+          >
             {[tr('sessions.running'), tr('nav.awaitingApproval'), tr('sessions.recentSessions')].map((group) => {
               const rows = sessions.filter((s) => sessionGroup(s) === group)
               if (!rows.length) return null
               return (
                 <section key={group} aria-label={group}>
-                  <h3 className="px-1 py-2 text-xs font-medium text-ink-500">{group}</h3>
+                  <h3 className="px-2 pb-1 pt-2 text-xs font-medium text-ink-500">{group}</h3>
                   {rows.map((s) =>
                     s.session_key === edit?.session_key ? (
                       <input
@@ -552,7 +585,7 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
                         aria-label={tr('sessions.newSessionTitle')}
                         maxLength={120}
                         defaultValue={useSessionTitles.getState()[s.session_key] || sessionTitle(s)}
-                        className="w-full rounded border border-accent bg-paper-50 p-2"
+                        className="w-full rounded-lg border border-accent bg-transparent px-2 py-1.5 text-sm text-ink-900 outline-none"
                         onBlur={() => rename(undefined)}
                         onKeyDown={(e) => {
                           if (e.nativeEvent.isComposing || e.keyCode === 229) return
@@ -632,6 +665,11 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
             {binding && (
               <Modal title={tr('sessions.channelBindings')} close={() => inspect(undefined)}>
                 <p>{binding.channel}</p>
+                <p>
+                  {binding.protected
+                    ? tr('sessions.bindingProtectionActive')
+                    : tr('sessions.bindingProtectionNone')}
+                </p>
                 <pre className="whitespace-pre-wrap break-words">
                   {JSON.stringify(binding.external_ref, null, 2)}
                 </pre>

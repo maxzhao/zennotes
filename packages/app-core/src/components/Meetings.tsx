@@ -4,6 +4,7 @@ import { useState } from 'react'
 import type { MandateRun, MeetingPack, SupervisorProject } from '@zennotes/bridge-contract/supervisor'
 import { Empty, openHost, ProjectSelect, TreeSelect, usePlane } from './supervisor/controls'
 import { IconSelect } from './supervisor/IconSelect'
+import { CopyButton } from './CopyButton'
 import { query, useRead } from './supervisor/feed'
 
 export function roleTag(role?: string | null) {
@@ -24,32 +25,32 @@ export function MeetingForm({
   const owner = project ?? data.fleet.find((p) => p.project_id === pid)
   return (
     <>
-      {!project && <ProjectSelect global={false} value={pid} onChange={select} />}
-      {owner && (
+      {!project && <ProjectSelect value={pid} onChange={select} />}
+      {(owner || (!project && pid === '')) && (
         <MeetingEditor
-          key={owner.project_id}
+          key={owner?.project_id ?? '__global__'}
           p={owner}
-          initial={initial === owner ? checkout : undefined}
+          initial={owner && initial === owner ? checkout : undefined}
           close={close}
         />
       )}
     </>
   )
 }
-function MeetingEditor({ p, initial, close }: { p: SupervisorProject; initial?: string; close: () => void }) {
+function MeetingEditor({ p, initial, close }: { p?: SupervisorProject; initial?: string; close: () => void }) {
   const { base, busy, run } = usePlane()
   const catalog = useRead<{ items: MeetingPack[] }>(
-    query(`${base}/meetings/catalog`, { project_id: p.zennotes_slug || p.project_id }),
+    query(`${base}/meetings/catalog`, { project_id: p ? (p.zennotes_slug || p.project_id) : '__global__' }),
   )
   const packs = catalog.data?.items ?? []
   const [type, choose] = useState('')
-  const [path, setPath] = useState(initial || p.project_root)
+  const [path, setPath] = useState(initial || p?.project_root || '')
   const [optional, select] = useState<string[]>([])
   const defaultPack = packs.find((item) => item.type === 'default') ?? packs[0]
   const pack = type ? packs.find((item) => item.type === type) : defaultPack
-  const tree = p.checkouts.find((c) => c.path === path)
-  const restricted = p.automation_tier === 'observe'
-  const disabled = busy || !p.enabled || !p.available || restricted || !tree?.available || !pack
+  const tree = p?.checkouts.find((c) => c.path === path)
+  const restricted = p?.automation_tier === 'observe'
+  const disabled = busy || !pack || (p ? !p.enabled || !p.available || restricted || !tree?.available : false)
   return (
     <form
       className="sv-stack"
@@ -61,9 +62,8 @@ function MeetingEditor({ p, initial, close }: { p: SupervisorProject; initial?: 
           await createSession(
             base,
             {
-              scope: 'project',
-              project_id: p.project_id,
-              checkout: path,
+              scope: p ? 'project' : 'global',
+              ...(p ? { project_id: p.project_id, checkout: path } : {}),
               session_kind: 'meeting',
               meeting_type: pack.type,
               members: pack.seats.filter((s) => !s.optional || optional.includes(s.role)).map((s) => s.role),
@@ -132,7 +132,7 @@ function MeetingEditor({ p, initial, close }: { p: SupervisorProject; initial?: 
           )}
         </section>
       )}
-      <TreeSelect project={p} value={path} onChange={setPath} />
+      {p && <TreeSelect project={p} value={path} onChange={setPath} />}
       {restricted && <p className="sv-warn">只读观察项目，升级授权后可发起会议。</p>}
       <button className="sv-primary" disabled={disabled}>
         {busy ? '正在创建会议…' : '创建会议'}
@@ -151,11 +151,17 @@ export function meetingResult(run?: MandateRun) {
 }
 
 // Host note paths are vault-relative. Never pass an arbitrary worker path to openNoteInPane.
-export function minutesNote(path: string, p: SupervisorProject) {
-  const root = [p.project_root, ...p.checkouts.map((c) => c.path)].find((root) =>
-    path.startsWith(`${root}/.maxa/meetings/`),
-  )
-  const relative = (root ? path.slice(root.length + 1) : path).replace(/^\.maxa\//, '')
+export function minutesNote(path: string, p?: SupervisorProject) {
+  let relative: string
+  if (p) {
+    const root = [p.project_root, ...p.checkouts.map((c) => c.path)].find((root) =>
+      path.startsWith(`${root}/.maxa/meetings/`),
+    )
+    relative = (root ? path.slice(root.length + 1) : path).replace(/^\.maxa\//, '')
+  } else {
+    const globalAbs = path.match(/\/\.maxa\/(meetings\/[^/\\]+\.md)$/)
+    relative = globalAbs ? globalAbs[1] : path.replace(/^\.maxa\//, '')
+  }
   if (
     !relative.startsWith('meetings/') ||
     !relative.endsWith('.md') ||
@@ -175,22 +181,27 @@ export function MinutesLink({
   thread?: string | null
 }) {
   const { project, switchTo } = usePlane()
-  if (!owner || !path) return null
+  if (!path) return null
   const note = minutesNote(path, owner)
   if (!note) return null
-  const local = project?.project_id === owner.project_id
+  const isGlobal = !owner
+  const local = isGlobal ? !project : project?.project_id === owner.project_id
   return (
-    <button
-      type="button"
-      className="sv-link"
-      title={note}
-      disabled={!local && !owner.zennotes_slug}
-      onClick={() => {
-        if (local) openHost(note)
-        else switchTo(owner, 'home', thread ?? '', note)
-      }}
-    >
-      查看会议纪要
-    </button>
+    <span className="inline-flex items-center gap-1">
+      <button
+        type="button"
+        className="sv-link"
+        title={note}
+        disabled={isGlobal ? !local : !local && !owner.zennotes_slug}
+        onClick={() => {
+          if (local) openHost(note)
+          else if (owner) switchTo(owner, 'home', thread ?? '', note)
+        }}
+      >
+        查看会议纪要
+      </button>
+      <CopyButton value={note} label="纪要路径" />
+      {thread && <CopyButton value={`session_key:${thread}`} label="会议会话 ID" text="ID" />}
+    </span>
   )
 }

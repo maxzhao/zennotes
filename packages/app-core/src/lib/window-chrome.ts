@@ -21,3 +21,12 @@ export function isPaneOnTopEdge(root: PaneLayout, paneId: string): boolean {
   const children = root.direction === 'column' ? root.children.slice(0, 1) : root.children
   return children.some((child) => isPaneOnTopEdge(child, paneId))
 }
+
+/**
+ * Whether pane `paneId` is the single top-left leaf pane in the split tree:
+ * every split above it (row or column) holds it in its first slot.
+ */
+export function isTopLeftPane(root: PaneLayout, paneId: string): boolean {
+  if (root.kind === 'leaf') return root.id === paneId
+  return root.children.length > 0 && isTopLeftPane(root.children[0], paneId)
+}

@@ -177,16 +177,7 @@ export function Composer({
   async function send(delivery: Delivery) {
     const view = editor.current
     if (!view || view.composing) return
-    const doc = view.state.doc
-    if (
-      (await c.submit(doc.toString(), c.state.getState().files, delivery)) &&
-      editor.current === view &&
-      view.state.doc === doc &&
-      !view.composing
-    ) {
-      view.dispatch({ changes: { from: 0, to: doc.length, insert: '' } })
-      if (!view.dom.closest('[hidden]')) view.focus()
-    }
+    await c.submit(view.state.doc.toString(), c.state.getState().files, delivery)
   }
   useEffect(() => {
     const hint = new Compartment()
@@ -261,6 +252,29 @@ export function Composer({
           },
         })
       : undefined
+    const stopDraftSync = c.onDraftChange((nextDraft, force) => {
+      if (editor.current !== view || view.composing) return
+      const current = view.state.doc.toString()
+      if (current === nextDraft) return
+      if (force || nextDraft === '' || current === '') {
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: nextDraft },
+          selection: { anchor: nextDraft.length },
+          scrollIntoView: true,
+        })
+        if (!view.dom.closest('[hidden]')) view.focus()
+      }
+    })
+    const stopFocusSync = useComposerFocus.subscribe((state) => {
+      if (state.key !== c.key) return
+      useComposerFocus.setState({ key: undefined })
+      const root = view.dom.closest('.zn-chat')
+      if (view.dom.closest('[hidden]') && root) {
+        root.dispatchEvent(new CustomEvent('chat-compose', { cancelable: true, detail: { insert: false } }))
+      } else {
+        view.focus()
+      }
+    })
     const unsubscribe = onLocaleChange(()=>view.dispatch({effects:hint.reconfigure(hintText())}))
     if (vimMode && c.draft && draftInsert.has(c)) insertMode(view)
     if (useComposerFocus.getState().key === c.key) {
@@ -303,6 +317,8 @@ export function Composer({
       detach?.()
       if (vimMode && c.draft && getCM(view)?.state.vim?.insertMode) draftInsert.add(c)
       else draftInsert.delete(c)
+      stopDraftSync()
+      stopFocusSync()
       unsubscribe()
       view.destroy()
       editor.current = undefined

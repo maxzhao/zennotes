@@ -17,6 +17,7 @@ import type {
 import DOMPurify from 'dompurify'
 import { renderMarkdown } from '../../lib/markdown'
 import { LoadMoreBar, usePages, Search, useHistoryFilters } from './LoadMoreBar'
+import { CopyButton } from '../CopyButton'
 import { RunCleanup, DeleteRun } from './Runs'
 import {
   Choices,
@@ -345,13 +346,17 @@ function History({ job }: { job?: CronJob }) {
                 item.has_log && item.log_bytes + (" "+tr('supervisor.bLogs')+""),
               )}
             </button>
+            <CopyButton value={item.run_id} label="run_id" />
             <DeleteRun item={item} />
           </div>
         ))}
         <LoadMoreBar page={page} />
       </section>
       <section className="sv-card">
-        <h2>{tr('supervisor.markdownReport')}</h2>
+        <div className="sv-row">
+          <h2 className="sv-grow">{tr('supervisor.markdownReport')}</h2>
+          {r && <CopyButton value={r.run_id} label="run_id" text="run_id" />}
+        </div>
         <Empty error={detail.error} loading={!!r} empty={!!r && !detail.data} />
         {detail.data?.log_redacted && <pre>{detail.data.log_redacted}</pre>}
         {report ? (
@@ -455,7 +460,9 @@ function Rule({ job: j, reports }: { job: CronJob; reports: () => void }) {
         <summary className="cursor-pointer" aria-label={c.name + (" "+tr('supervisor.operation')+"")}>
           •••
         </summary>
-        <div className="sv-row">
+        <div className="sv-row flex-wrap">
+          <CopyButton value={j.job_id} label="job_id" text="job_id" />
+          <CopyButton value={c.checkout} label="工作树路径" text="checkout" />
           <button disabled={busy} onClick={() => run(() => trial(base, j.job_id))}>
             {tr('supervisor.backgroundTest')}
           </button>
@@ -574,7 +581,10 @@ export function Cron() {
           />
           {result.data?.inherited_global?.map((j) => (
             <div key={j.job_id}>
-              {meta(j.config.name, j.schedule_expr)}
+              <div className="sv-row">
+                <span className="sv-grow">{meta(j.config.name, j.schedule_expr)}</span>
+                <CopyButton value={j.job_id} label="job_id" />
+              </div>
               <GateSummary job={j} />
             </div>
           ))}

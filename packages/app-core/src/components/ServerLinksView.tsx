@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { CopyButton } from './CopyButton'
 import { useStore } from '../store'
 import { useServerLinks } from '../lib/server-links'
 import { assetTabPath } from '../lib/asset-tabs'
@@ -37,9 +38,14 @@ function ReferenceRow({
       >
         {meta?.displayTitle || meta?.title || path || r.raw}
       </button>
-      <div className="text-xs text-ink-500">
-        {r.source}
-        {r.line ? `:${r.line}` : r.nodeId ? ` · node ${r.nodeId}` : ''} · {r.kind} · {r.status}
+      <div className="flex flex-wrap items-center gap-1 text-xs text-ink-500">
+        <span>
+          {r.source}
+          {r.line ? `:${r.line}` : r.nodeId ? ` · node ${r.nodeId}` : ''} · {r.kind} · {r.status}
+        </span>
+        <CopyButton value={r.line ? `${r.source}:${r.line}` : r.source} label="引用位置" />
+        <CopyButton value={path} label="目标路径" />
+        <CopyButton value={r.nodeId} label="nodeId" />
       </div>
       {r.status === 'ambiguous' && (
         <div className="text-xs">Candidates: {r.candidates.join(', ')}</div>

@@ -14,14 +14,13 @@ import { ActivityBar } from './ActivityBar'
 const SettingsModal = lazy(() =>
   import('./SettingsModal').then((module) => ({ default: module.SettingsModal })),
 )
-import { useProjectTerminal } from '../lib/project-terminal-state'
+import { isTerminalTabPath } from '../lib/project-terminal-state'
 import { ProjectDirectoryView } from './ProjectDirectory'
 import { PromptHost } from './PromptHost'
 import { ConfirmHost } from './ConfirmHost'
 import { ToastHost } from './ui'
 
 const VaultWorkspace = lazy(() => import('../App'))
-const ProjectTerminal = lazy(() => import('./ProjectTerminal'))
 const Editor = lazy(() => import('./Editor').then((module) => ({ default: module.Editor })))
 
 import { WorkspaceIdentity } from './WorkspaceIdentity'
@@ -159,7 +158,6 @@ function DirectoryWorkspace(): JSX.Element {
   }, [])
   const settings = useStore((s) => s.settingsOpen)
   const [sessions, showSessions] = useState(false)
-  const terminalMounted = useProjectTerminal((s) => s.open || !!s.target)
   const setShowProjects = (projectDirectoryOpen: boolean) => useStore.setState({ projectDirectoryOpen })
   const layout = useStore((s) => s.paneLayout)
   const activePaneId = useStore((s) => s.activePaneId)
@@ -180,7 +178,12 @@ function DirectoryWorkspace(): JSX.Element {
     return () => media.removeEventListener('change', apply)
   }, [themeId, themeFamily, themeMode])
   useEffect(() => {
-    if (isChatTabPath(activePath) || isExtensionTabPath(activePath ?? null) || isWorkspaceTool(activePath))
+    if (
+      isChatTabPath(activePath) ||
+      isTerminalTabPath(activePath) ||
+      isExtensionTabPath(activePath ?? null) ||
+      isWorkspaceTool(activePath)
+    )
       setShowProjects(false)
     else if (!allLeaves(layout).some((leaf) => leaf.tabs.length)) setShowProjects(true)
     useStore.getState().persistWorkspace()
@@ -227,11 +230,6 @@ function DirectoryWorkspace(): JSX.Element {
       <PromptHost />
       <ConfirmHost />
       <ToastHost />
-      {terminalMounted && (
-        <Suspense fallback={null}>
-          <ProjectTerminal />
-        </Suspense>
-      )}
     </div>
   )
 }

@@ -5,6 +5,7 @@ import { ServiceScope } from './supervisor/ServiceScope'
 import { PlaneContext } from './supervisor/controls'
 import { ProjectGovernance } from './supervisor/ProjectGovernance'
 import { SettingsIcon } from './icons'
+import { CopyButton } from './CopyButton'
 import { useContext } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { useStore } from '../store'
@@ -233,6 +234,10 @@ function ProjectDirectory() {
                             ? tr('nav.available')
                             : tr('nav.unavailable')}
                     </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-500">
+                    <CopyButton value={p?.project_id || project.project_id} label="项目 ID" text="ID" />
+                    {p?.project_root && <CopyButton value={p.project_root} label="根目录" text="路径" />}
                   </div>
                   {project.error && <p className="break-words text-xs text-red-500">{project.error}</p>}
                   <div className="mt-auto flex flex-wrap items-center gap-2">

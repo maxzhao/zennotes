@@ -47,8 +47,15 @@ export const SELF_KEYED_SURFACES = [
  */
 export const EXCALIDRAW_SURFACE = '[data-excalidraw-view]'
 
+/** Extension sidebars and diff viewers keep their internal normal-mode keys
+ *  while still allowing global Ctrl+W pane switching, Space leader, and gt/gT. */
+export const GLOBAL_VIM_PASSTHROUGH_SURFACES = [
+  '[data-extension-vim-surface]',
+  '[data-project-diff-tab]',
+].join(', ')
+
 /** Every surface that keeps the keys while it holds DOM focus. */
-const FOCUS_HANDOFF_SURFACES = `${SELF_KEYED_SURFACES}, ${EXCALIDRAW_SURFACE}`
+const FOCUS_HANDOFF_SURFACES = `${SELF_KEYED_SURFACES}, ${EXCALIDRAW_SURFACE}, ${GLOBAL_VIM_PASSTHROUGH_SURFACES}`
 
 /** Blur the active element when it sits inside a surface that keeps its own
  *  keys, so keys follow the store's focused panel instead of the surface's own
@@ -57,9 +64,16 @@ const FOCUS_HANDOFF_SURFACES = `${SELF_KEYED_SURFACES}, ${EXCALIDRAW_SURFACE}`
  *  or cancels the user's edit, the exact yank DatabaseTableView's claimFocus
  *  refuses in the other direction. The handoff only needs the surface's own
  *  container blurred. */
-export function releaseSelfKeyedSurfaceFocus(): void {
+export function releaseSelfKeyedSurfaceFocus(targetPanel?: string | null): void {
   const active = document.activeElement
   if (!(active instanceof HTMLElement) || !active.closest(FOCUS_HANDOFF_SURFACES)) return
   if (active.closest('input, textarea, button, [contenteditable="true"]')) return
+  // Keep focus when handing the keyboard to the sidebar that owns this extension surface.
+  if (
+    targetPanel === 'sidebar' &&
+    active.closest('[data-extension-slot="sidebar"] [data-extension-vim-surface]')
+  ) {
+    return
+  }
   active.blur()
 }

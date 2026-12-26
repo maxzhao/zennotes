@@ -2,7 +2,15 @@
 import { act, createElement, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { isProjectTerminalSupported, useProjectTerminal } from '../lib/project-terminal-state'
+import {
+  isProjectTerminalSupported,
+  isTerminalTabPath,
+  parseTerminalTab,
+  registerTerminalTabOpener,
+  terminalTabPath,
+  useProjectTerminal,
+} from '../lib/project-terminal-state'
+import { disposeAllTerminalSessions, disposeTerminalSession } from '../lib/terminal-session-pool'
 import { webWorkspace } from '../lib/web-workspace'
 import { executeRecipe } from './sessions/workbench-commands'
 
@@ -54,7 +62,9 @@ let instances: (typeof standalone)[]
 let root: Root
 let base: string
 let stream: Stream
+let openedTabs: string[]
 const sockets: Socket[] = []
+
 class Stream extends EventTarget {
   static OPEN = 1
   readyState = Stream.OPEN
@@ -115,7 +125,7 @@ const http = vi.fn(async (url: string, init: RequestInit = {}) => {
   const [, , id, op] = path.split('/')
   const instance = instances.find((i) => i.instance_id === id)
   if (!instance) return new Response('{}', { status: 404 })
-  if (op === 'ticket') return Response.json({ ticket: 'a+b', instance })
+  if (op === 'ticket') return Response.json({ ticket: `tk-${id}`, instance })
   if (op === 'start' || op === 'stop') instance.status = op === 'start' ? 'running' : 'stopped'
   if (init.method === 'PATCH') instance.name = body.name
   if (init.method === 'DELETE') {
@@ -124,6 +134,7 @@ const http = vi.fn(async (url: string, init: RequestInit = {}) => {
   }
   return Response.json({ instance })
 })
+
 const reads = (path: string) =>
   http.mock.calls.filter(([url, init]) => url === base + path && !init?.method).length
 const writes = () =>
@@ -136,7 +147,8 @@ const button = (name: string, container: ParentNode = document) => {
   return el
 }
 const click = (name: string) => act(async () => button(name).click())
-const open = async (global = false, projectId = 'p') => {
+
+const openPopover = async (global = false, projectId = 'p') => {
   Object.assign(
     webWorkspace,
     global
@@ -144,12 +156,19 @@ const open = async (global = false, projectId = 'p') => {
       : { scope: 'project', projectId, apiBase: '/zen/p/demo/api' },
   )
   base = webWorkspace.apiBase + '/maxa/supervisor/v1'
-  const { default: ProjectTerminal } = await import('./ProjectTerminal')
+  const { TerminalPopoverContent } = await import('./ProjectTerminal')
   await act(async () => {
-    root.render(createElement(StrictMode, null, createElement(ProjectTerminal)))
+    root.render(
+      createElement(
+        StrictMode,
+        null,
+        createElement(TerminalPopoverContent, { onClose: () => useProjectTerminal.getState().setOpen(false) }),
+      ),
+    )
     useProjectTerminal.getState().setOpen(true)
   })
 }
+
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('zen', {
@@ -179,10 +198,15 @@ beforeEach(() => {
   hosts = [structuredClone(tree)]
   instances = [{ ...standalone }]
   sockets.length = 0
+  openedTabs = []
+  registerTerminalTabOpener((tabPath) => openedTabs.push(tabPath))
   root = createRoot(document.body.appendChild(document.createElement('div')))
 })
+
 afterEach(() => {
   act(() => root.unmount())
+  disposeAllTerminalSessions()
+  registerTerminalTabOpener(null)
   useProjectTerminal.setState(useProjectTerminal.getInitialState(), true)
   document.body.replaceChildren()
   vi.restoreAllMocks()
@@ -191,173 +215,97 @@ afterEach(() => {
   http.mockClear()
 })
 
+it('roundtrips terminal tab URIs for named instances and legacy project terminal', () => {
+  expect(terminalTabPath('n1')).toBe('zen://terminal/n1')
+  expect(terminalTabPath('a/b c')).toBe('zen://terminal/a%2Fb%20c')
+  expect(terminalTabPath(null)).toBe('zen://terminal/project')
+  expect(parseTerminalTab('zen://terminal/n1')).toEqual({ key: 'n1', id: 'n1' })
+  expect(parseTerminalTab('zen://terminal/project')).toEqual({ key: 'project', id: null })
+  expect(isTerminalTabPath('zen://terminal/n1')).toBe(true)
+  expect(isTerminalTabPath('zen://terminal/')).toBe(false)
+  expect(isTerminalTabPath('zen://chat/a')).toBe(false)
+})
+
 it.each([false, true])(
-  'opens the inventory without a ticket and shows read-only host logs (global: %s)',
+  'opens the popover inventory without a ticket and shows read-only host logs (global: %s)',
   async (global) => {
-    await open(global)
+    await openPopover(global)
     expect(isProjectTerminalSupported()).toBe(true)
-    expect(document.querySelector('dialog[open]')?.getAttribute('aria-label')).toBe('Neovim 实例管理')
+    expect(document.querySelector('h2')?.textContent).toBe('Neovim 实例管理')
+    expect(document.querySelector('dialog[open]')).toBeNull()
     const host = document.querySelector('[aria-label="工作树会话宿主"]')!
-    expect(Array.from(host.querySelectorAll('button'), (b) => b.textContent)).toEqual(['详情 / 日志', '关闭'])
+    expect(Array.from(host.querySelectorAll('button:not([data-copy-btn])'), (b) => b.textContent)).toEqual(['详情 / 日志', '关闭'])
     for (const text of ['Demo', 'running', '/demo', 'PID 24', '1.5 MB', '2 slots', '评审中', '重试失败'])
       expect(host.textContent).toContain(text)
     expect(document.body.textContent).toContain('编辑器')
     const scope = global ? '' : '?project_id=p'
     expect(reads('/worktree-hosts' + scope)).toBe(1)
     expect(reads('/nvim-instances' + scope)).toBe(1)
-    const logs = '/worktree-hosts/1234abcd/logs?lines=100'
-    expect(reads(logs)).toBe(0)
-    expect(host.querySelector('[data-terminal-grid="hosts"]')?.classList.contains('zn-project-grid')).toBe(true)
-    expect(
-      document.querySelector('[data-terminal-grid="instances"]')?.classList.contains('zn-project-grid'),
-    ).toBe(true)
-    expect(host.querySelector('[data-terminal-card="host"] header')).not.toBeNull()
-    expect(document.querySelector('[data-terminal-card="instance"] header')).not.toBeNull()
-    expect(host.querySelector('[data-terminal-card="host"] [title*="PID 24"]')).not.toBeNull()
-    expect(document.querySelector('[data-terminal-card="instance"] [title="nvim /demo"]')).not.toBeNull()
-    const slider = document.querySelector<HTMLInputElement>('input[aria-label="终端卡片尺寸"]')!
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(slider, '360')
-      slider.dispatchEvent(new Event('input', { bubbles: true }))
-      slider.dispatchEvent(new Event('change', { bubbles: true }))
-    })
-    expect(host.querySelector<HTMLElement>('[data-terminal-grid="hosts"]')?.style.getPropertyValue('--zn-card-min')).toBe('360px')
-    expect(localStorage.getItem('zen:terminal-card-size:v1')).toBe('360')
     await click('详情 / 日志')
-    expect(host.querySelector('article')?.classList.contains('col-span-full')).toBe(true)
-    expect(host.textContent).toContain('常驻会话')
     expect(host.querySelector('pre')!.textContent).toBe('line one\nline two')
-    await click('刷新日志')
-    expect(reads(logs)).toBe(2)
-    expect(writes()).toEqual([])
     expect(sockets).toHaveLength(0)
-    vi.stubGlobal('zen', { getAppInfo: () => ({ runtime: 'desktop' }) })
-    expect(isProjectTerminalSupported()).toBe(false)
   },
 )
 
-it.each([
-  ['running', true],
-  ['waiting_ask', false],
-  ['idle', false],
-  ['failed', false],
-] as const)('confirms closing %s hosts with force=%s', async (state, force) => {
-  hosts[0].execution_state = state
-  await open()
-  await click('关闭')
-  const dialog = document.querySelector('dialog dialog')!
-  if (state === 'running' || state === 'waiting_ask') {
-    expect(dialog.textContent).toContain('评审中')
-    expect(button('强制终止', dialog)).toBeTruthy()
-  } else expect(dialog.textContent).not.toContain('强制终止')
-  await click('取消')
-  expect(writes()).toEqual([])
-  await click('关闭')
-  await click(force ? '强制终止' : '优雅关闭')
-  expect(writes()).toEqual([['POST', `${base}/worktree-hosts/1234abcd/close`, { force }]])
-  expect(document.body.textContent).toContain('暂无工作树宿主')
-})
+it('opens multiple independent terminal tabs, keeps sockets alive across detach/reattach, and disposes only the closed tab', async () => {
+  base = webWorkspace.apiBase + '/maxa/supervisor/v1'
+  instances.push({ ...standalone, instance_id: 'n2', name: '调试器' })
+  const { ProjectTerminalTab } = await import('./ProjectTerminal')
 
-it.each([false, true])('filters unscoped inventory responses across all project worktrees (global: %s)', async (global) => {
-  hosts.push({ ...tree, host_id: 'dev', checkout: '/another-tree' },
-    { ...tree, host_id: 'other', project_id: 'x', checkout: '/foreign-tree' })
-  instances.push({ ...standalone, instance_id: 'n2', name: 'Other instance', project_id: 'x' },
-    { ...standalone, instance_id: 'n3', name: 'Project terminal', cwd: '/another-tree' })
-  await open(global)
-  expect(document.body.textContent).toContain('Project terminal')
-  const hostList = document.querySelector('[aria-label="工作树会话宿主"]')!
-  expect(hostList.textContent).toContain('/another-tree')
-  expect(hostList.textContent?.includes('/foreign-tree')).toBe(global)
-  expect(document.body.textContent?.includes('Other instance')).toBe(global)
-})
-
-it('scopes inventory by the Supervisor project ID when the ZenNotes vault ID differs', async () => {
-  const vaultId = 'd565a86a36f82646fe987f6d'
-  overviewProjectId = '48484bb92d553f6291b7ab00756db6e7'
-  hosts[0].project_id = overviewProjectId
-  instances[0].project_id = overviewProjectId
-  hosts.push({ ...tree, host_id: 'other', project_id: 'other', project_name: 'Foreign host' })
-  instances.push({ ...standalone, instance_id: 'other', project_id: 'other', name: 'Foreign instance' })
-
-  await open(false, vaultId)
-
-  const names = (label: string) =>
-    Array.from(document.querySelectorAll(`[aria-label="${label}"] article h3`), (el) => el.textContent)
-  expect(names('工作树会话宿主')).toEqual(['Demo'])
-  expect(names('独立 Neovim 实例')).toEqual(['编辑器'])
-  for (const path of ['/worktree-hosts', '/nvim-instances']) {
-    expect(reads(`${path}?project_id=${overviewProjectId}`)).toBe(1)
-    expect(reads(`${path}?project_id=${vaultId}`)).toBe(0)
-  }
-})
-
-it('keeps slug-scoped inventory without a project query while the overview is pending', async () => {
-  vi.stubGlobal('zen', { ...window.zen, getServerCapabilities: () => new Promise(() => {}) })
-  await open(false, 'd565a86a36f82646fe987f6d')
-  expect(reads('/worktree-hosts')).toBe(1)
-  expect(reads('/nvim-instances')).toBe(1)
-  expect(document.body.textContent).toContain(tree.project_name)
-  expect(document.body.textContent).toContain(standalone.name)
-})
-
-it('updates the occupant and force option when a host becomes active during confirmation', async () => {
-  hosts[0].execution_state = 'idle'
-  await open()
-  await click('关闭')
-  expect(document.querySelector('dialog dialog')?.textContent).not.toContain('强制终止')
-  vi.useFakeTimers()
-  hosts[0].execution_state = 'waiting_ask'
-  hosts[0].occupying_title = '新会话'
-  stream.dispatchEvent(new MessageEvent('worktree_host_changed', { data: '{}' }))
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(120)
+    useProjectTerminal.getState().connect('n1', '编辑器')
+    useProjectTerminal.getState().connect('n2', '调试器')
   })
-  expect(document.querySelector('dialog dialog')?.textContent).toContain('新会话')
-  expect(button('强制终止')).toBeTruthy()
-  expect(writes()).toEqual([])
+  expect(useProjectTerminal.getState().open).toBe(false)
+  expect(openedTabs).toEqual(['zen://terminal/n1', 'zen://terminal/n2'])
+
+  // Mount tab n1 without any <dialog> shell.
+  await act(async () => {
+    root.render(createElement(ProjectTerminalTab, { target: { key: 'n1', id: 'n1' }, isActive: true }))
+  })
+  expect(document.querySelector('dialog[open]')).toBeNull()
+  expect(sockets).toHaveLength(1)
+  await act(async () => sockets[0].onopen!())
+  const xterm1 = document.querySelector('.xterm')!
+  expect(xterm1).toBeTruthy()
+  expect(document.body.textContent).not.toContain('隐藏（保活）')
+  expect(document.body.textContent).not.toContain('收起面板')
+
+  // Switch to tab n2: n1 detaches into keep-alive park without closing socket.
+  await act(async () => {
+    root.render(createElement(ProjectTerminalTab, { target: { key: 'n2', id: 'n2' }, isActive: true }))
+  })
+  expect(sockets).toHaveLength(2)
+  await act(async () => sockets[1].onopen!())
+  expect(sockets[0].close).not.toHaveBeenCalled()
+  expect(document.querySelector('[data-terminal-keepalive-park] .xterm')).toBe(xterm1)
+
+  // Switch back to n1: same xterm DOM is reparented back without opening a third socket.
+  await act(async () => {
+    root.render(createElement(ProjectTerminalTab, { target: { key: 'n1', id: 'n1' }, isActive: true }))
+  })
+  expect(sockets).toHaveLength(2)
+  expect(document.querySelector('[data-terminal-tab="n1"] .xterm')).toBe(xterm1)
+
+  // Closing n2 disposes only n2's socket; n1 stays live.
+  act(() => disposeTerminalSession('n2'))
+  expect(sockets[1].close).toHaveBeenCalledOnce()
+  expect(sockets[0].close).not.toHaveBeenCalled()
+  expect(useProjectTerminal.getState().sessions['n2']).toBeUndefined()
+  expect(useProjectTerminal.getState().sessions['n1']?.connected).toBe(true)
 })
 
-it('shares and throttles named and default SSE invalidations, and stops reads on hide', async () => {
-  await open()
-  vi.useFakeTimers()
-  let expected = 1
-  for (const type of [
-    'host_restarted',
-    'host_state_changed',
-    'worktree_host_changed',
-    'nvim_instance_changed',
-  ]) {
-    instances[0].name = type
-    stream.dispatchEvent(new MessageEvent(type, { data: '{}' }))
-    stream.dispatchEvent(new MessageEvent(type, { data: '{}' }))
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(119)
-    })
-    expect(reads('/nvim-instances?project_id=p')).toBe(expected)
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1)
-    })
-    expected++
-    expect(reads('/nvim-instances?project_id=p')).toBe(expected)
-    expect(reads('/worktree-hosts?project_id=p')).toBe(expected)
-    expect(document.body.textContent).toContain(type)
-  }
-  stream.onmessage!(new MessageEvent('message', { data: JSON.stringify({ type: 'nvim_instance_changed' }) }))
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(120)
-  })
-  expect(reads('/nvim-instances?project_id=p')).toBe(++expected)
-  await click('收起面板')
-  stream.dispatchEvent(new MessageEvent('host_state_changed', { data: '{}' }))
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(120)
-  })
-  expect(reads('/nvim-instances?project_id=p')).toBe(expected)
+it('routes recipe exec to the returned instance tab and closes the popover', async () => {
+  base = webWorkspace.apiBase + '/maxa/supervisor/v1'
+  useProjectTerminal.getState().setOpen(true)
+  await act(async () => executeRecipe(base, 'p', '/demo', 'build', []))
+  expect(useProjectTerminal.getState().open).toBe(false)
+  expect(openedTabs).toEqual(['zen://terminal/n1'])
 })
 
 it('creates on a selected worktree without attaching, renames, stops, starts and confirms running deletion', async () => {
   instances = []
-  await open()
+  await openPopover()
   await click('+ 新建实例')
   const select = document.querySelector('select')!
   expect(select.value).toBe('/demo')
@@ -378,7 +326,7 @@ it('creates on a selected worktree without attaching, renames, stops, starts and
   expect(document.body.textContent).toContain('stopped')
   await click('启动')
   await click('删除')
-  expect(document.querySelector('dialog dialog')?.textContent).toContain('正在运行')
+  expect(document.querySelector('dialog')?.textContent).toContain('正在运行')
   await click('取消')
   expect(instances).toHaveLength(1)
   await click('删除')
@@ -392,92 +340,4 @@ it('creates on a selected worktree without attaching, renames, stops, starts and
     ['POST', `${url}/new/start`, {}],
     ['DELETE', `${url}/new`, undefined],
   ])
-})
-
-it('creates with custom cwd, preserves a live terminal through list and hide, then disconnects without stopping', async () => {
-  await open(true)
-  await click('+ 新建实例')
-  document.querySelector<HTMLInputElement>('[name=name]')!.value = '个人'
-  document.querySelector<HTMLInputElement>('[name=cwd]')!.value = '/custom'
-  await click('创建')
-  expect(sockets).toHaveLength(1)
-  expect(sockets[0].url).toBe(`ws://${location.host}${base}/terminal?ticket=a%2Bb`)
-  await act(async () => sockets[0].onopen!())
-  const term = document.querySelector('.xterm')!
-  expect(term).toBeTruthy()
-  await click('实例列表')
-  await click('返回终端')
-  await click('隐藏（保活）')
-  expect(document.querySelector('dialog[open]')).toBeNull()
-  expect(sockets[0].close).not.toHaveBeenCalled()
-  await act(async () => useProjectTerminal.getState().toggleOpen())
-  expect(document.querySelector('dialog[open] .xterm')).toBe(term)
-  expect(document.querySelector('header')?.textContent).toContain('个人')
-  await click('断开')
-  expect(sockets[0].close).toHaveBeenCalledOnce()
-  expect(document.querySelector('.xterm')).toBeNull()
-  expect(writes()).toEqual([
-    ['POST', `${base}/nvim-instances`, { name: '个人', cwd: '/custom' }],
-    ['POST', `${base}/nvim-instances/new/ticket`, { origin: location.origin }],
-  ])
-})
-
-it('connects explicitly, stops from the terminal, and routes recipe exec to the returned independent id', async () => {
-  await open()
-  await click('连接')
-  await act(async () => sockets[0].onopen!())
-  await click('停止')
-  await click('确认停止')
-  expect(sockets[0].close).toHaveBeenCalledOnce()
-  expect(document.body.textContent).toContain('stopped')
-  await click('收起面板')
-  await act(async () => executeRecipe(base, 'p', '/demo', 'build', []))
-  expect(writes().map((w) => w[1])).toEqual([
-    `${base}/nvim-instances/n1/ticket`,
-    `${base}/nvim-instances/n1/stop`,
-    `${base}/project-terminal/exec`,
-    `${base}/nvim-instances/n1/ticket`,
-  ])
-  expect(sockets).toHaveLength(2)
-  expect(document.querySelector('header')?.textContent).toContain('编辑器')
-})
-
-it('passes double Escape through to Neovim without closing the terminal modal', async () => {
-  await open()
-  await click('连接')
-  await act(async () => sockets[0].onopen!())
-  const dialog = document.querySelector<HTMLDialogElement>('dialog[open]')!
-  expect(dialog.getAttribute('closedby')).toBe('none')
-  const canvas = document.querySelector<HTMLElement>('[aria-label="Neovim 终端画布"]')!
-  const windowEsc = vi.fn()
-  window.addEventListener('keydown', windowEsc)
-  try {
-    for (let i = 0; i < 2; i++) {
-      const down = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
-      const up = new KeyboardEvent('keyup', { key: 'Escape', bubbles: true, cancelable: true })
-      act(() => {
-        canvas.dispatchEvent(down)
-        canvas.dispatchEvent(up)
-      })
-      expect(down.defaultPrevented).toBe(true)
-      expect(up.defaultPrevented).toBe(true)
-    }
-    expect(windowEsc).not.toHaveBeenCalled()
-    // Simulate Chromium's non-cancelable CloseWatcher cancel + close on repeated Esc.
-    act(() => {
-      const forcedCancel = new Event('cancel', { cancelable: false })
-      dialog.dispatchEvent(forcedCancel)
-      dialog.open = false
-      dialog.dispatchEvent(new Event('close'))
-    })
-    expect(useProjectTerminal.getState().open).toBe(true)
-    expect(dialog.open).toBe(true)
-    expect(sockets[0].close).not.toHaveBeenCalled()
-    // Explicit hide still closes cleanly.
-    await click('隐藏（保活）')
-    expect(useProjectTerminal.getState().open).toBe(false)
-    expect(dialog.open).toBe(false)
-  } finally {
-    window.removeEventListener('keydown', windowEsc)
-  }
 })

@@ -35,6 +35,7 @@ import { isQuickNotesTabPath } from '@shared/quick-notes'
 import { resolveSystemFolderLabels, type SystemFolderLabels } from '../lib/system-folder-labels'
 import { focusEditorNormalMode } from '../lib/editor-focus'
 import { noteFolderLabel } from '../lib/vault-layout'
+import { CopyButton } from './CopyButton'
 import { Modal } from './ui/Modal'
 
 interface BufferEntry {
@@ -425,42 +426,52 @@ export function BufferPalette(): JSX.Element {
             </div>
           ) : (
             results.map((entry, i) => (
-              <button
+              <div
                 key={entry.path}
                 data-buf-idx={i}
-                onClick={() => void open(entry)}
                 onMouseMove={() => setActive(i)}
                 className={[
-                  'flex w-full min-w-0 items-center gap-3 px-4 py-2 text-left',
+                  'group flex w-full min-w-0 items-center gap-2 px-4 py-2',
                   i === active ? 'bg-paper-200' : 'hover:bg-paper-200/70'
                 ].join(' ')}
               >
-                {/* The title is what the user is switching by, so it wins the
-                    space fight: natural width, truncating only when it alone
-                    overflows the row. The folder column takes whatever is
-                    left (flex-1, basis 0) and collapses first. (#635) */}
-                <span className="min-w-0 truncate text-sm font-medium text-ink-900">
-                  {entry.title}
-                  {entry.dirty && (
-                    <span
-                      className="ml-2 align-middle text-xs text-accent"
-                      aria-label="Unsaved changes"
-                    >
-                      •
-                    </span>
-                  )}
-                </span>
-                {/* dir="rtl" moves the ellipsis to the left edge, so a folder
-                    that no longer fits keeps its distinguishing tail visible
-                    (…ZenNotes/Enhancements). The LRE/PDF bidi embedding keeps
-                    the path itself rendering left-to-right inside it. */}
-                <span dir="rtl" className="min-w-0 flex-1 truncate text-xs text-ink-400">
-                  {`\u202A${entry.virtual ? 'virtual' : entry.subtitle}\u202C`}
-                </span>
-                <span className="shrink-0 text-xs uppercase tracking-wide text-ink-400">
-                  {entry.badge}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => void open(entry)}
+                  className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                >
+                  {/* The title is what the user is switching by, so it wins the
+                      space fight: natural width, truncating only when it alone
+                      overflows the row. The folder column takes whatever is
+                      left (flex-1, basis 0) and collapses first. (#635) */}
+                  <span className="min-w-0 truncate text-sm font-medium text-ink-900">
+                    {entry.title}
+                    {entry.dirty && (
+                      <span
+                        className="ml-2 align-middle text-xs text-accent"
+                        aria-label="Unsaved changes"
+                      >
+                        •
+                      </span>
+                    )}
+                  </span>
+                  {/* dir="rtl" moves the ellipsis to the left edge, so a folder
+                      that no longer fits keeps its distinguishing tail visible
+                      (…ZenNotes/Enhancements). The LRE/PDF bidi embedding keeps
+                      the path itself rendering left-to-right inside it. */}
+                  <span dir="rtl" className="min-w-0 flex-1 truncate text-xs text-ink-400">
+                    {`\u202A${entry.virtual ? 'virtual' : entry.subtitle}\u202C`}
+                  </span>
+                  <span className="shrink-0 text-xs uppercase tracking-wide text-ink-400">
+                    {entry.badge}
+                  </span>
+                </button>
+                <CopyButton
+                  value={entry.path}
+                  label="缓冲区路径"
+                  className="inline-flex shrink-0 items-center rounded p-0.5 text-ink-400 opacity-0 transition-opacity hover:bg-paper-300/60 hover:text-ink-900 group-hover:opacity-100 group-focus-within:opacity-100"
+                />
+              </div>
             ))
           )}
         </div>

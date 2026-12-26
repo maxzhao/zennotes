@@ -97,6 +97,24 @@ it('renders transient tools only before settlement and never renders reasoning',
     s.setState(projectEvent(s.getState(), { sessionKey: 'a', seq: 3, type: 'message.committed', message }))
   s.setState(projectEvent(s.getState(), { sessionKey: 'a', seq: 4, type: 'activity.cleared' }))
   expect(s.getState()).toMatchObject({ messages: [message], running: false, tools: [] })
+
+  // Empty tool_upsert, stream reset, or a contradictory idle executionState must not resurrect running state.
+  s.setState(projectEvent(s.getState(), { sessionKey: 'a', seq: 5, type: 'activity.tool_upsert', tools: [] }))
+  expect(s.getState()).toMatchObject({ running: false, tools: [] })
+  s.setState(projectEvent(s.getState(), { sessionKey: 'a', seq: 6, type: 'stream.delta', kind: 'reset', delta: '' }))
+  expect(s.getState()).toMatchObject({ running: false, stream: '' })
+  s.setState(
+    projectEvent(s.getState(), {
+      sessionKey: 'a',
+      seq: 7,
+      type: 'session.hydrated',
+      messages: [message],
+      executionState: 'idle',
+      loopActive: true,
+      liveTools: [],
+    }),
+  )
+  expect(s.getState()).toMatchObject({ running: false, tools: [], stream: '' })
 })
 it('recognizes channel, cron and single-writer boundaries', () => {
   expect(readOnlyReason({ ...session, locked_by_local_nvim: true })).toContain('Neovim')
@@ -126,6 +144,77 @@ it('renders markdown and invokes decision selections without a synthetic network
   item!.click()
   expect(click).toHaveBeenCalledWith('> [方案] 开始', true)
   act(() => root.unmount())
+})
+it('only renders zenbundle open buttons for directory-qualified existing manifests', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const prevAssets = useStore.getState().assetFiles
+  const fetchMock = vi.fn(async (url: string) => {
+    if (String(url).includes(encodeURIComponent('.maxa/drafts/live-app/zenbundle.json'))) {
+      return new Response('{', { status: 206 })
+    }
+    return new Response('missing', { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  useStore.setState({
+    assetFiles: [
+      {
+        path: 'specs/demo-app/zenbundle.json',
+        name: 'zenbundle.json',
+        kind: 'file',
+        siblingOrder: 0,
+        size: 10,
+        updatedAt: 0,
+      },
+    ],
+  })
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  const c = new SessionChannel('bundle-check', '/api')
+  try {
+    // (a) bare `zenbundle.json` never matches or probes
+    await act(async () =>
+      root.render(createElement(RichText, { channel: c, text: '参考 `zenbundle.json` 与 `<dir>/zenbundle.json`' })),
+    )
+    expect(host.querySelectorAll('button.zn-session-card')).toHaveLength(0)
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    // (b) directory-qualified nonexistent paths render no buttons
+    await act(async () =>
+      root.render(
+        createElement(RichText, {
+          channel: c,
+          text: '不存在 `specs/missing/zenbundle.json` 和 `.maxa/drafts/missing/zenbundle.json`',
+        }),
+      ),
+    )
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(host.querySelectorAll('button.zn-session-card')).toHaveLength(0)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // (c) indexed vault path and existing excluded draft path render open buttons
+    fetchMock.mockClear()
+    await act(async () =>
+      root.render(
+        createElement(RichText, {
+          channel: c,
+          text: '打开 `specs/demo-app/zenbundle.json` 和 `.maxa/drafts/live-app/zenbundle.json`',
+        }),
+      ),
+    )
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(host.querySelectorAll('button.zn-session-card')).toHaveLength(2)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  } finally {
+    act(() => root.unmount())
+    useStore.setState({ assetFiles: prevAssets })
+    vi.unstubAllGlobals()
+  }
 })
 it('mounts the external runtime for a locked history and never requests a writer ticket', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -1681,6 +1770,33 @@ it('tracks and reopens the actual collapsed chat even with multiple retained ses
   }
 })
 
+it.each(['dock', 'overlay'] as const)('closes a %s chat side session with its close button without retaining it', async (mode) => {
+  stubSessionTab()
+  const { ChatSide } = await import('./ChatSide')
+  const { clearChatLayout, useChatLayout } = await import('./layout')
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  try {
+    useChatLayout.setState({ sides: { sideA: mode, sideB: 'dock' }, visible: 'sideA' })
+    await act(async () => root.render(createElement(ChatSide)))
+    await act(async () => { await vi.dynamicImportSettled() })
+    const aside = host.querySelector(`[data-chat-side="${mode}"]`)
+    expect(aside).not.toBeNull()
+    const closeBtn = aside!.querySelector<HTMLButtonElement>('[data-chat-side-close]')
+    expect(closeBtn).not.toBeNull()
+    act(() => closeBtn!.click())
+    const state = useChatLayout.getState()
+    expect(state.visible).toBeNull()
+    expect(state.collapsed).toBeUndefined()
+    expect(Object.hasOwn(state.sides, 'sideA')).toBe(false)
+    expect(state.sides.sideB).toBe('dock')
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+    clearChatLayout()
+  }
+})
+
 it('applies live camelCase metadata to the summary, tab badge and header', () =>
   withChat('generation', async (host, c) => {
     const { useSummaries } = await import('./summary')
@@ -1773,7 +1889,8 @@ it('shows subagent title (truncated with hover title) when idle while meeting se
       tree: [
         { nodeId: 'seat:mgr', role: 'chair', kind: 'manager', status: 'idle', displayName: '主持' },
         { nodeId: 'seat:dev', role: 'dev', kind: 'member', status: 'done', displayName: '开发' },
-        { nodeId: 'sub:idle', parentNodeId: 'seat:dev', role: 'explorer', kind: 'subagent', status: 'completed', title: longTitle },
+        { nodeId: 'sub:idle', parentNodeId: 'seat:dev', role: 'explorer', kind: 'subagent', status: 'completed', childSaveId: 'save:idle', title: longTitle },
+        { nodeId: 'sub:ephemeral-done', parentNodeId: 'seat:dev', role: 'explorer', kind: 'subagent', status: 'completed', ephemeral: true, title: '临时结束' },
         { nodeId: 'sub:run', parentNodeId: 'seat:dev', role: 'qa', kind: 'subagent', status: 'running', title: '运行测试' },
       ],
     }))
@@ -1784,6 +1901,7 @@ it('shows subagent title (truncated with hover title) when idle while meeting se
     expect(idleSub.textContent).toBe(longTitle)
     expect(idleSub.className).toContain('truncate')
     expect(idleSub.getAttribute('title')).toBe(longTitle)
+    expect(host.querySelector('[data-node-id="sub:ephemeral-done"]')).toBeNull()
     expect(host.querySelector('[data-node-id="sub:run"] [data-status="running"]')?.textContent).toBe('思考中')
   }))
 
@@ -2301,5 +2419,120 @@ it('persists per-session composer drafts across refresh, clears on empty/send an
     expect(Object.keys(capped).length).toBeLessThanOrEqual(100)
   } finally {
     clearChatDrafts()
+  }
+})
+
+it('optimistically clears composer and renders user bubble immediately, deduplicates on commit, and rolls back on failure', () =>
+  withChat('optimistic-send', async (host, channel) => {
+    const { EditorView } = await import('@codemirror/view')
+    const content = host.querySelector<HTMLElement>('.zn-composer .cm-content')!
+    const editor = EditorView.findFromDOM(content)!
+
+    // 1. Submit clears editor & draft immediately and shows optimistic user bubble before ACK/commit.
+    act(() => editor.dispatch({ changes: { from: 0, insert: '乐观消息一' } }))
+    act(() => { content.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+    expect(editor.state.doc.toString()).toBe('')
+    expect(channel.draft).toBe('')
+    const optBubble = host.querySelector<HTMLElement>('.zn-chat-message[data-optimistic="sending"]')
+    expect(optBubble).not.toBeNull()
+    expect(optBubble!.textContent).toContain('乐观消息一')
+    expect(optBubble!.querySelector('.zn-chat-actions')).toBeNull()
+
+    // 2. A hydration frame with prior history while in flight must preserve the optimistic bubble.
+    act(() => channel.receive({
+      type: 'session.hydrated',
+      sessionKey: channel.key,
+      seq: 2,
+      messages: [{ id: 'h1', cycle: 1, role: 'user', content: '旧消息' }],
+      oldestCycle: 1,
+    }))
+    expect(channel.state.getState().messages.map((m) => m.content)).toEqual(['旧消息', '乐观消息一'])
+
+    // 3. ACK + message.committed replaces optimistic placeholder without duplication.
+    const firstReq = sockets[0].frames.at(-1)!
+    await act(async () => channel.receive({ type: 'ack', reqId: firstReq.reqId, ok: true }))
+    act(() => channel.receive({
+      type: 'message.committed',
+      sessionKey: channel.key,
+      seq: 3,
+      message: { id: 'u2', cycle: 2, role: 'user', content: '乐观消息一' },
+    }))
+    expect(channel.state.getState().messages.filter((m) => m.content === '乐观消息一')).toHaveLength(1)
+    expect(host.querySelector('.zn-chat-message[data-optimistic]')).toBeNull()
+
+    // 4. Failure removes optimistic bubble and restores draft back into the mounted editor.
+    act(() => editor.dispatch({ changes: { from: 0, insert: '会失败的消息' } }))
+    act(() => { content.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+    expect(editor.state.doc.toString()).toBe('')
+    expect(host.querySelector('.zn-chat-message[data-optimistic="sending"]')?.textContent).toContain('会失败的消息')
+    const failReq = sockets[0].frames.at(-1)!
+    await act(async () => channel.receive({ type: 'error', reqId: failReq.reqId, error: 'send_failed' }))
+    expect(host.querySelector('.zn-chat-message[data-optimistic]')).toBeNull()
+    expect(channel.state.getState().messages.some((m) => m.content === '会失败的消息')).toBe(false)
+    expect(channel.draft).toBe('会失败的消息')
+    expect(editor.state.doc.toString()).toBe('会失败的消息')
+  }))
+
+it('shows taskTitle temporarily for running meeting members and restores role name when idle', async () => {
+  const { SessionTree } = await import('./SessionTree')
+  const channel = new SessionChannel('meeting-task-title', '/api')
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  const render = async (seat: { status: string; taskTitle?: string | null; title?: string }) => {
+    act(() => {
+      channel.state.setState({
+        network: 'online',
+        tree: [
+          {
+            nodeId: 'seat:frontend',
+            memberId: 'frontend-1',
+            kind: 'member',
+            role: 'frontend-engineer',
+            displayName: '前端工程师',
+            status: seat.status,
+            ...(seat.taskTitle !== undefined ? { taskTitle: seat.taskTitle } : {}),
+            ...(seat.title !== undefined ? { title: seat.title } : {}),
+          },
+        ],
+      })
+    })
+    await act(async () => {
+      root.render(
+        createElement(SessionTree, {
+          channel,
+          seats: [],
+          insert: () => {},
+          drawer: false,
+          writable: true,
+          meeting: true,
+        }),
+      )
+    })
+  }
+  try {
+    // Running with taskTitle: primary label swaps to task, subtitle shows role + status, tooltip shows both.
+    await render({ status: 'running_tool', taskTitle: '修复 Hunk 按钮右对齐' })
+    const row1 = host.querySelector<HTMLElement>('[data-node-id="seat:frontend"]')!
+    expect(row1.textContent).toContain('修复 Hunk 按钮右对齐')
+    expect(row1.textContent).toContain('前端工程师 · 调用工具')
+    expect(row1.querySelector('span[title="前端工程师：修复 Hunk 按钮右对齐"]')).not.toBeNull()
+
+    // Running without taskTitle: keeps role name and status.
+    await render({ status: 'thinking', taskTitle: null })
+    const row2 = host.querySelector<HTMLElement>('[data-node-id="seat:frontend"]')!
+    expect(row2.textContent).toContain('前端工程师')
+    expect(row2.textContent).toContain('思考中')
+    expect(row2.textContent).not.toContain('修复 Hunk 按钮右对齐')
+
+    // Idle (even if taskTitle lingers): restores role name and idle status.
+    await render({ status: 'idle', taskTitle: '修复 Hunk 按钮右对齐' })
+    const row3 = host.querySelector<HTMLElement>('[data-node-id="seat:frontend"]')!
+    expect(row3.textContent).toContain('前端工程师')
+    expect(row3.textContent).toContain('待命')
+    expect(row3.textContent).not.toContain('修复 Hunk 按钮右对齐')
+  } finally {
+    act(() => root.unmount())
+    host.remove()
   }
 })

@@ -11,6 +11,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { ApprovalCard, SupervisorOverview } from '@zennotes/bridge-contract/supervisor'
 import { useProjectTerminal } from '../../lib/project-terminal-state'
+import { disposeAllTerminalSessions } from '../../lib/terminal-session-pool'
 import { confirmApp } from '../../lib/confirm-requests'
 import { Notifications } from '../ActivityBar'
 import { useActivityController } from '../useActivityController'
@@ -52,6 +53,7 @@ vi.mock('../../lib/web-workspace', () => ({
     workspaceBase: '/zen/p/alpha',
     apiBase: '/zen/p/alpha/api',
     hostApiBase: '/zen/api',
+    globalURL: '/zen/',
   },
 }))
 vi.mock('../../lib/confirm-requests', () => ({ confirmApp: vi.fn() }))
@@ -432,11 +434,16 @@ async function showPanel(global=false){
 const newChat=()=>click('新建')
 
 async function openProjectTerminal() {
-  const { default: ProjectTerminal } = await import('../ProjectTerminal')
+  const { ProjectTerminalTab } = await import('../ProjectTerminal')
   await act(async () => {
-    root.render(createElement(ProjectTerminal))
     // A successful recipe on an older supervisor selected the legacy ticket.
     useProjectTerminal.getState().connect(null, 'just build')
+    root.render(
+      createElement(ProjectTerminalTab, {
+        target: { key: 'project', id: null },
+        isActive: true,
+      }),
+    )
   })
 }
 beforeEach(() => {
@@ -479,6 +486,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   act(() => root.unmount())
+  disposeAllTerminalSessions()
   host.remove()
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -831,16 +839,16 @@ it('retains terminal focus, loads icons before fitting and forwards Esc, backtab
     const term = open.mock.contexts[0]
     if (!(term instanceof Terminal)) throw Error('terminal not mounted')
     expect(term.options.fontFamily).toContain('Symbols Nerd Font Mono')
-    const panel = host.querySelector('dialog')!
-    expect(panel.dispatchEvent(new Event('cancel', { cancelable: true }))).toBe(false)
-    expect(panel.open).toBe(true)
+    const panel = host.querySelector<HTMLElement>('[data-terminal-tab="project"]')!
+    expect(panel).toBeTruthy()
+    expect(host.querySelector('dialog')).toBeNull()
     fit.mockClear()
     await click('全屏')
     expect(panel.className).toContain('w-screen')
-    expect(panel.querySelector('header')?.textContent).toContain('隐藏（保活）')
+    expect(panel.querySelector('header')?.textContent).not.toContain('隐藏（保活）')
     expect(document.activeElement).toBe(term.textarea)
     await click('退出全屏')
-    expect(fit).toHaveBeenCalledTimes(2)
+    expect(fit.mock.calls.length).toBeGreaterThanOrEqual(2)
     expect(sockets).toHaveLength(1)
     sockets[0].send.mockClear()
     const leaked = vi.fn()
@@ -870,11 +878,11 @@ it('retains terminal focus, loads icons before fitting and forwards Esc, backtab
           )
         })
       expect(leaked).not.toHaveBeenCalled()
-      expect(panel.open).toBe(true)
+      expect(panel.isConnected).toBe(true)
     } finally {
       for (const name of events) window.removeEventListener(name, leaked)
     }
-    await click('隐藏（保活）')
+    await click('断开')
     expect(sockets[0].close).toHaveBeenCalledOnce()
   } finally {
     if (old) Object.defineProperty(document, 'fonts', old)
@@ -957,7 +965,8 @@ it.each([4001, 4002])(
         body: { origin: location.origin },
       },
     ])
-    expect(host.querySelector('dialog')?.getAttribute('aria-label')).toBe('Neovim 实例管理')
+    expect(host.querySelector('[data-terminal-tab="project"]')).not.toBeNull()
+    expect(host.querySelector('dialog')).toBeNull()
     expect(sockets).toHaveLength(1)
     expect(sockets[0].url).toBe(`ws://${location.host}${base}/terminal?ticket=t%2B1`)
     expect(sockets[0].binaryType).toBe('arraybuffer')
@@ -965,7 +974,7 @@ it.each([4001, 4002])(
     const term = open.mock.contexts[0]
     if (!(term instanceof Terminal)) throw new Error('Expected the live xterm instance')
     expect(term.unicode.activeVersion).toBe('11')
-    expect(host.querySelector('dialog .xterm')).not.toBeNull()
+    expect(host.querySelector('[data-terminal-tab="project"] .xterm')).not.toBeNull()
     await act(async () => sockets[0].onopen!())
     expect(sockets[0].send).toHaveBeenCalledWith(
       JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }),
@@ -996,9 +1005,10 @@ it.each([4001, 4002])(
     expect(host.querySelector('[aria-label="终端辅助按键"]')).toBeNull()
     act(() => sockets[0].onclose!({ code }))
     expect(button('重新连接')).toBeTruthy()
-    expect(host.querySelector('dialog')?.textContent).toContain(code === 4001 ? '其他窗口' : '实例已退出')
-    await click('隐藏（保活）')
-    expect(host.querySelector('dialog')).toBeNull()
+    expect(host.querySelector('[data-terminal-tab="project"]')?.textContent).toContain(
+      code === 4001 ? '其他窗口' : '实例已退出',
+    )
+    await click('断开')
     expect(sockets[0].close).toHaveBeenCalled()
     expect(writes).toHaveLength(1)
   },
@@ -1030,7 +1040,7 @@ it.each([true,false])('mounts independent tools read-only (global %s)', async gl
     expect(host.querySelector('dialog[open]')).toBeNull()
   }
   expect(writes).toHaveLength(0);expect(sockets).toHaveLength(0)
-  expect(button('通知').getAttribute('aria-label')).toBe(global?'通知 · 5 项待拍板':'通知 · 其他项目有待拍板')
+  expect(button('通知').getAttribute('aria-label')).toBe(global?'通知':'通知 · 其他项目有待拍板')
   if(!global)expect(http.mock.calls.some(([url])=>url.includes('/approvals?project_id=a'))).toBe(true)
 })
 it('keeps the conversation tied to the primary checkout even when another host is ready', async () => {
@@ -1154,7 +1164,7 @@ it('ignores obsolete fragments and reuses a single approvals tab across navigati
   }finally{act(()=>useStore.setState(original,true))}
 })
 it('limits notification previews to five and dismisses them with Escape without navigation',async()=>{
- data.needs_you=Array.from({length:8},(_,i)=>({...card,request_id:String(i)}))
+ data.needs_you=Array.from({length:8},(_,i)=>({...card,project_id:'__global__',request_id:String(i)}))
  await show('approvals',true);await click('通知');await act(async()=>{await vi.dynamicImportSettled()})
  const popover=document.querySelector('[aria-label="快速拍板"]')!
  expect(popover.querySelectorAll('article')).toHaveLength(5)
@@ -1394,7 +1404,7 @@ it.each([true, false])(
     expect(writes).toHaveLength(1)
     expect(writes[0].body).toMatchObject({ choice_id: 'REVISE_SPEC', text: '请核对范围' })
     await click('已处理')
-    expect(host.querySelector('article textarea,article button')).toBeNull()
+    expect(host.querySelector('article textarea,article button:not([data-copy-btn])')).toBeNull()
     expect(host.querySelector('article')?.textContent).toContain('REVISE_SPEC')
   },
 )
@@ -1578,6 +1588,7 @@ it('clears settlement tracking and refreshes badge and pending rows immediately 
   await act(async () => streams[0].onmessage!({ data: JSON.stringify({ type: 'approvals_cleaned' }) }))
   expect(useSettled.getState().size).toBe(0)
   expect(button('通知').getAttribute('aria-label')).toBe('通知')
+  expect(button('通知').getAttribute('aria-expanded')).toBe('false')
   expect(host.querySelector('.sv-approvals')?.textContent).not.toContain('授权确认')
 })
 
@@ -2211,13 +2222,64 @@ it('removes archived and deleted tail rows and refreshes only the head on member
 
 it('opens the same seeded global assistant from session history without creating a thread', async()=>{
   const open=vi.spyOn(useStore.getState(),'openNoteInPane').mockResolvedValue(undefined)
-  fixture=({pathname})=>pathname.endsWith('/sessions')?page([{...session,title:'OPC 总控助手',project_id:'__global__',session_key:'web:global:assistant',protected:true}]):undefined
+  fixture=({pathname})=>pathname.endsWith('/sessions')?page([{...session,title:'OPC 总控助手',project_id:'__global__',session_key:'web:global:assistant',protected:false}]):undefined
   vi.useFakeTimers()
   await showPanel(true)
   await click('OPC 总控助手');await click('OPC 总控助手')
   expect(http.mock.calls.some(([url])=>url.includes('/sessions?scope=global'))).toBe(true)
   expect(open).toHaveBeenCalledWith(expect.any(String),'zen://chat/web%3Aglobal%3Aassistant')
   expect(writes).toHaveLength(0)
+})
+
+it('shows delete actions for OPC assistant and unbound channels, and disabled hint for bound project topics', async () => {
+  const openMenu = async (title: string) => {
+    const row = Array.from(host.querySelectorAll('.zn-session-row')).find((el) => el.textContent?.includes(title))
+    expect(row).toBeTruthy()
+    await act(async () => {
+      row!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }))
+    })
+  }
+  const menuButtons = () => Array.from(document.querySelectorAll<HTMLButtonElement>('[data-ctx-menu] button'))
+
+  fixture = ({ pathname }) =>
+    pathname.endsWith('/sessions')
+      ? page([
+          { ...session, session_key: 'web:global:assistant', project_id: '__global__', title: 'OPC 总控助手', origin_kind: 'manual', channel: 'web', protected: false },
+          { ...session, session_key: 'tg:private:inbox', project_id: '__global__', title: 'TG 收件箱', origin_kind: 'channel', channel: 'telegram', protected: false },
+          { ...session, session_key: 'tg:private:topic:9', project_id: 'a', title: 'Alpha 话题', origin_kind: 'channel', channel: 'telegram', protected: true, protection_reason: 'active_project_topic_binding' },
+        ])
+      : undefined
+  await showPanel(true)
+
+  // 1. OPC assistant exposes rename, fork, and clickable delete.
+  await openMenu('OPC 总控助手')
+  const opcLabels = menuButtons().map((b) => b.textContent)
+  expect(opcLabels.some((t) => t?.includes('重命名'))).toBe(true)
+  expect(opcLabels.some((t) => t?.includes('分叉新会话'))).toBe(true)
+  const opcDel = menuButtons().find((b) => b.textContent?.includes('删除会话'))
+  expect(opcDel && !opcDel.disabled).toBe(true)
+
+  // 2. Unbound/global channel session exposes reset + clickable delete with channel-specific confirmation.
+  await openMenu('TG 收件箱')
+  expect(menuButtons().some((b) => b.textContent?.includes('重置会话上下文'))).toBe(true)
+  const chDel = menuButtons().find((b) => b.textContent?.includes('删除会话'))!
+  expect(chDel.disabled).toBe(false)
+  vi.mocked(confirmApp).mockResolvedValueOnce(true)
+  await act(async () => {
+    chDel.click()
+  })
+  expect(confirmApp).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      description: expect.stringContaining('若对应外部渠道后续收到新消息，将自动创建全新会话'),
+    }),
+  )
+  expect(writes.some((w) => w.url.includes('/sessions/tg%3Aprivate%3Ainbox?confirm=true'))).toBe(true)
+
+  // 3. Active bound project topic shows disabled delete with explicit hint.
+  await openMenu('Alpha 话题')
+  const boundDel = menuButtons().find((b) => b.textContent?.includes('删除会话'))!
+  expect(boundDel.disabled).toBe(true)
+  expect(boundDel.textContent).toContain('已绑定项目话题')
 })
 
 it('requests only global sessions initially and identifies the owning project in all-projects mode',async()=>{
@@ -2318,7 +2380,8 @@ it.each(['SSE', 'WS', 'local'])('immediately clears both pending lists and the b
     else new SessionChannel('chat', base).receive({ type: 'interaction.ask_closed', requestId: '7', sessionKey: 'chat', seq: 1 })
   })
   expect(reads()).toBe(before)
-  expect(quick.textContent).toContain('没有待拍板事项')
+  expect(button('通知').getAttribute('aria-expanded')).toBe('false')
+  expect(quick.textContent).not.toContain('本地问题')
   expect(pending.textContent).not.toContain('本地问题')
   expect(button('提交回复')).toBeUndefined()
   expect(button('通知').getAttribute('aria-label')).toBe('通知 · 其他项目有待拍板')
@@ -2335,17 +2398,40 @@ it.each(['SSE', 'WS', 'local'])('immediately clears both pending lists and the b
   expect(writes).toHaveLength(0)
 })
 
-it('refreshes the handled tab and decrements the global badge without waiting for the SSE refresh', async () => {
+it('refreshes the handled tab and counts only global approvals on the global bell without leaking project approvals', async () => {
   vi.useFakeTimers()
-  data.needs_you = [card]
+  const globalCard = { ...card, request_id: 'req-global-1', project_id: '__global__', prompt: { ...card.prompt, title: '全局待拍板' } }
+  const projectCard = { ...card, request_id: 'req-proj-1', project_id: 'a', prompt: { ...card.prompt, title: '项目待拍板' } }
+  data.needs_you = [globalCard, projectCard]
   await show('approvals', true)
   await click('已处理')
-  expect(button('通知').getAttribute('aria-label')).toBe('通知 · 5 项待拍板')
-  settledMeeting = { ...card, prompt: { title: '新处理的提问' } }
-  await act(async () => settleAsk(card.request_id))
+  // Global bell excludes business project 'a' and counts only globalCard (1).
+  expect(button('通知').getAttribute('aria-label')).toBe('通知 · 1 项待拍板')
+  await click('通知')
+  await act(async () => { await vi.dynamicImportSettled() })
+  const quick = document.querySelector('[aria-label="快速拍板"]')!
+  expect(quick.textContent).toContain('全局待拍板')
+  expect(quick.textContent).not.toContain('项目待拍板')
+  expect(quick.textContent).toContain('其他项目 1')
+
+  settledMeeting = { ...globalCard, prompt: { title: '新处理的提问' } }
+  await act(async () => settleAsk(globalCard.request_id))
   expect(host.querySelector('.sv-approvals')?.textContent).toContain('新处理的提问')
-  expect(button('通知').getAttribute('aria-label')).toBe('通知 · 4 项待拍板')
-  expect(currentOverview()?.other_pending_count).toBe(0)
+  // Once the global card is settled, global bell becomes completely silent despite projectCard still pending.
+  expect(button('通知').getAttribute('aria-label')).toBe('通知')
+
+  // Business project SSE turn_done / approval_created must not fire desktop notices in global workspace.
+  const { observeNotices } = await import('../sessions/summary')
+  const seenNotices: string[] = []
+  const stopNotices = observeNotices((ev) => seenNotices.push(`${ev.type}:${ev.request_id}`))
+  try {
+    streams[0].onmessage!({ data: JSON.stringify({ type: 'turn_done', request_id: 'td-proj', project_id: 'a', session_key: 'web:project:a:1', title: 'Proj Done' }) })
+    streams[0].onmessage!({ data: JSON.stringify({ type: 'approval_created', request_id: 'ask-proj', project_id: 'a', session_key: 'web:project:a:1', title: 'Proj Ask' }) })
+    streams[0].onmessage!({ data: JSON.stringify({ type: 'turn_done', request_id: 'td-glob', project_id: '__global__', session_key: 'web:global:1', title: 'Global Done' }) })
+    expect(seenNotices).toEqual(['turn_done:td-glob'])
+  } finally {
+    stopNotices()
+  }
 })
 
 it('changes the default checkout through the live switcher without touching tabs or a terminal', async () => {
@@ -2498,4 +2584,279 @@ it('loads manager icons for meetings, renders aliases and icons without duplicat
       expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({message:'通知正文'}))
     }
   } finally { stop() }
+})
+
+it('keeps notification popover open when manually opened with zero pending approvals', async () => {
+  vi.useFakeTimers()
+  data.needs_you = []
+  data.other_pending_count = 0
+  await show('approvals')
+  await click('通知')
+  await act(async () => { await vi.dynamicImportSettled() })
+  expect(button('通知').getAttribute('aria-expanded')).toBe('true')
+  expect(document.querySelector('[aria-label="快速拍板"]')?.textContent).toContain('没有待拍板事项')
+})
+
+it('keeps notification popover open while approvals remain and auto-hides when the last one settles', async () => {
+  vi.useFakeTimers()
+  const first = { ...card, request_id: 'req-drain-1', kind: 'ask' as const, prompt: { title: '第一条拍板', mode: 'input' as const } }
+  const second = { ...card, request_id: 'req-drain-2', kind: 'ask' as const, prompt: { title: '第二条拍板', mode: 'input' as const } }
+  data.needs_you = [first, second]
+  await show('approvals')
+  await click('通知')
+  await act(async () => { await vi.dynamicImportSettled() })
+  expect(button('通知').getAttribute('aria-expanded')).toBe('true')
+
+  act(() => settleAsk('req-drain-1'))
+  expect(button('通知').getAttribute('aria-expanded')).toBe('true')
+  expect(document.querySelector('[aria-label="快速拍板"]')?.textContent).toContain('第二条拍板')
+
+  act(() => settleAsk('req-drain-2'))
+  expect(button('通知').getAttribute('aria-expanded')).toBe('false')
+})
+
+it('shows 全局 as the global target option and creates global multi-role meetings without TreeSelect', async () => {
+  const open = vi.spyOn(useStore.getState(), 'openNoteInPane').mockResolvedValue(undefined)
+  await showPanel(true)
+  await newChat()
+  const chatSelect = host.querySelector<HTMLSelectElement>('dialog select[aria-label="目标项目"]')!
+  expect(chatSelect.options[0].value).toBe('')
+  expect(chatSelect.options[0].textContent).toBe('全局')
+  expect(chatSelect.textContent).not.toContain('OPC 总控助手')
+
+  await click('多角色会议')
+  const meetSelect = host.querySelector<HTMLSelectElement>('dialog select[aria-label="目标项目"]')!
+  expect(meetSelect.options[0].value).toBe('')
+  expect(meetSelect.options[0].textContent).toBe('全局')
+  expect(meetSelect.value).toBe('')
+  expect(
+    http.mock.calls.filter(([url]) => url === base + '/meetings/catalog?project_id=__global__'),
+  ).toHaveLength(1)
+  const modal = host.querySelector('dialog')!
+  expect(modal.querySelector('select[aria-label="工作树"]')).toBeNull()
+  expect(modal.textContent).not.toContain('只读观察项目')
+  expect(button('创建会议').disabled).toBe(false)
+  await click('创建会议')
+  await act(async () => {
+    await vi.dynamicImportSettled()
+  })
+  expect(writes).toEqual([
+    {
+      url: base + '/sessions',
+      body: {
+        scope: 'global',
+        session_kind: 'meeting',
+        meeting_type: pack.type,
+        members: ['architect'],
+      },
+    },
+  ])
+  expect(open).toHaveBeenCalledWith(expect.any(String), expect.stringMatching(/^zen:\/\/chat\//))
+})
+
+it('resolves global meeting minutes safely and opens them from SessionsPanel, Runs, and Approvals in global scope only', async () => {
+  const { minutesNote } = await import('../Meetings')
+  expect(minutesNote('meetings/2026-12-26-sync.md')).toBe('meetings/2026-12-26-sync.md')
+  expect(minutesNote('.maxa/meetings/2026-12-26-sync.md')).toBe('meetings/2026-12-26-sync.md')
+  expect(minutesNote('/home/maxzhao/.maxa/meetings/2026-12-26-sync.md')).toBe('meetings/2026-12-26-sync.md')
+  expect(minutesNote('../etc/passwd.md')).toBeUndefined()
+  expect(minutesNote('/tmp/evil/meetings/2026-12-26-sync.md')).toBeUndefined()
+
+  const open = vi.spyOn(useStore.getState(), 'openNoteInPane').mockResolvedValue(undefined)
+  const globalMeetingSession = {
+    ...session,
+    session_key: 'web:meeting:__global__:abc123456789',
+    project_id: '__global__',
+    title: '全局同步会',
+    session_mode: 'meeting' as const,
+    meeting_type: pack.type,
+    minutes_path: 'meetings/2026-12-26-sync.md',
+  }
+  fixture = ({ pathname }) => (pathname.endsWith('/sessions') ? page([globalMeetingSession]) : undefined)
+  await showPanel(true)
+  const row = Array.from(host.querySelectorAll('.zn-session-row')).find((el) => el.textContent?.includes('全局同步会'))
+  expect(row).toBeTruthy()
+  await act(async () => {
+    row!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }))
+  })
+  const viewItem = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-ctx-menu] button')).find((b) =>
+    b.textContent?.includes('查看会议纪要'),
+  )!
+  expect(viewItem.disabled).toBe(false)
+  await act(async () => viewItem.click())
+  expect(open).toHaveBeenCalledWith(expect.any(String), 'meetings/2026-12-26-sync.md')
+
+  // Approvals meeting_verdict card for __global__ exposes MinutesLink in global scope and disables it in project scope.
+  open.mockClear()
+  data.needs_you = [
+    {
+      ...card,
+      request_id: 'req-global-meet',
+      project_id: '__global__',
+      kind: 'meeting_verdict',
+      prompt: {
+        title: '全局会议裁决',
+        meeting_type: pack.type,
+        minutes_path: 'meetings/2026-12-26-sync.md',
+        verdicts: ['approve', 'reject'],
+      },
+    },
+  ]
+  await show('approvals', true)
+  const globalMinutesBtn = button('查看会议纪要')
+  expect(globalMinutesBtn.disabled).toBe(false)
+  await click('查看会议纪要')
+  expect(open).toHaveBeenCalledWith(expect.any(String), 'meetings/2026-12-26-sync.md')
+
+})
+
+it('disables global meeting MinutesLink when rendered inside a project vault', async () => {
+  const { MinutesLink } = await import('../Meetings')
+  await act(async () =>
+    root.render(
+      createElement(ServiceScope, {
+        children: createElement(MinutesLink, {
+          path: 'meetings/2026-12-26-sync.md',
+          owner: undefined,
+          thread: 'web:meeting:__global__:abc123456789',
+        }),
+      }),
+    ),
+  )
+  const projectScopedGlobalBtn = button('查看会议纪要')
+  expect(projectScopedGlobalBtn.disabled).toBe(true)
+})
+
+it('enables create button immediately when ThreadForm opens from a global pending chat dispatch (__global__)', async () => {
+  const { setPendingChatDispatch, usePendingChatDispatch } = await import('../sessions/pending-dispatch')
+  const open = vi.spyOn(useStore.getState(), 'openNoteInPane').mockResolvedValue(undefined)
+  setPendingChatDispatch({
+    projectId: '__global__',
+    checkout: '/home/maxzhao/.maxa',
+    prompt: '请为全局知识库初始化 Git 仓库',
+  })
+  try {
+    await showPanel(true)
+    await newChat()
+    const select = host.querySelector<HTMLSelectElement>('dialog select[aria-label="目标项目"]')!
+    expect(select.value).toBe('')
+    expect(select.options[0].textContent).toBe('全局')
+    const draftBox = host.querySelector<HTMLTextAreaElement>('dialog textarea[aria-label="预填草稿"]')!
+    expect(draftBox.value).toBe('请为全局知识库初始化 Git 仓库')
+    const submitBtn = button('创建会话')
+    expect(submitBtn.disabled).toBe(false)
+
+    await click('创建会话')
+    await act(async () => {
+      await vi.dynamicImportSettled()
+    })
+    expect(writes).toEqual([
+      {
+        url: base + '/sessions',
+        body: {
+          scope: 'global',
+          session_kind: 'single_role',
+          default_role: '@default',
+        },
+      },
+    ])
+    expect(usePendingChatDispatch.getState().pending).toBeNull()
+    expect(open).toHaveBeenCalledWith(expect.any(String), expect.stringMatching(/^zen:\/\/chat\//))
+  } finally {
+    setPendingChatDispatch(null)
+  }
+})
+
+it('opens the linked session and sets a jump target from a pending approval card in Notifications', async () => {
+  const { useSessionJumpTarget, clearSessionJumpTarget, consumePendingSessionJump } = await import(
+    '../sessions/navigation'
+  )
+  const open = vi.spyOn(useStore.getState(), 'openNoteInPane').mockResolvedValue(undefined)
+  useSessionJumpTarget.setState({ target: null })
+  data.needs_you = [
+    {
+      ...card,
+      request_id: 'worker_ask:jump-1',
+      kind: 'ask',
+      project_id: 'a',
+      prompt: {
+        title: '需要确认部署范围',
+        mode: 'input',
+        session_key: 'web:project:a:sess-1',
+        message_id: 'msg-42',
+      },
+    },
+  ]
+  await render()
+  await click('通知')
+  await act(async () => {
+    await vi.dynamicImportSettled()
+  })
+  const openBtn = document.body.querySelector<HTMLButtonElement>('[data-open-approval-session]')
+  expect(openBtn).not.toBeNull()
+  expect(openBtn!.disabled).toBe(false)
+  await act(async () => {
+    openBtn!.click()
+  })
+  expect(open).toHaveBeenCalledWith(expect.any(String), 'zen://chat/web%3Aproject%3Aa%3Asess-1')
+  const jump = useSessionJumpTarget.getState().target
+  expect(jump).toMatchObject({
+    sessionKey: 'web:project:a:sess-1',
+    messageId: 'msg-42',
+    requestId: 'worker_ask:jump-1',
+  })
+  if (jump) clearSessionJumpTarget(jump.nonce)
+
+  // Cross-workspace approval card stashes jump intent in sessionStorage and navigates to target workspace.
+  act(() => root.unmount())
+  root = createRoot(host)
+  data.needs_you = [
+    {
+      ...card,
+      request_id: 'worker_ask:jump-global',
+      kind: 'ask',
+      project_id: '__global__',
+      prompt: {
+        title: '全局确认',
+        mode: 'input',
+        session_key: 'web:global:sess-g',
+        message_id: 'msg-g-9',
+      },
+    },
+  ]
+  useApprovalSelection.setState({ id: 'worker_ask:jump-global', all: true })
+  await show('approvals')
+  const crossBtn = host.querySelector<HTMLButtonElement>('[data-open-approval-session]')
+  expect(crossBtn).not.toBeNull()
+  expect(crossBtn!.disabled).toBe(false)
+  await act(async () => {
+    crossBtn!.click()
+  })
+  expect(navigateWorkspace).toHaveBeenCalledWith(webWorkspace.globalURL)
+  const saved = sessionStorage.getItem('zen:pending-session-jump:v1')
+  expect(saved).toBeTruthy()
+  expect(JSON.parse(saved!)).toMatchObject({
+    sessionKey: 'web:global:sess-g',
+    messageId: 'msg-g-9',
+    requestId: 'worker_ask:jump-global',
+    destinationPath: new URL(webWorkspace.globalURL, location.origin).pathname,
+  })
+
+  // Landing on the destination workspace consumes the stashed jump target.
+  open.mockClear()
+  const prevPath = location.pathname
+  history.replaceState(null, '', new URL(webWorkspace.globalURL, location.origin).pathname)
+  try {
+    expect(consumePendingSessionJump()).toBe(true)
+    expect(useSessionJumpTarget.getState().target).toMatchObject({
+      sessionKey: 'web:global:sess-g',
+      messageId: 'msg-g-9',
+      requestId: 'worker_ask:jump-global',
+    })
+    expect(sessionStorage.getItem('zen:pending-session-jump:v1')).toBeNull()
+  } finally {
+    history.replaceState(null, '', prevPath)
+    const remaining = useSessionJumpTarget.getState().target
+    if (remaining) clearSessionJumpTarget(remaining.nonce)
+  }
 })

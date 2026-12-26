@@ -33,6 +33,8 @@ import { VaultBadge } from './VaultBadge'
 import { DocumentIcon, SettingsIcon } from './icons'
 import { appUpdateBadgeLabel, useAppUpdateState } from '../lib/app-update-state'
 import { useActivityBarPrefs, type ActivityBarSize, type ActivityBarStyle } from '../lib/activity-bar-prefs'
+import { ContextMenu } from './ContextMenu'
+import { toggleWorktreeBar, useWorktreeBarCollapsed } from './WorktreeSwitcher'
 
 const RAIL_WIDTH_CLASSES: Record<ActivityBarSize, Record<ActivityBarStyle, string>> = {
   small: { 'icon-text': 'w-[60px]', compact: 'w-[52px]', 'icon-only': 'w-[44px]' },
@@ -76,6 +78,14 @@ const POPOVER_LEFT_CLASSES: Record<ActivityBarSize, Record<ActivityBarStyle, str
 }
 import { useWebFullscreen } from '../lib/web-fullscreen'
 import { isProjectTerminalSupported, useProjectTerminal } from '../lib/project-terminal-state'
+import {
+  formatGitSummaryTooltip,
+  useExtensionViewBadges,
+  useGitSummaryStore,
+  useGitSummarySync,
+  type ExtensionViewBadge,
+} from '../lib/project-git'
+import { useWorktree } from './sessions/workbench'
 
 const pickup = 'scale-95 ring-2 ring-inset ring-accent/60'
 
@@ -192,9 +202,19 @@ const calendarIcon = (
 )
 
 const QuickApprovals = lazy(() => import('./supervisor/QuickApprovals'))
+const TerminalPopoverContent = lazy(() =>
+  import('./ProjectTerminal').then((m) => ({ default: m.TerminalPopoverContent })),
+)
 import type { SupervisorOverview } from '@zennotes/bridge-contract/supervisor'
 import type { SessionSummary } from '@shared/web-chat'
 import { useWorkspaceNotices } from './sessions/desktop'
+import {
+  collectScopedHostOccupancies,
+  isGlobalApprovalProjectId,
+  matchesSessionSummaryScope,
+  resolveAllowedProjects,
+  type WorkspaceActivityScope,
+} from './sessions/scope'
 import { askKey, useSettled, useSummaries } from './sessions/summary'
 
 const EXECUTING_MANDATE_STATUSES = new Set(['queued', 'running', 'repairing'])
@@ -205,45 +225,35 @@ export function formatActivityBadge(count: number): string {
 }
 
 export function activeSessionCount(
-  overview?: Pick<SupervisorOverview, 'active_mandates' | 'fleet'>,
+  overview?: Pick<SupervisorOverview, 'active_mandates' | 'fleet' | 'global_host'>,
   summaries?: Record<string, SessionSummary>,
-  scope?: { global?: boolean; projectId?: string | null; projectIds?: readonly string[] },
+  scope?: WorkspaceActivityScope,
 ): number {
   const isGlobal = scope?.global ?? true
-  const allowedProjects = isGlobal
-    ? null
-    : scope?.projectIds?.length
-      ? new Set(scope.projectIds)
-      : scope?.projectId
-        ? new Set([scope.projectId])
-        : new Set((overview?.fleet ?? []).map((p) => p.project_id))
+  const allowedProjects = resolveAllowedProjects(overview, scope)
   const settled = new Set<string>()
   const active = new Set<string>()
   for (const [key, summary] of Object.entries(summaries ?? {})) {
     if (!key) continue
-    if (allowedProjects && summary.project_id && !allowedProjects.has(summary.project_id)) continue
+    if (!matchesSessionSummaryScope(key, summary.project_id, allowedProjects, isGlobal)) continue
     if (summary.execution_state === 'running' || summary.execution_state === 'queued') {
       active.add(key)
     } else if (summary.execution_state) {
       settled.add(key)
     }
   }
-  for (const project of overview?.fleet ?? []) {
-    if (allowedProjects && !allowedProjects.has(project.project_id)) continue
-    for (const checkout of project.checkouts ?? []) {
-      const occ = checkout.occupancy
-      if (
-        occ?.session_key &&
-        (occ.execution_state === 'running' || occ.execution_state === 'queued') &&
-        !settled.has(occ.session_key)
-      ) {
-        active.add(occ.session_key)
-      }
+  for (const occ of collectScopedHostOccupancies(overview, allowedProjects, isGlobal)) {
+    if (
+      occ.session_key &&
+      (occ.execution_state === 'running' || occ.execution_state === 'queued') &&
+      !settled.has(occ.session_key)
+    ) {
+      active.add(occ.session_key)
     }
   }
   for (const mandate of overview?.active_mandates ?? []) {
     if (!EXECUTING_MANDATE_STATUSES.has(mandate.status)) continue
-    if (allowedProjects && !allowedProjects.has(mandate.project_id)) continue
+    if (!allowedProjects.has(mandate.project_id)) continue
     const key = mandate.value?.thread_key || `mandate:${mandate.id}`
     if (!settled.has(key)) active.add(key)
   }
@@ -265,6 +275,35 @@ function SessionsCountTracker({ onCount }: { onCount: (count: number) => void })
   }, [count, onCount])
   return null
 }
+
+function GitSummaryTracker() {
+  const { tree } = useWorktree()
+  useGitSummarySync(tree?.path)
+  return null
+}
+
+function renderExtensionBadge(badge?: ExtensionViewBadge): ReactNode {
+  if (!badge || badge.count <= 0) return undefined
+  const label = formatActivityBadge(badge.count)
+  if (!label) return undefined
+  const tone = badge.tone ?? 'accent'
+  const toneClass =
+    tone === 'danger'
+      ? 'bg-red-600 text-white'
+      : tone === 'neutral'
+        ? 'bg-ink-600 text-paper-50'
+        : 'bg-accent text-paper-50'
+  return (
+    <span
+      aria-hidden="true"
+      data-extension-view-badge=""
+      data-badge-tone={tone}
+      className={`pointer-events-none absolute right-0.5 top-0.5 inline-flex h-4 min-w-4 max-w-[calc(100%-4px)] items-center justify-center rounded-full px-1 text-[10px] font-semibold leading-none tabular-nums ring-2 ring-paper-100 ${toneClass}`}
+    >
+      {label}
+    </span>
+  )
+}
 export function Notifications({
   controller,
   onOpen,
@@ -280,12 +319,22 @@ export function Notifications({
   useWorkspaceNotices()
   const { overview, global } = useSupervisor()
   const settled = useSettled()
-  const hidden = overview?.needs_you.filter((c) => settled.has(askKey(c.request_id))).length ?? 0
-  const reported = global ? overview?.global_needs_you_count : overview?.needs_you_count
-  const count = Math.max(0, (reported ?? 0) - hidden)
+  const count = global
+    ? (overview?.needs_you ?? []).filter(
+        (c) =>
+          c.status === 'pending' &&
+          isGlobalApprovalProjectId(c.project_id) &&
+          !settled.has(askKey(c.request_id)),
+      ).length
+    : Math.max(
+        0,
+        (overview?.needs_you_count ?? 0) -
+          (overview?.needs_you.filter((c) => settled.has(askKey(c.request_id))).length ?? 0),
+      )
   const other = !global && !!overview?.other_pending_count
   const popover = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement | null>(null)
+  const prevCountRef = useRef<number | null>(null)
   const id = useId()
   useEffect(() => {
     const panel = popover.current!
@@ -294,6 +343,24 @@ export function Notifications({
       else if (panel.matches(':popover-open')) panel.hidePopover()
     }
   }, [expanded])
+  // Auto-hide only when settling drains the popover's pending count (> 0 -> 0);
+  // manually opening an empty popover must stay open so the user can inspect it.
+  useEffect(() => {
+    if (!expanded) {
+      prevCountRef.current = null
+      return
+    }
+    if (prevCountRef.current !== null && prevCountRef.current > 0 && count === 0) {
+      const panel = popover.current
+      if (panel && typeof panel.hidePopover === 'function' && panel.matches(':popover-open')) {
+        panel.hidePopover()
+      }
+      setExpanded(false)
+      prevCountRef.current = null
+      return
+    }
+    prevCountRef.current = count
+  }, [expanded, count, setExpanded])
   useEffect(() => {
     if (!expanded) return
     const panel = popover.current!
@@ -321,7 +388,7 @@ export function Notifications({
       document.removeEventListener('keydown', escape)
     }
   }, [expanded])
-  function show(requestId = '', all = false) {
+  function closePopoverOnly() {
     if (
       popover.current &&
       typeof popover.current.hidePopover === 'function' &&
@@ -330,6 +397,9 @@ export function Notifications({
       popover.current.hidePopover()
     }
     setExpanded(false)
+  }
+  function show(requestId = '', all = false) {
+    closePopoverOnly()
     if (location.hash.startsWith('#ext/'))
       history.replaceState(history.state, '', location.pathname + location.search)
     openApprovals(requestId, all)
@@ -380,7 +450,7 @@ export function Notifications({
         >
           {expanded && (
             <Suspense fallback={<p role="status">{tr('nav.loadingNotifications')}</p>}>
-              <QuickApprovals show={show} />
+              <QuickApprovals show={show} onOpenSession={closePopoverOnly} />
             </Suspense>
           )}
         </div>,
@@ -389,6 +459,96 @@ export function Notifications({
     </>
   )
 }
+function TerminalPopover({
+  controller,
+  triggerRef,
+}: {
+  controller: ReturnType<typeof useActivityController>
+  triggerRef: { current: HTMLButtonElement | null }
+}) {
+  const expanded = controller.terminalOpen
+  const barStyle = useActivityBarPrefs((s) => s.style)
+  const barSize = useActivityBarPrefs((s) => s.size)
+  const popover = useRef<HTMLDivElement>(null)
+  const id = useId()
+
+  useEffect(() => {
+    const panel = popover.current
+    if (!panel || typeof panel.showPopover !== 'function') return
+    if (expanded) panel.showPopover()
+    else if (panel.matches(':popover-open')) panel.hidePopover()
+  }, [expanded])
+
+  useEffect(() => {
+    if (!expanded) return
+    const panel = popover.current!
+    const closePopover = () => {
+      if (typeof panel.hidePopover === 'function' && panel.matches(':popover-open')) {
+        panel.hidePopover()
+      }
+      useProjectTerminal.getState().setOpen(false)
+    }
+    const outside = (e: Event) => {
+      const target = e.target as Node | null
+      if (!target) return
+      // Keep popover alive while interacting with nested create/rename/delete dialogs.
+      if (target instanceof Element && target.closest('dialog[open]')) return
+      if (!panel.contains(target) && !triggerRef.current?.contains(target)) {
+        closePopover()
+      }
+    }
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      if (document.querySelector('dialog[open]')) return
+      e.preventDefault()
+      closePopover()
+      triggerRef.current?.focus()
+    }
+    document.addEventListener('pointerdown', outside)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('pointerdown', outside)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [expanded, triggerRef])
+
+  if (!expanded && typeof HTMLElement.prototype.showPopover !== 'function') {
+    return null
+  }
+  return createPortal(
+    <div
+      {...{ popover: 'manual' }}
+      ref={popover}
+      id={id}
+      tabIndex={-1}
+      role="dialog"
+      aria-label={tr('nav.neovimInstances')}
+      data-terminal-popover=""
+      className={`fixed inset-auto ${POPOVER_LEFT_CLASSES[barSize][barStyle]} top-16 z-[100] m-0 w-[min(780px,calc(100vw-88px))] max-w-[calc(100vw-16px)] overflow-hidden rounded-xl border border-paper-300 bg-paper-100 text-ink-900 shadow-xl outline-none max-[464px]:left-2`}
+      style={
+        !expanded && typeof HTMLElement.prototype.showPopover !== 'function'
+          ? { display: 'none' }
+          : undefined
+      }
+    >
+      {expanded && (
+        <Suspense fallback={<p role="status" className="p-4 text-xs text-ink-500">{tr('supervisor.loading')}</p>}>
+          <TerminalPopoverContent
+            onClose={() => {
+              const panel = popover.current
+              if (panel && typeof panel.hidePopover === 'function' && panel.matches(':popover-open')) {
+                panel.hidePopover()
+              }
+              useProjectTerminal.getState().setOpen(false)
+            }}
+          />
+        </Suspense>
+      )}
+    </div>,
+    document.body,
+  )
+}
+
 function usePipelineDiscovery() {
   const [available, setAvailable] = useState(false)
   useEffect(() => {
@@ -443,14 +603,19 @@ export function ActivityBar({
   const sessionBadgeLabel = formatActivityBadge(sessionsActive)
   const available = usePipelineDiscovery()
   const terminalConnected = useProjectTerminal((s) => s.connected)
+  const terminalTriggerRef = useRef<HTMLButtonElement | null>(null)
   const extensions = useExtensions((s) => s.extensions)
   const singletons = useExtensions((s) => s.globalExtensions)
+  const viewBadges = useExtensionViewBadges((s) => s.badges)
+  const gitSummary = useGitSummaryStore((s) => s.summary)
   const barStyle = useActivityBarPrefs((s) => s.style)
   const barSize = useActivityBarPrefs((s) => s.size)
   const iconPx = ICON_PIXEL_SIZE[barSize]
   const webFullscreen = useWebFullscreen()
   const update = useAppUpdateState()
   const badge = appUpdateBadgeLabel(update)
+  const worktreeBarCollapsed = useWorktreeBarCollapsed((s) => s.collapsed)
+  const [projectCtxMenu, setProjectCtxMenu] = useState<{ x: number; y: number } | null>(null)
   const all: {
     canonicalId: string
     action: string
@@ -462,6 +627,7 @@ export function ActivityBar({
     order: number
   }[] = []
   const paths: string[] = []
+  const sidebarExtensionIds: (`ext:${string}/${string}`)[] = []
   if (!directorySessions)
     all.push({
       canonicalId: 'builtin:knowledge',
@@ -563,26 +729,44 @@ export function ActivityBar({
     if (ext.error) continue
     for (const view of ext.views ?? []) {
       const singleton = ext.scope === 'singleton' || (!global && singletons.includes(ext))
-      const localPath = 'ext:' + ext.name + '/' + view.id
+      const localPath = `ext:${ext.name}/${view.id}` as const
+      const isSidebar = view.slot === 'sidebar' && !singleton && !directorySessions
       const canonicalId = singleton ? globalExtensionTabPath(ext.name, view.id) : localPath
       const action = singletons.includes(ext) && !global ? canonicalId : localPath
       const label = localizedTitle(view, locale)
-      paths.push(action)
+      if (isSidebar) sidebarExtensionIds.push(localPath)
+      else paths.push(action)
+      const derivedGitBadge: ExtensionViewBadge | undefined =
+        !singleton && localPath === 'ext:project-admin/git' && gitSummary
+          ? {
+              count: gitSummary.badge.total_count,
+              tone: gitSummary.badge.has_conflicts ? 'danger' : 'accent',
+              tooltip: formatGitSummaryTooltip(gitSummary),
+            }
+          : undefined
+      const effectiveBadge = (!singleton ? viewBadges[localPath] : undefined) ?? derivedGitBadge
+      const baseTitle =
+        label +
+        ' · ' +
+        (localizedTitle(ext, locale) || ext.name) +
+        (singleton ? ' ' + tr('nav.global') + '' : '')
+      const fullTitle = effectiveBadge?.tooltip ? `${baseTitle} · ${effectiveBadge.tooltip}` : baseTitle
       all.push({
         canonicalId,
         action,
         label,
-        title:
-          label +
-          ' · ' +
-          (localizedTitle(ext, locale) || ext.name) +
-          (singleton ? ' ' + tr('nav.global') + '' : ''),
+        title: fullTitle,
+        accessibleName:
+          effectiveBadge && effectiveBadge.count > 0
+            ? `${label}（${effectiveBadge.tooltip || `${effectiveBadge.count} 项变更`}）`
+            : fullTitle,
+        badge: renderExtensionBadge(effectiveBadge),
         order: view.order ?? ext.order ?? 1000,
         icon: <ExtensionGlyph url={extensionIconURL(ext, view.id)} fallback={Array.from(label)[0] || ''} />,
       })
     }
   }
-  const controller = useActivityController(paths, directorySessions)
+  const controller = useActivityController(paths, directorySessions, sidebarExtensionIds)
   const { bind } = controller
   const prefs = usePreferences((s) => s.global)
   const pins = readPins(prefs.pinnedActivityIds)
@@ -691,7 +875,10 @@ export function ActivityBar({
           badge={item.badge}
           active={item.action === controller.activeActivityId}
           dragging={dragging}
-          onClick={() => choose(item)}
+          onClick={(e) => {
+            if (item.action === 'terminal') terminalTriggerRef.current = e.currentTarget
+            choose(item)
+          }}
           onContextMenu={(e) => {
             if (drag.active) e.preventDefault()
             else show(e, id)
@@ -717,7 +904,16 @@ export function ActivityBar({
         directory={multiProject}
         active={multiProject && controller.activeActivityId === 'directory'}
         onClick={multiProject ? bind('directory').onClick : canOpenProjectMenu ? openProjectMenu : undefined}
-        onContextMenu={!multiProject && canOpenProjectMenu ? openProjectMenu : undefined}
+        onContextMenu={(e) => {
+          if (!multiProject && canOpenProjectMenu) {
+            openProjectMenu(e)
+            return
+          }
+          if (isWeb) {
+            e.preventDefault()
+            setProjectCtxMenu({ x: e.clientX, y: e.clientY })
+          }
+        }}
       >
         <VaultBadge
           name={global ? tr('nav.global2') : projectName}
@@ -726,8 +922,25 @@ export function ActivityBar({
           size={BADGE_PIXEL_SIZE[barSize]}
         />
       </ActivityItem>
+      {projectCtxMenu && (
+        <ContextMenu
+          x={projectCtxMenu.x}
+          y={projectCtxMenu.y}
+          items={[
+            {
+              label: worktreeBarCollapsed ? '显示工作树栏' : '隐藏工作树栏',
+              onSelect: () => toggleWorktreeBar(),
+            },
+          ]}
+          onClose={() => setProjectCtxMenu(null)}
+        />
+      )}
       {isWeb && <SessionsCountTracker onCount={setRunningSessions} />}
+      {isWeb && !global && <GitSummaryTracker />}
       {isWeb && <Notifications controller={controller} />}
+      {isProjectTerminalSupported() && (
+        <TerminalPopover controller={controller} triggerRef={terminalTriggerRef} />
+      )}
       {pinned.length > 0 && <div aria-hidden="true" className="mx-2 h-px shrink-0 bg-paper-300" />}
       <div data-zone="pinned" data-activity-scroll className="zn-activity-extensions relative min-h-0 overflow-y-auto">
         {pinned.map(row)}

@@ -1,8 +1,9 @@
-import { t as tr } from '@shared/i18n'
+import { getLocale, t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
+import { useProjectAdminServiceReady } from '../../lib/project-files'
 import { ReadonlySource, ReadonlyVimSurface } from './ReadonlyVimSurface'
 import { ChatVim } from './chat-vim'
-import { SessionTree, useTreePanel } from './SessionTree'
+import { SessionTree, treeNodes, useTreePanel } from './SessionTree'
 import { Generation, RoleIcon, SessionIcon } from './SessionIndicator'
 import { ProjectBackground } from './ProjectBackground'
 import { moveSide, useChatLayout, toggleRoster } from './layout'
@@ -27,26 +28,36 @@ import {
 import { useStore } from 'zustand'
 import type { SettledMessage, WebAsset } from '@zennotes/bridge-contract/web-chat'
 import { readOnlyReason } from '@shared/web-chat'
-import { executionLabels, forkSession, openChatTab } from './navigation'
-import { lookupRoleDisplayName, useRoleCatalog } from './summary'
+import {
+  clearSessionJumpTarget,
+  executionLabels,
+  forkSession,
+  openChatTab,
+  useSessionJumpTarget,
+} from './navigation'
+import { askKey, lookupRoleDisplayName, useRoleCatalog } from './summary'
 import { useSupervisor } from '../supervisor/feed'
+import { ContextMenu } from '../ContextMenu'
+import { CopyIcon } from '../icons'
 import { Glyph } from '../supervisor/Glyph'
+import { copySessionIdText, resolveSessionCopyPayload, sessionIdMenuItem } from './session-id'
 import { trackChatScroll } from './chat-scroll'
 import { confirmApp } from '../../lib/confirm-requests'
-import { acquire, canAnswerAsk, canSend, isMeeting, type SessionChannel } from './channel'
+import { acquire, canAnswerAsk, canSend, isMeeting, type SessionChannel, type TimelineMessage } from './channel'
 import type { ComposerHandle } from './Composer'
 import { AskCard, ClientForm } from './Interaction'
 import { ComposerDock } from './ComposerDock'
 import { SessionFooter } from './SessionFooter'
 import { useStore as useAppStore } from '../../store'
 import { requestSettingsTarget } from '../../lib/settings-navigation'
+import { activeChild } from '@shared/session-activity'
 import { RunningActivity, TraceAction, SessionTitle, ChildCards } from './TurnActivity'
 import { MediaViewerModal, UnifiedMediaView } from '../media'
 import { chatMediaUrl, Diff, Media, mediaKindFromAsset, RichText, type SelectItem } from './RichContent'
 import { assetFromPath } from './actions'
 import { CHAT_WIDTH_PRESETS, chatDisplayRootProps, useChatDisplayPrefs } from './chat-display-prefs'
 import { CodeFileDrawer, type CodeFilePreviewTarget } from './CodeFileDrawer'
-import type { ChatLinkAction } from './file-links'
+import { openChatFileInTab, resolveChatFileTabTarget, type ChatLinkAction } from './file-links'
 import { roleTag } from '../Meetings'
 import './sessions.css'
 
@@ -55,7 +66,7 @@ interface Bindings {
   select: SelectItem
   onOpenFileLink: (action: ChatLinkAction) => void
   projectRoot?: string | null
-  byId: Map<string, SettledMessage>
+  byId: Map<string, TimelineMessage>
   agentRole?: string | null
   showRoleHeaders: boolean
   showTurnNumbers: boolean
@@ -77,6 +88,7 @@ function Bubble() {
   const id = useAuiState((s) => s.message.id)
   const msg = byId.get(id)
   const writable = useStore(c.state, (s) => canSend(s) && s.network === 'online' && !s.running)
+  const preparing = useStore(c.state, (s) => s.sending && s.preparing)
   const [rawView, setRawView] = useState(false)
   if (!msg) return null
   if (msg.kind === 'handoff_boundary' || msg.kind === 'turn_aborted')
@@ -113,8 +125,23 @@ function Bubble() {
     await c.slash(command, String(msg.cycle))
     if (command === '/rewind_to') select(msg.content, false)
   }
+  const optimistic = msg.optimistic
+  const optimisticLabel =
+    optimistic === 'queued'
+      ? tr('sessions.queued')
+      : optimistic === 'sending'
+        ? preparing
+          ? tr('sessions.preparingRuntime')
+          : tr('sessions.submitting')
+        : null
   return (
-    <MessagePrimitive.Root className="zn-chat-message group" data-message={id} tabIndex={-1} data-user={user}>
+    <MessagePrimitive.Root
+      className="zn-chat-message group"
+      data-message={id}
+      tabIndex={-1}
+      data-user={user}
+      data-optimistic={optimistic || undefined}
+    >
       {showHeader && (
         <header className="zn-chat-role-bar">
           <span className="zn-chat-role-badge" data-user={user}>
@@ -125,10 +152,24 @@ function Bubble() {
             )}
             <span>{roleLabel}</span>
           </span>
+          {optimisticLabel && (
+            <span className="ml-auto text-xs text-ink-500" data-optimistic-status="">
+              {optimisticLabel}
+            </span>
+          )}
           {showTurnNumbers && msg.cycle > 0 && <span className="zn-chat-cycle">#{msg.cycle}</span>}
         </header>
       )}
       <div className="zn-chat-body">
+        {Array.isArray(msg.pendingAttachments) && msg.pendingAttachments.length > 0 && (
+          <div className="mb-1.5 flex flex-wrap gap-1">
+            {msg.pendingAttachments.map((name, idx) => (
+              <span key={`${name}-${idx}`} className="truncate rounded bg-paper-200 px-2 py-0.5 text-xs text-ink-600">
+                {name}
+              </span>
+            ))}
+          </div>
+        )}
         {Array.isArray(msg.attachments) &&
           msg.attachments.map((file) => <Media key={file.path} channel={c} asset={file} />)}
         {msg.content &&
@@ -146,30 +187,37 @@ function Bubble() {
         {msg.diff && <Diff {...msg.diff} />}
         {msg.children && <ChildCards channel={c} items={msg.children} />}
       </div>
-      <div className="zn-chat-actions flex flex-wrap gap-3 text-xs text-ink-500">
-        {msg.content && (
-          <button
-            type="button"
-            aria-pressed={rawView}
-            className={rawView ? 'text-accent font-medium' : undefined}
-            onClick={() => setRawView((prev) => !prev)}
-          >
-            {rawView ? tr('sessions.renderedView') : tr('sessions.showSource')}
-          </button>
-        )}
-        <button type="button" onClick={() => void navigator.clipboard.writeText(msg.content).catch(c.report)}>
-          {tr('sessions.copySource')}
-        </button>
-        {!user && <TraceAction channel={c} message={msg} />}
-        {writable && (
-          <>
-            <button onClick={() => void act(user ? '/rewind_to' : '/redo').catch(c.report)}>
-              {user ? tr('sessions.rewindAndEdit') : tr('sessions.regenerate')}
+      {!showHeader && optimisticLabel && (
+        <div className="mt-1 flex justify-end text-xs text-ink-500" data-optimistic-status="">
+          {optimisticLabel}
+        </div>
+      )}
+      {!optimistic && (
+        <div className="zn-chat-actions flex flex-wrap gap-3 text-xs text-ink-500">
+          {msg.content && (
+            <button
+              type="button"
+              aria-pressed={rawView}
+              className={rawView ? 'text-accent font-medium' : undefined}
+              onClick={() => setRawView((prev) => !prev)}
+            >
+              {rawView ? tr('sessions.renderedView') : tr('sessions.showSource')}
             </button>
-            <button onClick={() => void fork().catch(c.report)}>{tr('sessions.fork')}</button>
-          </>
-        )}
-      </div>
+          )}
+          <button type="button" onClick={() => void navigator.clipboard.writeText(msg.content).catch(c.report)}>
+            {tr('sessions.copySource')}
+          </button>
+          {!user && <TraceAction channel={c} message={msg} />}
+          {writable && (
+            <>
+              <button onClick={() => void act(user ? '/rewind_to' : '/redo').catch(c.report)}>
+                {user ? tr('sessions.rewindAndEdit') : tr('sessions.regenerate')}
+              </button>
+              <button onClick={() => void fork().catch(c.report)}>{tr('sessions.fork')}</button>
+            </>
+          )}
+        </div>
+      )}
     </MessagePrimitive.Root>
   )
 }
@@ -212,7 +260,7 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
   const composer = useRef<ComposerHandle>()
   const side = useChatLayout((s) => s.sides[c.key])
   const meeting = isMeeting(c.key, v)
-  const hasTree = meeting || v.tree.length > 0
+  const hasTree = meeting || treeNodes(v.seats, v.tree).length > 0
   const { header, open: roster, drawer } = useTreePanel(c.key, hasTree)
   const vimMode = useAppStore(s => s.vimMode)
   const [mode, setMode] = useState(tr('sessions.composerNORMAL'))
@@ -247,10 +295,12 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
   )
   const chatPrefs = useChatDisplayPrefs()
   const { overview } = useSupervisor()
+  const projectAdminReady = useProjectAdminServiceReady()
   const project = overview?.fleet.find((p) => p.project_id === v.session?.project_id)
   const projectRoot = v.session?.checkout || project?.project_root || null
   const [codePreview, setCodePreview] = useState<CodeFilePreviewTarget | null>(null)
   const [mediaPreview, setMediaPreview] = useState<WebAsset | null>(null)
+  const [headerMenu, setHeaderMenu] = useState<{ x: number; y: number }>()
   const onOpenFileLink = useCallback((action: ChatLinkAction) => {
     if (action.type === 'code') {
       setCodePreview({
@@ -363,6 +413,54 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
     if (!node || !content) return
     return trackChatScroll(c, node, content, setAtBottom)
   }, [c])
+  const jumpTarget = useSessionJumpTarget((s) => (s.target?.sessionKey === c.key ? s.target : null))
+  const jumpHighlightTimer = useRef<ReturnType<typeof setTimeout>>()
+  const jumpHighlightNode = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    return () => {
+      if (jumpHighlightTimer.current) clearTimeout(jumpHighlightTimer.current)
+      jumpHighlightNode.current?.classList.remove('zn-chat-jump-highlight')
+    }
+  }, [])
+  useEffect(() => {
+    if (!jumpTarget) return
+    const container = contentRef.current
+    if (!container) return
+    let targetEl: HTMLElement | undefined
+    if (jumpTarget.messageId) {
+      targetEl = Array.from(container.querySelectorAll<HTMLElement>('[data-message]')).find(
+        (el) => el.dataset.message === jumpTarget.messageId,
+      )
+    }
+    if (!targetEl && jumpTarget.requestId) {
+      const reqKey = askKey(jumpTarget.requestId)
+      targetEl = Array.from(container.querySelectorAll<HTMLElement>('[data-ask-request]')).find(
+        (el) => el.dataset.askRequest === reqKey,
+      )
+    }
+    const stillLoading = v.network === 'loading' || v.network === 'connecting'
+    if (!targetEl) {
+      if (stillLoading) return
+      targetEl =
+        container.querySelector<HTMLElement>('[data-ask-request]') ??
+        Array.from(container.querySelectorAll<HTMLElement>('[data-message]')).at(-1)
+    }
+    if (!targetEl) {
+      if (!stillLoading) clearSessionJumpTarget(jumpTarget.nonce)
+      return
+    }
+    if (jumpHighlightTimer.current) clearTimeout(jumpHighlightTimer.current)
+    jumpHighlightNode.current?.classList.remove('zn-chat-jump-highlight')
+    targetEl.classList.add('zn-chat-jump-highlight')
+    jumpHighlightNode.current = targetEl
+    targetEl.scrollIntoView?.({ block: 'center' })
+    targetEl.focus?.({ preventScroll: true })
+    jumpHighlightTimer.current = setTimeout(() => {
+      targetEl?.classList.remove('zn-chat-jump-highlight')
+      if (jumpHighlightNode.current === targetEl) jumpHighlightNode.current = null
+    }, 2400)
+    clearSessionJumpTarget(jumpTarget.nonce)
+  }, [jumpTarget, v.messages, v.ask, v.network, c.key])
   const anchor = useRef<{ node: HTMLElement; top: number }>(),
     [loading, set] = useState(false)
   useLayoutEffect(() => {
@@ -393,6 +491,10 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
   const reason = v.session && readOnlyReason(v.session)
   const state = v.ask ? 'waiting_ask' : v.running ? 'running' : (v.session?.execution_state ?? 'idle')
   const problem = v.problem || (!v.sending && state === 'failed' && v.session?.last_error)
+  const sessionCopyPayload = resolveSessionCopyPayload(c.key, {
+    saveId: v.info.saveId,
+    leafSaveId: v.session?.leaf_save_id,
+  })
   const openChatStyleSettings = () => {
     requestSettingsTarget('chat')
     useAppStore.getState().setSettingsOpen(true)
@@ -402,7 +504,14 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
       <ChatVim.Provider value={chat}><AssistantRuntimeProvider runtime={runtime}>
         <ThreadPrimitive.Root className="zn-chat" data-session={c.key} {...rootDisplayProps}>
           {project && <ProjectBackground project={project} />}
-          <header ref={header} className="zn-chat-header">
+          <header
+            ref={header}
+            className="zn-chat-header"
+            onContextMenu={(e) => {
+              e.preventDefault()
+              setHeaderMenu({ x: e.clientX, y: e.clientY })
+            }}
+          >
             <div className="zn-chat-header-main">
               <SessionIcon sessionKey={c.key} fallback={v.session} />
               <SessionTitle channel={c} session={v.session} />
@@ -412,6 +521,17 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
                 <span className="zn-chat-status-dot" aria-hidden="true" />
                 <span>{executionLabels[state]}</span>
               </span>
+              {sessionCopyPayload && (
+                <button
+                  type="button"
+                  className="zn-chat-header-btn zn-chat-header-icon-btn zn-hover-copy-btn"
+                  title={`${tr('sessions.copySessionId')}: ${sessionCopyPayload}`}
+                  aria-label={tr('sessions.copySessionId')}
+                  onClick={() => void copySessionIdText(sessionCopyPayload)}
+                >
+                  <CopyIcon width={13} height={13} aria-hidden="true" />
+                </button>
+              )}
             </div>
             <div className="zn-chat-header-controls">
               <button
@@ -535,8 +655,14 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
                       <p className="my-10 text-center text-sm text-ink-500">{tr('sessions.noMessages')}</p>
                     )}
                     <ThreadPrimitive.Messages components={parts} />
-                    <ChildCards channel={c} items={v.children} />
-                    {transcript.running && <RunningActivity channel={c} tools={transcript.tools} stream={transcript.stream} />}
+                    {(transcript.running || transcript.children.some((ch) => activeChild(ch.status))) && (
+                      <RunningActivity
+                        channel={c}
+                        tools={transcript.tools}
+                        children={transcript.children}
+                        stream={transcript.stream}
+                      />
+                    )}
                     {v.preview && (
                       <section className="zn-session-card">
                         <button onClick={() => c.state.setState({ preview: undefined })}>{tr('sessions.closePreview')}</button>
@@ -584,20 +710,54 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
               />
             )}
           </div>
+          {headerMenu && (
+            <ContextMenu
+              x={headerMenu.x}
+              y={headerMenu.y}
+              items={[sessionIdMenuItem(sessionCopyPayload)]}
+              onClose={() => setHeaderMenu(undefined)}
+            />
+          )}
           {v.concurrentSend && <ConcurrentSendDialog {...v.concurrentSend} />}
           {codePreview && (
-            <CodeFileDrawer channel={c} target={codePreview} onClose={() => setCodePreview(null)} />
+            <CodeFileDrawer
+              channel={c}
+              target={codePreview}
+              projectId={v.session?.project_id}
+              checkout={projectRoot}
+              onClose={() => setCodePreview(null)}
+            />
           )}
           {mediaPreview &&
             (() => {
               const url = chatMediaUrl(c, mediaPreview.path, mediaPreview.timestamp)
               const kind = mediaKindFromAsset(mediaPreview)
+              const mediaTabPath = resolveChatFileTabTarget(mediaPreview.path, {
+                projectId: v.session?.project_id,
+                checkout: projectRoot,
+                projectAdminReady,
+                mediaKind: kind ?? 'download',
+              })
               return (
                 <MediaViewerModal
                   title={mediaPreview.name}
                   subtitle={mediaPreview.path !== mediaPreview.name ? mediaPreview.path : undefined}
                   downloadUrl={url}
                   downloadName={mediaPreview.name}
+                  headerActions={
+                    mediaTabPath ? (
+                      <button
+                        type="button"
+                        className="rounded-md border border-paper-300 bg-paper-100 px-2.5 py-1 hover:bg-paper-200"
+                        onClick={() => {
+                          void openChatFileInTab(c.key, mediaTabPath).catch(c.report)
+                          setMediaPreview(null)
+                        }}
+                      >
+                        {getLocale() === 'en-US' ? 'Open in Tab' : '在 Tab 中打开'}
+                      </button>
+                    ) : undefined
+                  }
                   onClose={() => setMediaPreview(null)}
                 >
                   {kind ? (

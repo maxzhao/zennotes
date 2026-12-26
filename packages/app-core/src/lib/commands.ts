@@ -35,6 +35,7 @@ import { forwardTaskWithPicker, taskAtEditorCursor } from './forward-task'
 import { canManageWorkflows } from './workflow-workspace'
 import { toggleCheckbox } from './cm-toggle-checkbox'
 import { isProjectTerminalSupported, useProjectTerminal } from './project-terminal-state'
+import { toggleWorktreeBar } from '../components/WorktreeSwitcher'
 import {
   harperAddWordAtCursor,
   harperApplyFirstSuggestion,
@@ -2431,6 +2432,15 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     run: () => useProjectTerminal.getState().toggleOpen(),
   })
 
+  cmds.push({
+    id: 'app.worktreeBar',
+    title: '显示/隐藏工作树栏',
+    category: tr('editor.view'),
+    keywords: 'worktree bar header collapse 工作树 折叠 隐藏 显示',
+    when: () => window.zen?.getAppInfo?.().runtime === 'web',
+    run: () => toggleWorktreeBar(),
+  })
+
   // Filter out commands whose `when` guard rejects them.
   if (options?.includeUnavailable) return cmds
   return cmds.filter((c) => !c.when || c.when())
@@ -2438,7 +2448,7 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
 
 // Keep workspace-only commands out of desktop and the static keymap catalog.
 const workbenchGroups = {
-  会话: { get chat() { return tr('editor.newSingleRoleChat') }, get meeting() { return tr('editor.newMultiRoleMeeting') }, get auto() { return tr('editor.chooseMeetingAutomatically') }, get sessions() { return tr('editor.switchSession') }, get stop() { return tr('editor.stopGeneration') }, get fork() { return tr('editor.forkSession') } },
+  会话: { get chat() { return tr('editor.newSingleRoleChat') }, get meeting() { return tr('editor.newMultiRoleMeeting') }, get auto() { return tr('editor.chooseMeetingAutomatically') }, get sessions() { return tr('editor.switchSession') }, get copySessionId() { return tr('sessions.copySessionId') }, get stop() { return tr('editor.stopGeneration') }, get fork() { return tr('editor.forkSession') } },
   工作树: { get trees() { return tr('sessions.switchWorktree') }, get occupant() { return tr('sessions.viewActiveSession') }, get diff() { return tr('editor.viewWorktreeGitDiff') }, get terminal() { return tr('supervisor.manageNeovimInstances') } },
   工作台: { get dock() { return tr('editor.dockChatOnTheRight') }, get main() { return tr('editor.moveChatToMainEditor') }, get overlay() { return tr('editor.openChatOverlay') }, get roster() { return tr('editor.toggleMeetingMembers') }, get settings() { return tr('editor.openSettings') } },
   拍板与项目: { get approvals() { return tr('editor.openApprovals') }, get next() { return tr('editor.nextPendingApproval') }, get projects() { return tr('editor.switchProject') }, get governance() { return tr('editor.openProjectGovernance') } },
