@@ -1,6 +1,6 @@
 import { t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { seatLabels, seatStatus } from '@shared/session-activity'
 import type { MeetingSeat, SessionTreeNode } from '@zennotes/bridge-contract/web-chat'
 import { ContextMenu } from '../ContextMenu'
@@ -10,7 +10,14 @@ import { Generation, RoleIcon } from './SessionIndicator'
 import { copyMenuItem } from '../../lib/copy-item'
 import { copySessionIdText, resolveChildCopyPayload, sessionIdMenuItem } from './session-id'
 import { useManagerRoles, useRoleCatalog } from './summary'
-import { useChatLayout, toggleRoster } from './layout'
+import {
+  clampRosterWidth,
+  DEFAULT_ROSTER_WIDTH,
+  ROSTER_WIDTH_MAX,
+  ROSTER_WIDTH_MIN,
+  toggleRoster,
+  useChatLayout,
+} from './layout'
 import { activeNode, canCancel, liveExecution, type SessionChannel } from './channel'
 
 export function useTreePanel(key: string, meeting: boolean) {
@@ -214,9 +221,31 @@ export function SessionTree({
   const online = useStore(channel.state, (s) => s.network === 'online')
   const idle = useStore(channel.state, (s) => s.session?.execution_state === 'idle' && !liveExecution(s) && !s.ask)
   const cancel = useStore(channel.state, canCancel)
+  const rosterWidth = useChatLayout((s) => s.rosterWidth)
+  const [dragWidth, setDragWidth] = useState<number>()
+  const width = dragWidth ?? rosterWidth
   const nodes = treeNodes(legacy, tree)
   const seats = nodes.flatMap((n) => (n.kind === 'subagent' ? [] : [{ ...n, seatKind: n.kind }]))
   const [dialog, setDialog] = useState<'invite' | { kickNodeId: string }>()
+  useEffect(() => {
+    const onDialog = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionKey?: string; action?: 'invite' | 'kick' }>).detail
+      if (!detail || detail.sessionKey !== channel.key || !meeting || !idle || !writable) return
+      if (detail.action === 'invite') {
+        setDialog('invite')
+      } else if (detail.action === 'kick') {
+        const removable = seats.find((s) => s.seatKind === 'member' && s.canRemove !== false)
+        if (removable) setDialog({ kickNodeId: removable.nodeId })
+      }
+    }
+    window.addEventListener('zen:roster-dialog', onDialog)
+    return () => window.removeEventListener('zen:roster-dialog', onDialog)
+  }, [channel.key, meeting, idle, writable, seats])
+  function persistWidth(value: number) {
+    const clamped = clampRosterWidth(value)
+    setDragWidth(undefined)
+    useChatLayout.setState({ rosterWidth: clamped })
+  }
   const [busy, setBusy] = useState(false)
   const [folded, fold] = useState(new Set<string>())
   const [pending, stop] = useState(new Set<string>())
@@ -473,7 +502,8 @@ export function SessionTree({
         aria-label={title}
         tabIndex={-1}
         data-drawer={drawer}
-        className={`min-h-0 w-[220px] max-w-[90%] shrink-0 overflow-y-auto border-l border-paper-300 bg-paper-50 p-3 text-xs outline-none ${drawer ? 'absolute inset-y-0 right-0 z-20 shadow-xl' : ''}`}
+        className={`min-h-0 max-w-[90%] shrink-0 overflow-y-auto border-l border-paper-300 bg-paper-50 p-3 text-xs outline-none ${drawer ? 'absolute inset-y-0 right-0 z-20 shadow-xl' : 'relative'}`}
+        style={{ width: `${width}px` }}
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
             e.stopPropagation()
@@ -483,6 +513,36 @@ export function SessionTree({
           }
         }}
       >
+        {!drawer && (
+          <div
+            role="separator"
+            aria-label={tr('sessions.resizeRosterSidebar')}
+            aria-orientation="vertical"
+            aria-valuenow={width}
+            aria-valuemin={ROSTER_WIDTH_MIN}
+            aria-valuemax={ROSTER_WIDTH_MAX}
+            tabIndex={0}
+            className="absolute inset-y-0 -left-1 z-10 w-2 touch-none cursor-col-resize hover:bg-accent/25 focus-visible:bg-accent/40"
+            onPointerDown={(e) => {
+              if (e.button === 0) e.currentTarget.setPointerCapture(e.pointerId)
+            }}
+            onPointerMove={(e) => {
+              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                const rect = panel.current?.getBoundingClientRect()
+                const rightEdge = rect?.right ?? window.innerWidth
+                setDragWidth(clampRosterWidth(rightEdge - e.clientX))
+              }
+            }}
+            onLostPointerCapture={() => persistWidth(width)}
+            onDoubleClick={() => persistWidth(DEFAULT_ROSTER_WIDTH)}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                e.preventDefault()
+                persistWidth(width + (e.key === 'ArrowLeft' ? 20 : -20))
+              }
+            }}
+          />
+        )}
         <header className="mb-3 flex items-center gap-1">
           <strong>
             {title} · {meeting ? seats.length : nodes.length}

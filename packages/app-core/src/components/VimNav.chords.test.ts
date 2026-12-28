@@ -187,3 +187,67 @@ it('handles Normal-mode Ctrl+hjkl between editor, sidebar, chat, and ChatSide wh
     compView.destroy()
   }
 })
+
+it('opens which-key on Space across Atlas, DB grid, Workflow canvas, chat read-only, and Canvas tap, with Backspace stepping back (#2)', async () => {
+  const atlas = document.createElement('div')
+  atlas.dataset.atlasView = ''
+  atlas.tabIndex = 0
+  const dbGrid = document.createElement('div')
+  dbGrid.dataset.zenDbGrid = ''
+  dbGrid.tabIndex = 0
+  const workflow = document.createElement('div')
+  workflow.dataset.workflowCanvas = ''
+  workflow.tabIndex = 0
+  const chatRead = document.createElement('div')
+  chatRead.className = 'session-messages'
+  chatRead.tabIndex = 0
+  const canvas = document.createElement('div')
+  canvas.dataset.spacePanSurface = ''
+  canvas.tabIndex = 0
+  host.append(atlas, dbGrid, workflow, chatRead, canvas)
+
+  const navHost = document.createElement('div')
+  document.body.appendChild(navHost)
+  const navRoot = createRoot(navHost)
+  await act(async () => navRoot.render(createElement(VimNav)))
+
+  try {
+    // Space opens which-key on each Layer-2 passthrough surface.
+    for (const el of [atlas, dbGrid, workflow, chatRead]) {
+      act(() => el.focus())
+      const sp = press(el, { key: ' ', code: 'Space' })
+      expect(sp.defaultPrevented).toBe(true)
+      expect(document.querySelector('[data-which-key]')).toBeTruthy()
+      press(el, { key: 'Escape', code: 'Escape' })
+      expect(document.querySelector('[data-which-key]')).toBeNull()
+    }
+
+    // Space n enters the workbench group, Backspace steps back to root, second Backspace closes.
+    act(() => atlas.focus())
+    press(atlas, { key: ' ', code: 'Space' })
+    const nKey = press(atlas, { key: 'n', code: 'KeyN' })
+    expect(nKey.defaultPrevented).toBe(true)
+    expect(document.querySelector('[data-which-key]')?.textContent).toContain('通知与工作台')
+    expect(document.querySelector('[data-which-key]')?.textContent).toContain('审批与通知')
+    press(atlas, { key: 'Backspace', code: 'Backspace' })
+    expect(document.querySelector('[data-which-key]')?.textContent).toContain('Leader')
+    press(atlas, { key: 'Backspace', code: 'Backspace' })
+    expect(document.querySelector('[data-which-key]')).toBeNull()
+
+    // Non-prefix key on Atlas is NOT stolen by VimNav.
+    expect(press(atlas, { key: 'j', code: 'KeyJ' }).defaultPrevented).toBe(false)
+
+    // Layer-3 Space quick tap (< 250ms) on Canvas opens which-key on keyup; keydown passes through.
+    act(() => canvas.focus())
+    const downEv = press(canvas, { key: ' ', code: 'Space' })
+    expect(downEv.defaultPrevented).toBe(false)
+    expect(document.querySelector('[data-which-key]')).toBeNull()
+    act(() => {
+      canvas.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', code: 'Space', bubbles: true, cancelable: true }))
+    })
+    expect(document.querySelector('[data-which-key]')).toBeTruthy()
+  } finally {
+    act(() => navRoot.unmount())
+    navHost.remove()
+  }
+})

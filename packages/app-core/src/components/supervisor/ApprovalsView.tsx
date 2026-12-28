@@ -4,18 +4,24 @@ import { useState } from 'react'
 import { useApprovalSelection } from '../sessions/navigation'
 import { ServiceScope } from './ServiceScope'
 import { Approvals } from './Approvals'
+import { NotificationsPanel } from './NotificationsPanel'
 import { useSupervisor, refreshOverview } from './feed'
 import { Choices } from './controls'
+
+type CenterTab = 'approvals' | 'unread' | 'all_notifications'
 
 export default function ApprovalsView() {
   useLiveLocale()
 
-  const { global } = useSupervisor()
+  const { global, overview } = useSupervisor()
   const { all, id } = useApprovalSelection()
   const [filter, setFilter] = useState('')
+  const [centerTab, setCenterTab] = useState<CenterTab>('approvals')
+  const unreadCount = overview?.unread_notifications_count ?? 0
+
   return (
-    <section className="sv" aria-label={tr('supervisor.approvals')}>
-      <div className="sv-row p-3">
+    <section className="sv sv-themed" aria-label={tr('supervisor.approvals')}>
+      <div className="sv-row border-b border-paper-300 bg-paper-50 p-3">
         {!global && (
           <Choices
             labels={{ project: tr('nav.currentProject'), all: tr('nav.global2') }}
@@ -23,6 +29,34 @@ export default function ApprovalsView() {
             onChange={(v) => useApprovalSelection.setState({ all: v === 'all', id: '' })}
           />
         )}
+        <div
+          role="tablist"
+          aria-label="审批与通知视图"
+          className="inline-flex rounded-lg border border-paper-400 bg-paper-200 p-0.5 text-xs"
+        >
+          {(
+            [
+              { id: 'approvals', label: '待处理审批' },
+              { id: 'unread', label: `未读通知 (${unreadCount})` },
+              { id: 'all_notifications', label: '全部通知' },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={centerTab === item.id}
+              onClick={() => setCenterTab(item.id)}
+              style={
+                centerTab === item.id
+                  ? { background: 'rgb(var(--z-accent))', color: 'rgb(var(--z-bg))', borderColor: 'transparent' }
+                  : { background: 'transparent', color: 'rgb(var(--z-grey-2))', borderColor: 'transparent' }
+              }
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
         <input
           type="search"
           className="sv-grow"
@@ -35,7 +69,11 @@ export default function ApprovalsView() {
       </div>
       <main className="sv-content min-h-0 flex-1 overflow-auto">
         <ServiceScope host={global || all} id={id} filter={filter.trim()}>
-          <Approvals key={id} />
+          {centerTab === 'approvals' ? (
+            <Approvals key={id} />
+          ) : (
+            <NotificationsPanel statusMode={centerTab === 'unread' ? 'unread' : 'all'} />
+          )}
         </ServiceScope>
       </main>
     </section>

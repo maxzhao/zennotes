@@ -4,6 +4,45 @@
   src: url('../../assets/SymbolsNerdFontMono-Regular.woff2') format('woff2');
   font-display: swap;
 }
+/* Theme-token bridge for surfaces migrated off hardcoded Apple Dark (e.g. zen://approvals). */
+.sv.sv-themed {
+  --bg: rgb(var(--z-bg));
+  --rail: rgb(var(--z-bg-softer));
+  --panel: rgb(var(--z-bg-softer));
+  --control: rgb(var(--z-bg-1));
+  --edge: rgb(var(--z-bg-2));
+  --muted: rgb(var(--z-grey-1));
+  --blue: rgb(var(--z-accent));
+  --link: rgb(var(--z-accent));
+  --warn: rgb(var(--z-yellow));
+  --ok: rgb(var(--z-green));
+  --active: var(--blue);
+  color: rgb(var(--z-fg));
+}
+.sv.sv-themed :is(h1, h2, h3) {
+  color: rgb(var(--z-fg));
+}
+.sv.sv-themed .sv-card {
+  border-color: rgb(var(--z-bg-2));
+}
+.sv.sv-themed :is(button, select, input:not([type='radio'], [type='checkbox']), textarea, .sv-drop summary) {
+  color: rgb(var(--z-fg));
+}
+.sv.sv-themed :is(button, .sv-drop summary).sv-primary {
+  background: rgb(var(--z-accent));
+  color: rgb(var(--z-bg));
+}
+.sv.sv-themed button[aria-pressed='true'] {
+  background: rgb(var(--z-accent) / 0.18);
+  border-color: rgb(var(--z-accent));
+}
+.sv.sv-themed .sv-choices button {
+  border-color: rgb(var(--z-bg-3));
+  background: rgb(var(--z-bg-1));
+}
+.sv.sv-themed label:not(.sv-row, .sv-find) {
+  color: rgb(var(--z-fg-1));
+}
 /* Keep the approved dark control plane contained inside the host pane. */
 .sv {
   --bg: #1c1c1e;

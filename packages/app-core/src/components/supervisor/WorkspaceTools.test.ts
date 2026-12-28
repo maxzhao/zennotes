@@ -344,20 +344,6 @@ const http = vi.fn(async (url: string, init: RequestInit = {}) => {
       deleted_count: 3,
       archive_path: body.export_archive ? '/archives/log.jsonl.gz' : undefined,
     })
-  if (url.endsWith('/cron/validate'))
-    return Response.json({
-      valid: true,
-      normalized: body,
-      current_gate_status: {
-        calendar_ok: true,
-        source_gate_ok: true,
-        is_idle: false,
-        pending_reason: 'waiting_idle',
-      },
-      next_eligible_windows: ['2026-12-22T09:00:00+08:00'],
-    })
-  if (url.endsWith('/cron')) return Response.json({ job_id: 'j' })
-  if (url.endsWith('/cron/j/run')) return Response.json({ run_id: 'run1' })
   if (url.endsWith('/sessions')) return Response.json({ session_key: 'a' })
   if (url.endsWith('/messages')) {
     data.active_mandates = [
@@ -2133,10 +2119,17 @@ it('requests only global sessions initially and identifies the owning project in
   await showPanel(true)
   const scope=host.querySelector<HTMLSelectElement>('select[aria-label="会话范围"]')!
   expect(scope.value).toBe('global')
+  expect(Array.from(scope.options).map((o) => [o.value, o.textContent])).toEqual([
+    ['global', '仅全局'],
+    ['projects', '仅项目'],
+    ['all', '所有'],
+  ])
   expect(http.mock.calls.some(([url])=>url.includes('/sessions?scope=global'))).toBe(true)
-  await selectValue('会话范围', 'project')
-  expect(http.mock.calls.some(([url])=>url.includes('/sessions?scope=project'))).toBe(true)
+  await selectValue('会话范围', 'projects')
+  expect(http.mock.calls.some(([url])=>url.includes('/sessions?scope=projects'))).toBe(true)
   expect(host.querySelector('.zn-session-row')?.textContent).toContain('Alpha')
+  await selectValue('会话范围', 'all')
+  expect(http.mock.calls.some(([url])=>url.includes('/sessions?scope=all'))).toBe(true)
 })
 
 it('groups all origins, keeps cron sessions visible without cron rule management, and opens live channel sessions', async () => {

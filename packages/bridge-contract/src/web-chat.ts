@@ -84,6 +84,7 @@ export interface WebSession extends SessionSignals {
   handoff_generation?: number
   group_member_count?: number
   minutes_path?: string
+  last_run_status?: string | null
   last_error?: string
   loop_active?: boolean
 }

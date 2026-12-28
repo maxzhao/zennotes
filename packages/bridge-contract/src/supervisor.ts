@@ -176,12 +176,205 @@ export interface GlobalHostStatus {
   occupying_sessions?: CheckoutOccupancy[]
 }
 
+export type NotificationKind = 'daily_report' | 'run_failed' | 'minutes' | 'run_notice'
+export type NotificationStatus = 'unread' | 'read'
+
+export interface NotificationItem {
+  notification_id: string
+  dedup_key: string
+  kind: NotificationKind
+  project_id: string
+  title: string
+  summary: string
+  body?: string
+  source_ref?: {
+    target_kind?: string
+    vault_scope?: string
+    note_path?: string
+    cron_job_id?: string
+    run_id?: string
+    session_key?: string
+    message_id?: string
+    [key: string]: unknown
+  }
+  action_spec?: {
+    retry_mandate_id?: string
+    [key: string]: unknown
+  }
+  status: NotificationStatus
+  content_sha256: string
+  created_at: string
+  updated_at: string
+  read_at: string | null
+}
+
+export interface NotificationPage {
+  items: NotificationItem[]
+  next_cursor: string | null
+  unread_count: number
+}
+
+export interface NotificationsReadBody {
+  notification_ids?: string[]
+  dedup_key?: string
+  note_path?: string
+  project_id?: string
+  mark_all?: boolean
+}
+
+export interface NotificationsReadResult {
+  updated_count: number
+  notification_ids: string[]
+  unread_count: number
+}
+
+export interface NotificationsCleanupBody {
+  status_scope: 'read' | 'all'
+  project_id?: string | null
+  older_than_days?: number
+  dry_run?: boolean
+  confirm?: boolean
+}
+
+export interface NotificationsCleanupResult {
+  dry_run: boolean
+  confirm: boolean
+  matched: number
+  deleted: number
+}
+
+export interface GlobalDailyReport {
+  date: string
+  is_today: boolean
+  note_path: string
+  title: string
+  tldr: string
+  sections: string[]
+  dedup_key: string
+  read: boolean
+}
+
+export interface ProjectDailyDigest {
+  window_date: string
+  summary: string
+  completed: string[]
+  decisions: string[]
+  open_items: string[]
+}
+
+export interface GlobalHomeSummary {
+  scope: 'global'
+  report: GlobalDailyReport | null
+  pending_memory_proposals: number
+  fleet_summary: {
+    active_projects: number
+    enabled_projects: number
+  }
+}
+
+export interface ProjectHomeSummary {
+  scope: 'project'
+  project_id: string
+  digest: ProjectDailyDigest | null
+  fallback: {
+    active_branch: string | null
+    latest_main_session: {
+      session_key: string
+      title: string
+      summary: string
+      updated_at: string | null
+    } | null
+    global_report_note_path: string | null
+  }
+}
+
+export type HomeSummary = GlobalHomeSummary | ProjectHomeSummary
+
+export interface EventFeedTarget {
+  kind: 'pipeline' | 'report' | 'minutes' | 'cron' | 'session'
+  ref: string
+  query?: Record<string, string>
+}
+
+export interface EventFeedItem {
+  event_id: string
+  kind: string
+  project_id: string
+  project_label: string
+  title: string
+  summary: string
+  occurred_at: string
+  target: EventFeedTarget
+}
+
+export interface EventFeedResponse {
+  items: EventFeedItem[]
+}
+
+export interface ExtensionHomeCardManifest {
+  id: string
+  title: string
+  title_i18n?: Record<string, string>
+  workspaces: ('global' | 'project')[]
+  size?: 'sm' | 'md' | 'lg'
+  order?: number
+  default_visible?: boolean
+  target_view: string
+}
+
+export interface HomeCardBadge {
+  label?: string
+  count?: number
+  tone?: 'accent' | 'danger' | 'neutral'
+}
+
+export interface HomeCardMetric {
+  label: string
+  value: string | number
+}
+
+export interface HomeCardItem {
+  id: string
+  title: string
+  meta?: string
+  targetQuery?: Record<string, string>
+}
+
+export interface HomeCardSummary {
+  empty?: boolean
+  hideWhenEmpty?: boolean
+  badge?: HomeCardBadge | null
+  metrics?: HomeCardMetric[]
+  items?: HomeCardItem[]
+}
+
+export interface HomeCardLoadArgs {
+  workspace: 'global' | 'project'
+  signal: AbortSignal
+  gitSummary?: unknown
+  bundleIndex?: unknown
+}
+
+export type HomeCardRegistration =
+  | {
+      mode?: 'summary'
+      load: (args: HomeCardLoadArgs) => Promise<HomeCardSummary>
+      pollIntervalMs?: number
+    }
+  | {
+      mode: 'component'
+      Component: unknown
+    }
+
 export interface SupervisorOverview {
   registry_revision: number
   needs_you: ApprovalCard[]
   needs_you_count: number
   global_needs_you_count: number
   other_pending_count: number
+  unread_notifications?: NotificationItem[]
+  unread_notifications_count?: number
+  other_unread_notifications_count?: number
   active_mandates: ActiveMandate[]
   global_paused: boolean
   project_paused: Record<string, boolean>
@@ -457,63 +650,6 @@ export interface MandateRun extends RunFields, MeetingResult {
   log_redacted: string
   receipt: (Record<string, unknown> & MeetingResult & { meta?: MeetingResult }) | null
 }
-export interface CronScheduleSpec {
-  trigger_kind: 'cron' | 'window_quota'
-  cron_expr: string
-  calendar_filter: 'any' | 'cn_workday' | 'cn_offday'
-  window_unit: 'day' | 'cn_workday' | 'week' | 'month' | 'rolling_hours'
-  window_hours?: number | null
-  window_quota: number
-  allowed_hours?: string | null
-  min_interval_sec: number
-  catchup_policy: 'coalesce_once' | 'fill_quota' | 'skip'
-  misfire_grace_sec: number
-  quota_count_mode: 'attempted' | 'succeeded_only'
-}
-export interface CronSourceGate {
-  enabled: boolean
-  selector: { source_ids?: string[]; tags?: string[]; project_id?: string | null }
-  combinator: 'any' | 'all' | 'at_least'
-  min_match: number
-  predicate: {
-    min_new_items: number
-    required_status?: RadarCollector['status'][]
-    updated_within_sec?: number | null
-    min_impact?: 'low' | 'medium' | 'high' | 'critical' | null
-  }
-  debounce_sec: number
-}
-export interface CronIdlePolicy {
-  require_idle: boolean
-  idle_grace_sec?: number
-  fallback_before_window_end_sec?: number | null
-}
-export type CronTargetSpec =
-  | { session_kind: 'single_role'; role_id: string }
-  | { session_kind: 'meeting'; meeting_type: string }
-export interface CronRuntimeState {
-  active_window_key?: string | null
-  window_run_count?: number
-  last_window_key?: string | null
-  last_window_satisfied?: boolean
-  last_started_at_ms?: number | null
-  last_finished_at_ms?: number | null
-  next_eligible_at_ms?: number | null
-  source_cursors?: Record<string, number>
-  source_ready_since_ms?: number | null
-  pending_reason:
-    | null
-    | 'paused'
-    | 'draft_disabled'
-    | 'off_calendar'
-    | 'outside_hours'
-    | 'quota_reached'
-    | 'cooldown'
-    | 'waiting_source_gate'
-    | 'waiting_source_debounce'
-    | 'waiting_idle'
-    | 'in_flight'
-}
 export interface IdleStatus {
   is_idle: boolean
   interactive_busy_instances: number
@@ -527,48 +663,6 @@ export interface CalendarDay {
   is_workday: boolean
   holiday_name: string
   source: string
-}
-export interface CronConfig {
-  schedule_spec?: CronScheduleSpec
-  source_gate?: CronSourceGate
-  idle_policy?: CronIdlePolicy
-  target_spec?: CronTargetSpec
-  name: string
-  scope: 'global' | 'project'
-  project_id: string | null
-  checkout: string | null
-  role: string
-  timezone: string
-  prompt: string
-  notify_target: string
-  silent_ok: boolean
-  is_draft: boolean
-}
-export type CronInput = CronConfig & Pick<CronJob, 'schedule_expr' | 'mode' | 'enabled'>
-export interface CronValidation {
-  valid: true
-  normalized: CronInput
-  current_gate_status: {
-    calendar_ok: boolean
-    source_gate_ok: boolean
-    is_idle: boolean
-    pending_reason: CronRuntimeState['pending_reason']
-  }
-  next_eligible_windows: string[]
-}
-export interface CronJob {
-  revision?: number
-  runtime_state?: CronRuntimeState
-  job_id: string
-  schedule_expr: string
-  next_run_at: number | null
-  enabled: boolean
-  mode: 'auto' | 'observe' | 'interactive'
-  config: CronConfig & { recent_outcomes: number[] }
-  read_only?: boolean
-}
-export interface CronList extends Page<CronJob> {
-  inherited_global: CronJob[]
 }
 export interface CollectorPreview {
   ok?: boolean
@@ -702,9 +796,6 @@ export function supervisorClient(
     createThread: (body: CreateThread) => post<ChatThread>(base + '/sessions', body),
     patchThread: (key: string, body: { title: string } | { archived: boolean }) =>
       change<ChatThread>(`${base}/sessions/${enc(key)}`, 'PATCH', body),
-    createCron: (body: CronInput) => post<CronJob>(base + '/cron', body),
-    updateCron: (id: string, body: CronInput) => change<CronJob>(`${base}/cron/${enc(id)}`, 'PUT', body),
-    validateCron: (body: CronInput) => post<CronValidation>(base + '/cron/validate', body),
     idleStatus: () => request<IdleStatus>(base + '/idle/status'),
     calendarDays: (year: number, month?: number) =>
       request<{ days: CalendarDay[] }>(
@@ -716,6 +807,47 @@ export function supervisorClient(
     cleanupStorage: (body: StorageCleanup) => post<CleanupResult>(base + '/storage/cleanup', body),
     vacuum: (body: { mode: 'full' | 'incremental'; pages?: number; confirm: true }) =>
       post<VacuumResult>(base + '/storage/vacuum', body),
+    listNotifications: (params?: {
+      project_id?: string | null
+      scope?: 'global' | 'projects' | 'all'
+      status?: 'unread' | 'read' | 'all'
+      kind?: NotificationKind | ''
+      q?: string
+      limit?: number
+      cursor?: string | null
+    }) => {
+      const query = new URLSearchParams()
+      if (params?.project_id) query.set('project_id', params.project_id)
+      if (params?.scope) query.set('scope', params.scope)
+      if (params?.status) query.set('status', params.status)
+      if (params?.kind) query.set('kind', params.kind)
+      if (params?.q) query.set('q', params.q)
+      if (params?.limit != null) query.set('limit', String(params.limit))
+      if (params?.cursor) query.set('cursor', params.cursor)
+      return request<NotificationPage>(base + '/notifications' + (query.size ? '?' + query : ''))
+    },
+    markNotificationsRead: (body: NotificationsReadBody) =>
+      post<NotificationsReadResult>(base + '/notifications/read', body),
+    markNotificationRead: (notificationId: string) =>
+      post<NotificationItem>(`${base}/notifications/${enc(notificationId)}/read`, {}),
+    cleanupNotifications: (body: NotificationsCleanupBody) =>
+      post<NotificationsCleanupResult>(base + '/notifications/cleanup', body),
+    getHomeSummary: (projectId?: string | null) => {
+      const query = new URLSearchParams()
+      if (projectId) query.set('project_id', projectId)
+      return request<HomeSummary>(base + '/home/summary' + (query.size ? '?' + query : ''))
+    },
+    getEventsFeed: (params?: {
+      project_id?: string | null
+      scope?: 'global' | 'projects' | 'all'
+      limit?: number
+    }) => {
+      const query = new URLSearchParams()
+      if (params?.project_id) query.set('project_id', params.project_id)
+      if (params?.scope) query.set('scope', params.scope)
+      if (params?.limit != null) query.set('limit', String(params.limit))
+      return request<EventFeedResponse>(base + '/events/feed' + (query.size ? '?' + query : ''))
+    },
   }
 }
 

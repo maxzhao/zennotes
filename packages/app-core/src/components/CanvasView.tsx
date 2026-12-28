@@ -1398,6 +1398,7 @@ function CanvasEditor({ path, embedded, external }: { path: string; embedded: bo
         ref={host}
         tabIndex={0}
         aria-label={`Canvas ${path}`}
+        data-space-pan-surface=""
         className={`zn-canvas ${embedded ? 'zn-canvas-embedded' : ''}`}
         onContextMenuCapture={(e) => {
           const node = (e.target as HTMLElement)

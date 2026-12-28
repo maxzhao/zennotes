@@ -713,7 +713,7 @@ export function CalendarPanel({
             void applyTaskMutation(cur, { kind: 'set-due', due: todayIso })
             return
           }
-          if (e.key === 'x' || e.key === ' ') {
+          if (e.key === 'x' || (!vimMode && e.key === ' ')) {
             consume()
             void toggleTaskFromList(cur)
             return

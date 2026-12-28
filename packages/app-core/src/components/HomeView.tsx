@@ -5,6 +5,8 @@ import { usePaneScroll } from '../lib/use-tab-scroll-memory'
 import type { NoteMeta } from '@shared/ipc'
 import { filterTasksForDisplay, inferDailyTaskDueDates, type VaultTask } from '@shared/tasks'
 import { useStore } from '../store'
+import { webWorkspace } from '../lib/web-workspace'
+import { MaxaHomeDashboard } from './home/MaxaHomeDashboard'
 import { computeTasksRender } from '../lib/tasks-filter'
 import { focusEditorNormalMode } from '../lib/editor-focus'
 import { InlineMarkdown } from '../lib/inline-markdown'
@@ -68,6 +70,23 @@ function timeAgo(ts: number, now: number, locale: Locale): string {
  *  edited notes, the vault's favorites, plus the open tasks for today.
  *  Keyboard: ↑/↓ (and j/k in vim mode) move between rows, Enter opens. */
 export function HomeView({
+  sidebarOpen,
+  onShowSidebar
+}: {
+  sidebarOpen: boolean
+  onShowSidebar: () => void
+}): JSX.Element {
+  const isWebDashboard =
+    typeof window !== 'undefined' &&
+    window.zen?.getAppInfo?.().runtime === 'web' &&
+    webWorkspace.mode === 'multi-project'
+  if (isWebDashboard) {
+    return <MaxaHomeDashboard sidebarOpen={sidebarOpen} onShowSidebar={onShowSidebar} />
+  }
+  return <ClassicHomeView sidebarOpen={sidebarOpen} onShowSidebar={onShowSidebar} />
+}
+
+function ClassicHomeView({
   sidebarOpen,
   onShowSidebar
 }: {

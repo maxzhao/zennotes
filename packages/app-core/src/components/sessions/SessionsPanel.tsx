@@ -104,6 +104,15 @@ export function SessionRow({
             </span>
           )}
           <span className="truncate">{mode}</span>
+          {s.last_run_status === 'failed_attempt' && (
+            <span
+              data-failed-attempt-badge=""
+              className="shrink-0 rounded bg-red-500/15 px-1 text-red-400"
+              title={s.last_error || tr('sessions.failedAttempt')}
+            >
+              {tr('sessions.failedAttempt')}
+            </span>
+          )}
           {badge && (
             <span className="truncate rounded bg-paper-300/50 px-1" title={badge}>
               {badge}
@@ -190,7 +199,9 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
   const { global, base, overview: data, error } = useSupervisor()
   const project = global ? undefined : data?.fleet[0]
   const selection = useTreeSelection()
-  const [allProjects, setAllProjects] = useState(global && !!selection.checkout)
+  const [scopeFilter, setScopeFilter] = useState<'global' | 'projects' | 'all'>(
+    global && selection.checkout ? 'projects' : 'global',
+  )
   const selectedProject = project ?? data?.fleet.find((p) => p.project_id === selection.projectId)
   const currentTree = resolveTree(selectedProject, selection)?.path
   const [allTrees, setAllTrees] = useState(false)
@@ -199,14 +210,23 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
   const coldCheckout =
     (global || selection.projectId === resolvedProjectId ? selection.checkout : undefined) ??
     (!global && resolvedProjectId ? getSavedTree(resolvedProjectId) : undefined)
-  const checkout = allTrees ? undefined : data ? currentTree : coldCheckout
+  const checkout =
+    global && scopeFilter !== 'projects'
+      ? undefined
+      : allTrees
+        ? undefined
+        : data
+          ? currentTree
+          : coldCheckout
   const projectId = global
-    ? checkout ? selectedProject?.project_id ?? selection.projectId : undefined
+    ? scopeFilter === 'projects' && checkout
+      ? selectedProject?.project_id ?? selection.projectId
+      : undefined
     : resolvedProjectId
   const summaries = useSummaries()
   useEffect(() => {
     if (selection.checkout) {
-      if (global) setAllProjects(true)
+      if (global) setScopeFilter('projects')
       setAllTrees(false)
       choose('all')
       archive(false)
@@ -231,6 +251,13 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
   const [creating, create] = useState(false),
     [busy, setBusy] = useState(false),
     [problem, fail] = useState('')
+  useEffect(() => {
+    const onNew = () => {
+      if (data && !busy) create(true)
+    }
+    window.addEventListener('zen:sessions-new', onNew)
+    return () => window.removeEventListener('zen:sessions-new', onNew)
+  }, [data, busy])
   const active = useStore((state) => chatKey(findLeaf(state.paneLayout, state.activePaneId)?.activeTab))
   const {
     page,
@@ -239,7 +266,7 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
     read,
   } = useSessionPages(
     query(base + '/sessions', {
-      scope: global && !allProjects ? 'global' : 'project',
+      scope: global ? scopeFilter : 'project',
       project_id: projectId,
       checkout,
       origin_kind: origin === 'all' ? undefined : origin,
@@ -447,14 +474,16 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
           <select
             className="rounded-lg border border-paper-300 bg-transparent px-2 py-1 text-xs text-ink-900 outline-none focus:border-accent"
             aria-label={tr('sessions.sessionScope')}
-            value={allProjects ? 'project' : 'global'}
+            value={scopeFilter}
             onChange={(event) => {
+              const next = event.target.value
               useTreeSelection.setState({ projectId: undefined, checkout: undefined })
-              setAllProjects(event.target.value === 'project')
+              if (next === 'global' || next === 'projects' || next === 'all') setScopeFilter(next)
             }}
           >
-            <option value="global">{tr('nav.global2')}</option>
-            <option value="project">{tr('sessions.allProjects')}</option>
+            <option value="global">{tr('sessions.scopeGlobalOnly')}</option>
+            <option value="projects">{tr('sessions.scopeProjectsOnly')}</option>
+            <option value="all">{tr('sessions.scopeAll')}</option>
           </select>
         </label>
       )}
@@ -547,7 +576,7 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
                         key={s.session_key}
                         session={s}
                         owner={
-                          global && allProjects
+                          global && scopeFilter !== 'global'
                             ? data
                               ? projectName(data, s.project_id)
                               : s.project_id

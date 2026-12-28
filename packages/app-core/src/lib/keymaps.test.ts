@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   advanceSequence,
+  buildLeaderTrie,
   eventMatchesUserOverride,
   findKeymapConflict,
   getDefaultKeymapBinding,
@@ -17,8 +18,10 @@ import {
   matchesShortcutBinding,
   normalizeKeymapOverrides,
   normalizeShortcutBinding,
+  resolveLeaderNode,
   shortcutBindingFromEvent,
-  sequenceTokenFromEvent
+  sequenceTokenFromEvent,
+  type WhichKeyContext,
 } from './keymaps'
 
 interface FakeEventInit {
@@ -585,5 +588,67 @@ describe('keymapAvailableOnHost', () => {
     const rest = ids.filter((id) => !review.includes(id) && !harper.includes(id))
     expect(rest.length).toBeGreaterThan(50)
     for (const id of rest) expect(keymapAvailableOnHost(id, {})).toBe(true)
+  })
+})
+
+describe('buildLeaderTrie (#2)', () => {
+  const baseCtx: WhichKeyContext = {
+    allowEditorActions: true,
+    atlasEnabled: true,
+    workflowsEnabled: true,
+    cloudConflictsWaiting: false,
+    cloudVaultRemoved: false,
+    canSwitchVaults: true,
+    keepRunningInTray: false,
+    calendarToggleAvailable: true,
+    isWebSupervisor: true,
+    isGlobalWorkspace: true,
+    hasSchedule: true,
+    hasPipelines: true,
+    hasTerminal: true,
+    hasActiveChat: true,
+    chatIsMeeting: true,
+    chatHasTree: true,
+    chatWritable: true,
+    chatRunning: false,
+    chatDocked: false,
+  }
+
+  it('builds conflict-free root, Space n, Space x, Space s, and Space l groups', () => {
+    const defs = getKeymapDefinitions()
+    const root = buildLeaderTrie(defs, {}, baseCtx)
+    const verifyUnique = (node: ReturnType<typeof buildLeaderTrie>) => {
+      const tokens = node.children.map((c) => c.token)
+      expect(new Set(tokens).size, `duplicate token in ${node.id}: ${tokens.join(',')}`).toBe(tokens.length)
+      for (const child of node.children) if (child.isGroup) verifyUnique(child)
+    }
+    verifyUnique(root)
+
+    // Calendar stays on Space c; new groups occupy Space n and Space x.
+    expect(root.byToken.get('c')?.id).toBe('vim.leaderCalendar')
+    expect(root.byToken.get('n')?.id).toBe('vim.leaderWorkbenchGroup')
+    expect(root.byToken.get('x')?.id).toBe('vim.leaderSessionGroup')
+
+    const { node: wb, trail: wbTrail } = resolveLeaderNode(root, ['vim.leaderWorkbenchGroup'])
+    expect(wb.id).toBe('vim.leaderWorkbenchGroup')
+    expect(wbTrail).toHaveLength(2)
+    expect(wb.byToken.get('a')?.id).toBe('vim.leaderApprovals')
+
+    const { node: sess } = resolveLeaderNode(root, ['vim.leaderSessionGroup'])
+    expect(sess.byToken.get('n')?.id).toBe('vim.leaderSessionNew')
+    expect(sess.byToken.get('k')?.id).toBe('vim.leaderSessionKick')
+    expect(sess.byToken.get('s')).toBeUndefined() // idle -> stop hidden
+  })
+
+  it('filters leaves by when(ctx), prunes empty groups, and follows overrides', () => {
+    const defs = getKeymapDefinitions()
+    const desktopRoot = buildLeaderTrie(defs, {}, { ...baseCtx, isWebSupervisor: false, allowEditorActions: false })
+    expect(desktopRoot.byToken.get('n')).toBeUndefined()
+    expect(desktopRoot.byToken.get('x')).toBeUndefined()
+    expect(desktopRoot.byToken.get('l')).toBeUndefined()
+
+    const custom = buildLeaderTrie(defs, { 'vim.leaderWorkbenchGroup': 'j' }, baseCtx)
+    expect(custom.byToken.get('n')).toBeUndefined()
+    expect(custom.byToken.get('j')?.id).toBe('vim.leaderWorkbenchGroup')
   })
 })

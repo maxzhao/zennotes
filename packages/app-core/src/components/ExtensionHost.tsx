@@ -32,6 +32,11 @@ import {
   syncProjectPathMutation,
   type ProjectPathMutation,
 } from '../lib/project-files'
+import type {
+  ExtensionHomeCardManifest,
+  HomeCardRegistration,
+} from '@zennotes/bridge-contract/supervisor'
+import { currentBundleIndex } from '../bundles'
 import {
   addReviewComment,
   clearReviewComments,
@@ -40,6 +45,7 @@ import {
   onReviewCommentsChange,
   removeReviewComment,
   setExtensionViewBadge,
+  useGitSummaryStore,
   type DispatchToChatArgs,
   type ExtensionViewBadge,
   type ReviewComment,
@@ -60,6 +66,7 @@ export interface Extension {
   title?: string
   title_i18n?: Record<string, string>
   views?: { id: string; title: string; title_i18n?: Record<string,string>; order?: number; slot?: 'tab' | 'sidebar' }[]
+  home_cards?: ExtensionHomeCardManifest[]
   module?: string
   styles?: string[]
   service?: boolean
@@ -97,7 +104,11 @@ export interface ExtensionViewProps {
   replaceSearch: (next: string | URLSearchParams) => void
 }
 type ExtensionViews = Record<string, React.ComponentType<ExtensionViewProps>>
-const activations = new Map<string, Promise<ExtensionViews>>()
+interface ExtensionActivationResult {
+  views: ExtensionViews
+  homeCards: Record<string, HomeCardRegistration>
+}
+const activations = new Map<string, Promise<ExtensionActivationResult>>()
 const activationAttempts = new Map<string, number>()
 const styleVersions = new Map<
   string,
@@ -414,6 +425,10 @@ export function makeExtensionAPI(extension: Extension) {
           if (!event.path || event.path.startsWith(prefix)) cb(event)
         })
       },
+      getBundleIndex() {
+        projectOnly()
+        return currentBundleIndex(useStore.getState())
+      },
     },
     service: {
       url(path: string) {
@@ -572,6 +587,14 @@ export function makeExtensionAPI(extension: Extension) {
         }
         syncProjectPathMutation(projectId, mutation)
       },
+      getGitSummary() {
+        workspaceOnly()
+        return useGitSummaryStore.getState().summary
+      },
+      getBundleIndex() {
+        workspaceOnly()
+        return currentBundleIndex(useStore.getState())
+      },
       openTerminal() {
         workspaceOnly()
         useProjectTerminal.getState().setOpen(true)
@@ -627,9 +650,7 @@ export function makeExtensionAPI(extension: Extension) {
     },
   }
 }
-async function activate(
-  extension: Extension,
-): Promise<ExtensionViews> {
+async function activateRaw(extension: Extension): Promise<ExtensionActivationResult> {
   const key = extensionIdentity(extension)
   let activation = activations.get(key)
   if (!activation) {
@@ -661,7 +682,11 @@ async function activate(
       const views = result?.views ?? result
       if (!views || typeof views !== 'object')
         throw new Error('Extension activate(api) did not return views')
-      return views
+      const homeCards =
+        result && typeof result === 'object' && result.homeCards && typeof result.homeCards === 'object'
+          ? (result.homeCards as Record<string, HomeCardRegistration>)
+          : {}
+      return { views, homeCards }
     })()
     activations.set(key, activation)
     // A failed import/activation can be retried; a successful activation is never repeated.
@@ -673,6 +698,23 @@ async function activate(
     })
   }
   return activation
+}
+
+async function activate(extension: Extension): Promise<ExtensionViews> {
+  return (await activateRaw(extension)).views
+}
+
+export async function activateExtensionHomeCard(
+  extension: Extension,
+  cardId: string,
+): Promise<HomeCardRegistration | null> {
+  const { homeCards } = await activateRaw(extension)
+  return Object.hasOwn(homeCards, cardId) ? homeCards[cardId] : null
+}
+
+export function resetExtensionActivationsForTest(): void {
+  activations.clear()
+  activationAttempts.clear()
 }
 function ExtensionError({
   error,

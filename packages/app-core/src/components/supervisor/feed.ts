@@ -215,6 +215,53 @@ function publish(next: Snapshot) {
   listeners.forEach((listener) => listener())
 }
 
+const DAILY_REPORT_PATH_RE = /^reports\/daily\/\d{4}-\d{2}-\d{2}\.md$/
+const readReportPaths = new Set<string>()
+export function markDailyReportReadIfNeeded(notePath: string | null | undefined, base?: string, dedupKey?: string) {
+  if (webWorkspace.mode === 'multi-project' && webWorkspace.scope !== 'global') return
+  if (!notePath) return
+  const normalized = notePath.trim().replace(/^\/+/, '').replace(/^\.maxa\//, '')
+  if (!DAILY_REPORT_PATH_RE.test(normalized)) return
+  const key = `${base ?? snapshot.base}:${normalized}:${dedupKey ?? ''}`
+  if (readReportPaths.has(key)) return
+  readReportPaths.add(key)
+  if (readReportPaths.size > 128) readReportPaths.delete(readReportPaths.values().next().value!)
+  const targetBase = base ?? `${webWorkspace.hostApiBase}/maxa/supervisor/v1`
+  void post(targetBase + '/notifications/read', {
+    note_path: normalized,
+    ...(dedupKey ? { dedup_key: dedupKey } : {}),
+  })
+    .then(() => {
+      if (snapshot.overview) {
+        const nextUnread = (snapshot.overview.unread_notifications ?? []).filter(
+          (n) => n.source_ref?.note_path !== normalized && (!dedupKey || n.dedup_key !== dedupKey),
+        )
+        const removed = (snapshot.overview.unread_notifications?.length ?? 0) - nextUnread.length
+        if (removed > 0) {
+          publish({
+            ...snapshot,
+            overview: {
+              ...snapshot.overview,
+              unread_notifications: nextUnread,
+              unread_notifications_count: Math.max(
+                0,
+                (snapshot.overview.unread_notifications_count ?? nextUnread.length + removed) - removed,
+              ),
+            },
+          })
+        }
+      }
+      refreshOverview()
+    })
+    .catch(() => {
+      readReportPaths.delete(key)
+    })
+}
+
+export function resetReadReportPaths() {
+  readReportPaths.clear()
+}
+
 // A late overview must not undo a newer quota POST or SSE snapshot.
 function latestQuota(previous: Quota | undefined, next: Quota) {
   const time = (q: Quota) => q.cached_at_ms ?? (q.updated_at ?? 0) * 1000
@@ -371,6 +418,13 @@ function observeTabTitles(base: string, signal: AbortSignal) {
   const unsubscribe = [
     useStore.subscribe((s, prev) => {
       if (s.paneLayout !== prev.paneLayout || s.workspaceRestored !== prev.workspaceRestored) sync()
+      if (
+        (webWorkspace.scope === 'global' || webWorkspace.mode === 'legacy') &&
+        s.selectedPath !== prev.selectedPath &&
+        s.selectedPath
+      ) {
+        markDailyReportReadIfNeeded(s.selectedPath, base)
+      }
     }),
     useChatLayout.subscribe((s, prev) => { if (s.sides !== prev.sides) sync() }),
     useSessionTitles.subscribe(save),
@@ -508,6 +562,61 @@ function observe(scope: Snapshot) {
                 void refresh()
                 return
               }
+              if (update.type === 'notification_created') {
+                const ntfProjectId = update.project_id ?? update.notification?.project_id
+                const noticeAllowed = matchesNoticeScope(
+                  ntfProjectId,
+                  update.source_ref?.session_key ?? update.notification?.source_ref?.session_key,
+                  resolveAllowedProjects(snapshot.overview, {
+                    global: scope.global,
+                    projectId: !scope.global ? webWorkspace.projectId : undefined,
+                  }),
+                  scope.global,
+                )
+                if (noticeAllowed) {
+                  workspaceNotice({
+                    type: 'human_notify',
+                    request_id:
+                      update.notification_id ??
+                      update.notification?.notification_id ??
+                      update.dedup_key ??
+                      `ntf:${Date.now()}`,
+                    title: update.title ?? update.notification?.title,
+                    message:
+                      update.summary ??
+                      update.notification?.summary ??
+                      update.body ??
+                      update.message ??
+                      update.title,
+                  })
+                }
+                runtimeVersion++
+                if (!timer) schedule(120)
+                return
+              }
+              if (update.type === 'notification_read') {
+                const readId = update.notification_id
+                if (readId && snapshot.overview?.unread_notifications) {
+                  const prevList = snapshot.overview.unread_notifications
+                  const nextList = prevList.filter((item) => item.notification_id !== readId)
+                  if (nextList.length !== prevList.length) {
+                    publish({
+                      ...snapshot,
+                      overview: {
+                        ...snapshot.overview,
+                        unread_notifications: nextList,
+                        unread_notifications_count: Math.max(
+                          0,
+                          (snapshot.overview.unread_notifications_count ?? prevList.length) - 1,
+                        ),
+                      },
+                    })
+                  }
+                }
+                runtimeVersion++
+                if (!timer) schedule(120)
+                return
+              }
               if (update.type === 'session_created') sessionMembershipChanged()
               if (update.type === 'session_deleted') sessionMembershipChanged(key)
               if (key && (update.type === 'session_archived' || update.type === 'session_unarchived')) {
@@ -601,6 +710,8 @@ function observe(scope: Snapshot) {
           'approval_created',
           'approval_settled',
           'approvals_cleaned',
+          'notification_created',
+          'notification_read',
           'human_notify',
           'turn_done',
         ])

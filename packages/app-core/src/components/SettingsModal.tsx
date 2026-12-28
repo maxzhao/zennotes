@@ -1967,7 +1967,7 @@ export function SettingsModal(): JSX.Element {
       id: "notifications",
       title: tr('nav.notifications'),
       description: tr('settings.backgroundSessionsAndApprovalAlerts'),
-      keywords: ["desktop", "notification", "favicon", "tab", "flash", "sound", "桌面通知", "拍板", "标签页", "闪烁", "提示音", "角标"],
+      keywords: ["desktop", "notification", "favicon", "tab", "flash", "sound", "volume", "preview", "桌面通知", "拍板", "标签页", "闪烁", "提示音", "音效", "音量", "试听", "角标"],
       content: <Section title={tr('nav.notifications')}><DesktopPreference /></Section>,
     },
     {

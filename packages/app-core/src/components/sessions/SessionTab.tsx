@@ -54,6 +54,7 @@ import { activeChild } from '@shared/session-activity'
 import { RunningActivity, TraceAction, SessionTitle, ChildCards } from './TurnActivity'
 import { MediaViewerModal, UnifiedMediaView } from '../media'
 import { chatMediaUrl, Diff, Media, mediaKindFromAsset, RichText, type SelectItem } from './RichContent'
+import { extractReplySuggestions } from './suggestions'
 import { assetFromPath } from './actions'
 import { CHAT_WIDTH_PRESETS, chatDisplayRootProps, useChatDisplayPrefs } from './chat-display-prefs'
 import { CodeFileDrawer, type CodeFilePreviewTarget } from './CodeFileDrawer'
@@ -67,6 +68,7 @@ interface Bindings {
   onOpenFileLink: (action: ChatLinkAction) => void
   projectRoot?: string | null
   byId: Map<string, TimelineMessage>
+  lastAssistantId: string | null
   agentRole?: string | null
   showRoleHeaders: boolean
   showTurnNumbers: boolean
@@ -81,6 +83,7 @@ function Bubble() {
     onOpenFileLink,
     projectRoot,
     byId,
+    lastAssistantId,
     agentRole,
     showRoleHeaders,
     showTurnNumbers,
@@ -88,6 +91,7 @@ function Bubble() {
   const id = useAuiState((s) => s.message.id)
   const msg = byId.get(id)
   const writable = useStore(c.state, (s) => canSend(s) && s.network === 'online' && !s.running)
+  const canReplySuggestions = useStore(c.state, (s) => canSend(s) && s.network === 'online' && !s.running && !s.ask)
   const preparing = useStore(c.state, (s) => s.sending && s.preparing)
   const [rawView, setRawView] = useState(false)
   if (!msg) return null
@@ -98,6 +102,15 @@ function Bubble() {
       </p>
     )
   const user = msg.role === 'user'
+  const extractedSuggestions =
+    !user && !rawView && msg.content ? extractReplySuggestions(msg.content, false) : null
+  const showReplySuggestions =
+    !user &&
+    !rawView &&
+    !msg.optimistic &&
+    id === lastAssistantId &&
+    canReplySuggestions &&
+    !!extractedSuggestions?.suggestions.length
   const normalizedRole = agentRole && agentRole !== 'default' && agentRole !== '@default' ? agentRole : ''
   const roleLabel = user
     ? tr('sessions.you')
@@ -177,7 +190,7 @@ function Bubble() {
             <ReadonlySource text={msg.content} />
           ) : (
             <RichText
-              text={msg.content}
+              text={extractedSuggestions ? extractedSuggestions.body : msg.content}
               channel={c}
               projectRoot={projectRoot}
               onOpenFileLink={onOpenFileLink}
@@ -187,6 +200,32 @@ function Bubble() {
         {msg.diff && <Diff {...msg.diff} />}
         {msg.children && <ChildCards channel={c} items={msg.children} />}
       </div>
+      {showReplySuggestions && extractedSuggestions && (
+        <div
+          className="mt-2.5 flex flex-wrap gap-2"
+          role="group"
+          aria-label={tr('sessions.suggestedReplies')}
+          data-reply-suggestions=""
+        >
+          {extractedSuggestions.suggestions.map((item, idx) => (
+            <div key={`${item.label}:${idx}`} className="group/sug relative max-w-full">
+              <button
+                type="button"
+                className="zn-chat-header-btn max-w-[12rem] px-2.5 py-1 text-xs"
+                onClick={() => void c.submit(item.sendText, [], 'send').catch(c.report)}
+              >
+                <span className="block truncate">{item.label}</span>
+              </button>
+              <div
+                role="tooltip"
+                className="pointer-events-none absolute bottom-full left-0 z-20 mb-1.5 hidden w-max max-w-xs break-words rounded-lg border border-paper-300 bg-paper-100 px-2.5 py-1.5 text-xs text-ink-900 shadow-lg group-hover/sug:block group-focus-within/sug:block"
+              >
+                {tr('sessions.willSend', { 0: item.sendText })}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
       {!showHeader && optimisticLabel && (
         <div className="mt-1 flex justify-end text-xs text-ink-500" data-optimistic-status="">
           {optimisticLabel}
@@ -348,6 +387,54 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
     : !normalizedRoleId || normalizedRoleId === 'default'
       ? lookupRoleDisplayName(roleCatalog, 'default') || tr('sessions.defaultRole')
       : lookupRoleDisplayName(roleCatalog, normalizedRoleId) || roleTag(normalizedRoleId)
+  const lastAssistantId = useMemo(() => {
+    for (let i = transcript.messages.length - 1; i >= 0; i--) {
+      const m = transcript.messages[i]
+      if (m.kind === 'handoff_boundary' || m.kind === 'turn_aborted') continue
+      if (m.role === 'assistant' && !m.optimistic) return String(m.id)
+      return null
+    }
+    return null
+  }, [transcript.messages])
+  useEffect(() => {
+    const onAction = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionKey?: string; action?: string }>).detail
+      if (!detail || detail.sessionKey !== c.key) return
+      switch (detail.action) {
+        case 'roster':
+          if (hasTree) toggleRoster(c.key)
+          break
+        case 'refresh':
+          void c.refresh()
+          break
+        case 'dock':
+          void moveSide(c.key, 'dock')
+          break
+        case 'overlay':
+          void moveSide(c.key, 'overlay')
+          break
+        case 'width':
+          chatPrefs.cycleWidthPreset()
+          break
+        case 'stop':
+          void c.cancel('hard').catch(c.report)
+          break
+        case 'invite':
+        case 'kick':
+          if (hasTree) {
+            if (!roster) toggleRoster(c.key)
+            requestAnimationFrame(() =>
+              window.dispatchEvent(
+                new CustomEvent('zen:roster-dialog', { detail: { sessionKey: c.key, action: detail.action } }),
+              ),
+            )
+          }
+          break
+      }
+    }
+    window.addEventListener('zen:active-chat-action', onAction)
+    return () => window.removeEventListener('zen:active-chat-action', onAction)
+  }, [c, hasTree, roster, chatPrefs])
   const value = useMemo(
     () => ({
       channel: c,
@@ -355,6 +442,7 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
       onOpenFileLink,
       projectRoot,
       byId: new Map(transcript.messages.map((m) => [String(m.id), m])),
+      lastAssistantId,
       agentRole,
       showRoleHeaders: chatPrefs.showRoleHeaders,
       showTurnNumbers: chatPrefs.showTurnNumbers,
@@ -365,6 +453,7 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
       onOpenFileLink,
       projectRoot,
       transcript.messages,
+      lastAssistantId,
       agentRole,
       chatPrefs.showRoleHeaders,
       chatPrefs.showTurnNumbers,

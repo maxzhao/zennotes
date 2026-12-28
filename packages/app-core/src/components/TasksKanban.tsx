@@ -2206,7 +2206,7 @@ function TaskCard({
             onOpen()
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
+            if (e.key === 'Enter' || (!toggleKey && e.key === ' ')) {
               e.preventDefault()
               e.stopPropagation()
               onOpen()

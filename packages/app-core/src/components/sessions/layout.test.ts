@@ -22,7 +22,7 @@ it.each(['dock', 'overlay'] as const)('restores the %s session, width and other 
   useChatLayout.setState({ sides, visible: 'web:chat:active', dockWidth: 488, sideFocused: true, roster: { private: true } })
   const restored = await reload()
   expect(restored.useChatLayout.getState()).toEqual({
-    sides, visible: 'web:chat:active', dockWidth: 488, sideFocused: false, roster: {},
+    sides, visible: 'web:chat:active', dockWidth: 488, rosterWidth: 220, sideFocused: false, roster: {},
   })
   const { useWorkspaceNotices } = await import('./desktop')
   function Notices() {
@@ -34,10 +34,19 @@ it.each(['dock', 'overlay'] as const)('restores the %s session, width and other 
     await act(async () => root.render(createElement(Notices)))
     act(() => { window.dispatchEvent(new Event('zn:workspace-logout')) })
     expect(restored.useChatLayout.getState().visible).toBeNull()
-    expect((await reload()).useChatLayout.getState()).toMatchObject({ sides: {}, visible: null, dockWidth: 420 })
+    expect((await reload()).useChatLayout.getState()).toMatchObject({ sides: {}, visible: null, dockWidth: 420, rosterWidth: 220 })
   } finally {
     act(() => root.unmount())
   }
+})
+
+it('persists and clamps rosterWidth between 180 and 520', async () => {
+  const { useChatLayout, clampRosterWidth, DEFAULT_ROSTER_WIDTH, ROSTER_WIDTH_MIN, ROSTER_WIDTH_MAX } = await reload()
+  expect(clampRosterWidth(100)).toBe(ROSTER_WIDTH_MIN)
+  expect(clampRosterWidth(900)).toBe(ROSTER_WIDTH_MAX)
+  expect(clampRosterWidth(Number.NaN)).toBe(DEFAULT_ROSTER_WIDTH)
+  useChatLayout.setState({ rosterWidth: 340 })
+  expect((await reload()).useChatLayout.getState().rosterWidth).toBe(340)
 })
 
 it('restores the collapsed overlay, not the first dock, and refreshes its running indicator without connecting', async () => {

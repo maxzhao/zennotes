@@ -78,6 +78,25 @@ export type KeymapId =
   | "vim.leaderMonthlyNote"
   | "vim.leaderCalendar"
   | "vim.leaderUnresolvedLinks"
+  | "vim.leaderWorkbenchGroup"
+  | "vim.leaderNotificationsPopover"
+  | "vim.leaderApprovals"
+  | "vim.leaderHome"
+  | "vim.leaderProjects"
+  | "vim.leaderSchedule"
+  | "vim.leaderPipelines"
+  | "vim.leaderTerminal"
+  | "vim.leaderSessionGroup"
+  | "vim.leaderSessionNew"
+  | "vim.leaderSessionSidebar"
+  | "vim.leaderSessionRoster"
+  | "vim.leaderSessionRefresh"
+  | "vim.leaderSessionDock"
+  | "vim.leaderSessionOverlay"
+  | "vim.leaderSessionWidth"
+  | "vim.leaderSessionStop"
+  | "vim.leaderSessionInvite"
+  | "vim.leaderSessionKick"
   | "vim.panePrefix"
   | "vim.paneFocusLeft"
   | "vim.paneFocusDown"
@@ -177,6 +196,28 @@ export function isKeymapUnbound(
   return isUnboundBinding(overrides?.[id]);
 }
 
+export interface WhichKeyContext {
+  allowEditorActions: boolean;
+  atlasEnabled: boolean;
+  workflowsEnabled: boolean;
+  cloudConflictsWaiting: boolean;
+  cloudVaultRemoved: boolean;
+  canSwitchVaults: boolean;
+  keepRunningInTray: boolean;
+  calendarToggleAvailable: boolean;
+  isWebSupervisor: boolean;
+  isGlobalWorkspace: boolean;
+  hasSchedule: boolean;
+  hasPipelines: boolean;
+  hasTerminal: boolean;
+  hasActiveChat: boolean;
+  chatIsMeeting: boolean;
+  chatHasTree: boolean;
+  chatWritable: boolean;
+  chatRunning: boolean;
+  chatDocked: boolean;
+}
+
 export interface KeymapDefinition {
   id: KeymapId;
   kind: KeymapKind;
@@ -195,6 +236,11 @@ export interface KeymapDefinition {
   vimOnly?: boolean;
   nonVimOnly?: boolean;
   maxTokens?: number;
+  parent?: KeymapId;
+  isGroup?: boolean;
+  groupLabel?: string;
+  when?: (ctx: WhichKeyContext) => boolean;
+  order?: number;
 }
 const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
   { id: "global.openRecent", kind: "shortcut", scope: "app", group: "global", title: "Open Recent", description: "Open the filterable recent-files palette.", defaultBinding: "Shift+Mod+R" },
@@ -567,6 +613,7 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "o",
     vimOnly: true,
     maxTokens: 1,
+    order: 20,
   },
   {
     id: "vim.leaderAtlas",
@@ -578,6 +625,8 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "g",
     vimOnly: true,
     maxTokens: 1,
+    when: (ctx) => ctx.atlasEnabled,
+    order: 10,
   },
   {
     id: "vim.leaderWorkflows",
@@ -590,6 +639,8 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "a",
     vimOnly: true,
     maxTokens: 1,
+    when: (ctx) => ctx.workflowsEnabled,
+    order: 12,
   },
   {
     id: "vim.leaderCloudConflicts",
@@ -603,6 +654,8 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "r",
     vimOnly: true,
     maxTokens: 1,
+    when: (ctx) => ctx.cloudConflictsWaiting || ctx.cloudVaultRemoved,
+    order: 15,
   },
   {
     id: "vim.leaderSearchNotes",
@@ -614,6 +667,7 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "f",
     vimOnly: true,
     maxTokens: 1,
+    order: 25,
   },
   {
     id: "vim.leaderSearchGroup",
@@ -625,6 +679,9 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "s",
     vimOnly: true,
     maxTokens: 1,
+    isGroup: true,
+    groupLabel: "Search",
+    order: 30,
   },
   {
     id: "vim.leaderSearchVaultText",
@@ -636,6 +693,8 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "t",
     vimOnly: true,
     maxTokens: 1,
+    parent: "vim.leaderSearchGroup",
+    order: 10,
   },
   {
     id: "vim.leaderToggleSidebar",
@@ -647,6 +706,7 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "e",
     vimOnly: true,
     maxTokens: 1,
+    order: 40,
   },
   {
     id: "vim.leaderNoteOutline",
@@ -658,6 +718,7 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "p",
     vimOnly: true,
     maxTokens: 1,
+    order: 45,
   },
   {
     id: "vim.leaderSwitchVault",
@@ -669,6 +730,8 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "v",
     vimOnly: true,
     maxTokens: 1,
+    when: (ctx) => ctx.canSwitchVaults,
+    order: 55,
   },
   {
     id: "vim.leaderNoteActions",
@@ -680,6 +743,10 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "l",
     vimOnly: true,
     maxTokens: 1,
+    isGroup: true,
+    groupLabel: "Note Actions",
+    when: (ctx) => ctx.allowEditorActions,
+    order: 95,
   },
   {
     id: "vim.leaderFormatNote",
@@ -691,6 +758,9 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "f",
     vimOnly: true,
     maxTokens: 1,
+    parent: "vim.leaderNoteActions",
+    when: (ctx) => ctx.allowEditorActions,
+    order: 10,
   },
   {
     id: "vim.leaderCopyMarkdown",
@@ -702,6 +772,8 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "y",
     vimOnly: true,
     maxTokens: 1,
+    parent: "vim.leaderNoteActions",
+    order: 20,
   },
   {
     id: "vim.leaderToggleFavorite",
@@ -713,6 +785,8 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "s",
     vimOnly: true,
     maxTokens: 1,
+    parent: "vim.leaderNoteActions",
+    order: 30,
   },
   {
     id: "vim.leaderTableToDatabase",
@@ -726,6 +800,9 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "d",
     vimOnly: true,
     maxTokens: 1,
+    parent: "vim.leaderNoteActions",
+    when: (ctx) => ctx.allowEditorActions,
+    order: 40,
   },
   {
     id: "vim.leaderQuickCapture",
@@ -737,6 +814,7 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "q",
     vimOnly: true,
     maxTokens: 1,
+    order: 60,
   },
   {
     id: "vim.leaderHideToTray",
@@ -749,6 +827,8 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "b",
     vimOnly: true,
     maxTokens: 1,
+    when: (ctx) => ctx.keepRunningInTray,
+    order: 65,
   },
   {
     id: "vim.leaderTemplatePicker",
@@ -760,6 +840,7 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "t",
     vimOnly: true,
     maxTokens: 1,
+    order: 70,
   },
   {
     id: "vim.leaderInsertTemplate",
@@ -771,6 +852,7 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "i",
     vimOnly: true,
     maxTokens: 1,
+    order: 72,
   },
   {
     id: "vim.leaderDailyNote",
@@ -782,6 +864,7 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "d",
     vimOnly: true,
     maxTokens: 1,
+    order: 75,
   },
   {
     id: "vim.leaderWeeklyNote",
@@ -793,6 +876,7 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "w",
     vimOnly: true,
     maxTokens: 1,
+    order: 76,
   },
   {
     id: "vim.leaderMonthlyNote",
@@ -804,6 +888,7 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "m",
     vimOnly: true,
     maxTokens: 1,
+    order: 77,
   },
   {
     id: "vim.leaderCalendar",
@@ -815,6 +900,8 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "c",
     vimOnly: true,
     maxTokens: 1,
+    when: (ctx) => ctx.calendarToggleAvailable,
+    order: 80,
   },
   {
     id: "vim.leaderUnresolvedLinks",
@@ -828,6 +915,269 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "u",
     vimOnly: true,
     maxTokens: 1,
+    order: 50,
+  },
+  {
+    id: "vim.leaderWorkbenchGroup",
+    kind: "sequence",
+    scope: "leader",
+    group: "vim",
+    title: "通知与工作台",
+    description: "打开通知浮窗、审批与通知、首页、项目、日程、流水线与终端。",
+    defaultBinding: "n",
+    vimOnly: true,
+    maxTokens: 1,
+    isGroup: true,
+    groupLabel: "通知与工作台",
+    when: (ctx) => ctx.isWebSupervisor,
+    order: 85,
+  },
+  {
+    id: "vim.leaderNotificationsPopover",
+    kind: "sequence",
+    scope: "leader",
+    group: "vim",
+    title: "通知浮窗",
+    description: "切换左侧活动栏通知与审批浮窗。",
+    defaultBinding: "n",
+    vimOnly: true,
+    maxTokens: 1,
+    parent: "vim.leaderWorkbenchGroup",
+    order: 10,
+  },
+  {
+    id: "vim.leaderApprovals",
+    kind: "sequence",
+    scope: "leader",
+    group: "vim",
+    title: "审批与通知",
+    description: "打开审批与通知页面。",
+    defaultBinding: "a",
+    vimOnly: true,
+    maxTokens: 1,
+    parent: "vim.leaderWorkbenchGroup",
+    order: 20,
+  },
+  {
+    id: "vim.leaderHome",
+    kind: "sequence",
+    scope: "leader",
+    group: "vim",
+    title: "综合首页",
+    description: "返回综合首页。",
+    defaultBinding: "h",
+    vimOnly: true,
+    maxTokens: 1,
+    parent: "vim.leaderWorkbenchGroup",
+    order: 30,
+  },
+  {
+    id: "vim.leaderProjects",
+    kind: "sequence",
+    scope: "leader",
+    group: "vim",
+    title: "项目目录",
+    description: "打开或关闭项目目录。",
+    defaultBinding: "p",
+    vimOnly: true,
+    maxTokens: 1,
+    parent: "vim.leaderWorkbenchGroup",
+    order: 40,
+  },
+  {
+    id: "vim.leaderSchedule",
+    kind: "sequence",
+    scope: "leader",
+    group: "vim",
+    title: "日程",
+    description: "打开全局日程视图。",
+    defaultBinding: "s",
+    vimOnly: true,
+    maxTokens: 1,
+    parent: "vim.leaderWorkbenchGroup",
+    when: (ctx) => ctx.isGlobalWorkspace && ctx.hasSchedule,
+    order: 50,
+  },
+  {
+    id: "vim.leaderPipelines",
+    kind: "sequence",
+    scope: "leader",
+    group: "vim",
+    title: "流水线",
+    description: "打开流水线视图。",
+    defaultBinding: "l",
+    vimOnly: true,
+    maxTokens: 1,
+    parent: "vim.leaderWorkbenchGroup",
+    when: (ctx) => ctx.hasPipelines,
+    order: 60,
+  },
+  {
+    id: "vim.leaderTerminal",
+    kind: "sequence",
+    scope: "leader",
+    group: "vim",
+    title: "终端",
+    description: "切换项目终端浮窗。",
+    defaultBinding: "t",
+    vimOnly: true,
+    maxTokens: 1,
+    parent: "vim.leaderWorkbenchGroup",
+    when: (ctx) => ctx.hasTerminal,
+    order: 70,
+  },
+  {
+    id: "vim.leaderSessionGroup",
+    kind: "sequence",
+    scope: "leader",
+    group: "vim",
+    title: "会话与会议",
+    description: "新建会话、切换侧栏以及控制当前活动会话与会议。",
+    defaultBinding: "x",
+    vimOnly: true,
+    maxTokens: 1,
+    isGroup: true,
+    groupLabel: "会话与会议",
+    when: (ctx) => ctx.isWebSupervisor,
+    order: 90,
+  },
+  {
+    id: "vim.leaderSessionNew",
+    kind: "sequence",
+    scope: "leader",
+    group: "vim",
+    title: "新建会话",
+    description: "打开会话侧栏并新建对话或会议。",
+    defaultBinding: "n",
+    vimOnly: true,
+    maxTokens: 1,
+    parent: "vim.leaderSessionGroup",
+    order: 10,
+  },
+  {
+    id: "vim.leaderSessionSidebar",
+    kind: "sequence",
+    scope: "leader",
+    group: "vim",
+    title: "会话侧栏",
+    description: "显示或收起会话侧栏。",
+    defaultBinding: "l",
+    vimOnly: true,
+    maxTokens: 1,
+    parent: "vim.leaderSessionGroup",
+    order: 20,
+  },
+  {
+    id: "vim.leaderSessionRoster",
+    kind: "sequence",
+    scope: "leader",
+    group: "vim",
+    title: "成员 / 子会话栏",
+    description: "显示或收起当前会话的成员或子会话栏。",
+    defaultBinding: "m",
+    vimOnly: true,
+    maxTokens: 1,
+    parent: "vim.leaderSessionGroup",
+    when: (ctx) => ctx.hasActiveChat && ctx.chatHasTree,
+    order: 30,
+  },
+  {
+    id: "vim.leaderSessionRefresh",
+    kind: "sequence",
+    scope: "leader",
+    group: "vim",
+    title: "刷新会话",
+    description: "同步当前会话状态与历史。",
+    defaultBinding: "r",
+    vimOnly: true,
+    maxTokens: 1,
+    parent: "vim.leaderSessionGroup",
+    when: (ctx) => ctx.hasActiveChat,
+    order: 40,
+  },
+  {
+    id: "vim.leaderSessionDock",
+    kind: "sequence",
+    scope: "leader",
+    group: "vim",
+    title: "右侧停靠",
+    description: "将当前会话停靠到右侧边栏。",
+    defaultBinding: "d",
+    vimOnly: true,
+    maxTokens: 1,
+    parent: "vim.leaderSessionGroup",
+    when: (ctx) => ctx.hasActiveChat && !ctx.chatDocked,
+    order: 50,
+  },
+  {
+    id: "vim.leaderSessionOverlay",
+    kind: "sequence",
+    scope: "leader",
+    group: "vim",
+    title: "浮窗打开",
+    description: "将当前会话切换为浮窗模式。",
+    defaultBinding: "o",
+    vimOnly: true,
+    maxTokens: 1,
+    parent: "vim.leaderSessionGroup",
+    when: (ctx) => ctx.hasActiveChat && !ctx.chatDocked,
+    order: 60,
+  },
+  {
+    id: "vim.leaderSessionWidth",
+    kind: "sequence",
+    scope: "leader",
+    group: "vim",
+    title: "阅读宽度",
+    description: "循环切换当前会话阅读宽度预设。",
+    defaultBinding: "w",
+    vimOnly: true,
+    maxTokens: 1,
+    parent: "vim.leaderSessionGroup",
+    when: (ctx) => ctx.hasActiveChat,
+    order: 70,
+  },
+  {
+    id: "vim.leaderSessionStop",
+    kind: "sequence",
+    scope: "leader",
+    group: "vim",
+    title: "停止运行",
+    description: "停止当前运行中的会话或任务。",
+    defaultBinding: "s",
+    vimOnly: true,
+    maxTokens: 1,
+    parent: "vim.leaderSessionGroup",
+    when: (ctx) => ctx.hasActiveChat && ctx.chatWritable && ctx.chatRunning,
+    order: 80,
+  },
+  {
+    id: "vim.leaderSessionInvite",
+    kind: "sequence",
+    scope: "leader",
+    group: "vim",
+    title: "邀请成员",
+    description: "打开会议邀请成员对话框。",
+    defaultBinding: "i",
+    vimOnly: true,
+    maxTokens: 1,
+    parent: "vim.leaderSessionGroup",
+    when: (ctx) => ctx.hasActiveChat && ctx.chatIsMeeting && ctx.chatWritable && !ctx.chatRunning,
+    order: 90,
+  },
+  {
+    id: "vim.leaderSessionKick",
+    kind: "sequence",
+    scope: "leader",
+    group: "vim",
+    title: "移除成员",
+    description: "打开会议移除成员对话框。",
+    defaultBinding: "k",
+    vimOnly: true,
+    maxTokens: 1,
+    parent: "vim.leaderSessionGroup",
+    when: (ctx) => ctx.hasActiveChat && ctx.chatIsMeeting && ctx.chatWritable && !ctx.chatRunning,
+    order: 100,
   },
   {
     id: "vim.panePrefix",
@@ -983,6 +1333,7 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     defaultBinding: "h",
     vimOnly: true,
     maxTokens: 1,
+    order: 35,
   },
   {
     id: "vim.goToDefinition",
@@ -1597,6 +1948,101 @@ const KEYMAP_GROUP_LABELS: Record<KeymapGroup, string> = {
   navigation: "Navigation",
   "view-actions": "View-specific actions",
 };
+
+export interface LeaderTrieNode {
+  id: KeymapId;
+  token: string;
+  keyLabel: string;
+  label: string;
+  detail: string;
+  isGroup: boolean;
+  groupLabel?: string;
+  order: number;
+  children: LeaderTrieNode[];
+  byToken: Map<string, LeaderTrieNode>;
+}
+
+/**
+ * Build the dynamic leader action trie from definitions, user overrides, and
+ * current workspace context. Unbound items and items with `when(ctx) === false`
+ * are omitted, and groups with zero visible children are pruned recursively.
+ */
+export function buildLeaderTrie(
+  defs: readonly KeymapDefinition[],
+  overrides: KeymapOverrides | null | undefined,
+  ctx: WhichKeyContext,
+): LeaderTrieNode {
+  const leaderDefs = defs.filter(
+    (def) => def.scope === "leader" && def.id !== "vim.leaderPrefix",
+  );
+  const childrenByParent = new Map<string, KeymapDefinition[]>();
+  for (const def of leaderDefs) {
+    const parentKey = def.parent ?? "";
+    const bucket = childrenByParent.get(parentKey) ?? [];
+    bucket.push(def);
+    childrenByParent.set(parentKey, bucket);
+  }
+
+  function buildChildren(parentKey: string): LeaderTrieNode[] {
+    const list = (childrenByParent.get(parentKey) ?? [])
+      .slice()
+      .sort((a, b) => (a.order ?? 500) - (b.order ?? 500) || a.title.localeCompare(b.title));
+    const nodes: LeaderTrieNode[] = [];
+    const seenTokens = new Set<string>();
+    for (const def of list) {
+      if (def.when && !def.when(ctx)) continue;
+      const token = getSequenceTokens(overrides, def.id)[0];
+      if (!token) continue;
+      if (seenTokens.has(token)) continue;
+      const keyLabel = getKeymapDisplay(overrides, def.id);
+      const children = def.isGroup ? buildChildren(def.id) : [];
+      if (def.isGroup && children.length === 0) continue;
+      seenTokens.add(token);
+      nodes.push({
+        id: def.id,
+        token,
+        keyLabel,
+        label: def.isGroup ? (def.groupLabel || def.title) : def.title.replace(/^Leader(?: [^:]+)?:\s*/, ""),
+        detail: def.description,
+        isGroup: !!def.isGroup,
+        groupLabel: def.groupLabel,
+        order: def.order ?? 500,
+        children,
+        byToken: new Map(children.map((child) => [child.token, child])),
+      });
+    }
+    return nodes;
+  }
+
+  const rootChildren = buildChildren("");
+  return {
+    id: "vim.leaderPrefix",
+    token: getSequenceTokens(overrides, "vim.leaderPrefix")[0] ?? "",
+    keyLabel: getKeymapDisplay(overrides, "vim.leaderPrefix"),
+    label: "Leader",
+    detail: "Press a key to continue or Esc to cancel.",
+    isGroup: true,
+    groupLabel: "Leader",
+    order: 0,
+    children: rootChildren,
+    byToken: new Map(rootChildren.map((child) => [child.token, child])),
+  };
+}
+
+export function resolveLeaderNode(
+  root: LeaderTrieNode,
+  path: readonly KeymapId[],
+): { node: LeaderTrieNode; trail: LeaderTrieNode[] } {
+  let current = root;
+  const trail: LeaderTrieNode[] = [root];
+  for (const id of path) {
+    const next = current.children.find((child) => child.id === id && child.isGroup);
+    if (!next) break;
+    current = next;
+    trail.push(next);
+  }
+  return { node: current, trail };
+}
 
 export function getKeymapDefinitions(): KeymapDefinition[] {
   return KEYMAP_DEFINITIONS.slice();

@@ -106,7 +106,7 @@ afterEach(() => {
 const openCenter = async () => {
   await act(async()=>button('通知').click())
   await act(async()=>{await vi.dynamicImportSettled()})
-  await act(async()=>[...document.querySelectorAll<HTMLButtonElement>('[aria-label="快速拍板"] button')].find(b=>b.textContent?.includes('打开完整拍板中心'))!.click())
+  await act(async()=>[...document.querySelectorAll<HTMLButtonElement>('[aria-label="快速拍板"] button')].find(b=>b.textContent?.includes('打开审批与通知'))!.click())
 }
 it('keeps only directory and notifications above the ordered middle and only fullscreen and settings below',async()=>{
   Object.assign(webWorkspace,{scope:'global',projectId:null})

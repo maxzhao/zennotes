@@ -518,6 +518,7 @@ export function DatabaseTableView({ csvPath, doc, view, isActive }: Props): JSX.
         tabIndex={0}
         role="grid"
         data-zen-db-grid
+        data-editing={editing ? 'true' : undefined}
         onKeyDown={onGridKeyDown}
         // The grid is this pane's content region — mark it as the focused
         // 'editor' panel so vim pane navigation (Ctrl+W k → tabs, Ctrl+W h/l →

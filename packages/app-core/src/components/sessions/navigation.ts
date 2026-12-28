@@ -8,7 +8,8 @@ import type { WebSession, CreateSession } from '@zennotes/bridge-contract/web-ch
 import { change, post } from '../supervisor/feed'
 import { chatTabPath } from '@shared/web-chat'
 import { selectedTree } from '@shared/workbench'
-import { APPROVALS_TAB_PATH } from '@shared/workspace-tools'
+import { APPROVALS_TAB_PATH, PIPELINE_TAB_PATH } from '@shared/workspace-tools'
+import { SCHEDULE_TAB_PATH } from '@shared/schedule'
 import { allLeaves } from '../../lib/pane-layout'
 import { closeKnowledgeDrawer } from '../../lib/knowledge-panel'
 import { webWorkspace } from '../../lib/web-workspace'
@@ -152,7 +153,89 @@ interface PendingCrossWorkspaceJump {
   createdAt: number
 }
 const PENDING_SESSION_JUMP_KEY = 'zen:pending-session-jump:v1'
+const PENDING_WORKSPACE_JUMP_KEY = 'zen:pending-workspace-jump:v1'
 const PENDING_SESSION_JUMP_TTL_MS = 30_000
+const ALLOWED_JUMP_TABS = new Set<string>([APPROVALS_TAB_PATH, PIPELINE_TAB_PATH, SCHEDULE_TAB_PATH])
+export interface PendingWorkspaceJump {
+  kind: 'note' | 'tab'
+  path: string
+  dedupKey?: string
+  destinationPath: string
+  createdAt: number
+}
+function isSafeJumpPath(kind: 'note' | 'tab', path: string): boolean {
+  if (!path || /[\\\x00-\x1f]/.test(path)) return false
+  if (kind === 'tab') return ALLOWED_JUMP_TABS.has(path)
+  if (path.startsWith('/') || path.includes('?') || path.includes('#')) return false
+  return !path.split('/').some((seg) => !seg || seg === '.' || seg === '..')
+}
+export function stashPendingWorkspaceJump(
+  destination: string,
+  target: { kind: 'note' | 'tab'; path: string; dedupKey?: string },
+): void {
+  if (typeof window === 'undefined' || !isSafeJumpPath(target.kind, target.path)) return
+  try {
+    const destUrl = new URL(destination, location.origin)
+    const payload: PendingWorkspaceJump = {
+      kind: target.kind,
+      path: target.path,
+      ...(target.dedupKey ? { dedupKey: target.dedupKey } : {}),
+      destinationPath: destUrl.pathname,
+      createdAt: Date.now(),
+    }
+    sessionStorage.setItem(PENDING_WORKSPACE_JUMP_KEY, JSON.stringify(payload))
+  } catch {
+    // Ignore storage errors (private browsing / quota).
+  }
+}
+export function peekPendingWorkspaceJump(): PendingWorkspaceJump | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = sessionStorage.getItem(PENDING_WORKSPACE_JUMP_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<PendingWorkspaceJump> | null
+    if (
+      !parsed ||
+      (parsed.kind !== 'note' && parsed.kind !== 'tab') ||
+      typeof parsed.path !== 'string' ||
+      typeof parsed.destinationPath !== 'string' ||
+      !isSafeJumpPath(parsed.kind, parsed.path)
+    ) {
+      sessionStorage.removeItem(PENDING_WORKSPACE_JUMP_KEY)
+      return null
+    }
+    if (typeof parsed.createdAt !== 'number' || Date.now() - parsed.createdAt > PENDING_SESSION_JUMP_TTL_MS) {
+      sessionStorage.removeItem(PENDING_WORKSPACE_JUMP_KEY)
+      return null
+    }
+    if (location.pathname !== parsed.destinationPath) return null
+    return {
+      kind: parsed.kind,
+      path: parsed.path,
+      ...(typeof parsed.dedupKey === 'string' ? { dedupKey: parsed.dedupKey } : {}),
+      destinationPath: parsed.destinationPath,
+      createdAt: parsed.createdAt,
+    }
+  } catch {
+    try {
+      sessionStorage.removeItem(PENDING_WORKSPACE_JUMP_KEY)
+    } catch {
+      // Ignore cleanup failures.
+    }
+    return null
+  }
+}
+export function consumePendingWorkspaceJump(): PendingWorkspaceJump | null {
+  const jump = peekPendingWorkspaceJump()
+  if (!jump) return null
+  try {
+    sessionStorage.removeItem(PENDING_WORKSPACE_JUMP_KEY)
+  } catch {
+    // Ignore cleanup failures.
+  }
+  focus(jump.path)
+  return jump
+}
 let jumpNonce = 0
 export const useSessionJumpTarget = create<{ target: SessionJumpTarget | null }>(() => ({ target: null }))
 export function openChatSessionAt(
@@ -229,6 +312,7 @@ if (typeof window !== 'undefined') {
     useSessionJumpTarget.setState({ target: null })
     try {
       sessionStorage.removeItem(PENDING_SESSION_JUMP_KEY)
+      sessionStorage.removeItem(PENDING_WORKSPACE_JUMP_KEY)
     } catch {
       // Ignore storage errors.
     }

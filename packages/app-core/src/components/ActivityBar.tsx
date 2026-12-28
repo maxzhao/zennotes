@@ -5,6 +5,7 @@ import { useI18n } from '../lib/i18n'
 import { usePreferences, editPreferences } from '../lib/server-preferences'
 import { readPins, rankActivities, movePin } from '../lib/activity-order'
 import { useActivityController } from './useActivityController'
+import { useStore } from '../store'
 import { Glyph } from './supervisor/Glyph'
 import { closeKnowledgeForExternalNavigation } from '../lib/knowledge-panel'
 import {
@@ -19,6 +20,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from 'react'
+import { updateLeaf } from '../lib/pane-layout'
 import { useActivityDrag } from '../lib/use-activity-drag'
 import { PIPELINE_TAB_PATH } from '@shared/workspace-tools'
 import { openApprovals } from './sessions/navigation'
@@ -768,6 +770,58 @@ export function ActivityBar({
   }
   const controller = useActivityController(paths, directorySessions, sidebarExtensionIds)
   const { bind } = controller
+  const workbenchRef = useRef<(action: string) => void>(() => {})
+  workbenchRef.current = (action: string) => {
+    switch (action) {
+      case 'notifications':
+        controller.toggleActivity('notifications')
+        break
+      case 'approvals':
+        if (location.hash.startsWith('#ext/'))
+          history.replaceState(history.state, '', location.pathname + location.search)
+        openApprovals()
+        closeKnowledgeForExternalNavigation()
+        break
+      case 'home':
+        controller.setNotifications(false)
+        useProjectTerminal.getState().setOpen(false)
+        useStore.setState((cur) => ({
+          projectDirectoryOpen: false,
+          settingsOpen: false,
+          paneLayout:
+            updateLeaf(cur.paneLayout, cur.activePaneId, (l) => ({ ...l, activeTab: null })) ??
+            cur.paneLayout,
+        }))
+        closeKnowledgeForExternalNavigation()
+        if (location.hash.startsWith('#ext/'))
+          history.replaceState(history.state, '', location.pathname + location.search)
+        break
+      case 'projects':
+        if (multiProject) controller.toggleActivity('directory')
+        break
+      case 'schedule':
+        if (global && typeof window.zen?.getSchedule === 'function')
+          controller.toggleActivity(SCHEDULE_TAB_PATH, 'builtin:schedule')
+        break
+      case 'pipelines':
+        if (available) controller.toggleActivity(PIPELINE_TAB_PATH, 'builtin:pipelines')
+        break
+      case 'terminal':
+        if (isProjectTerminalSupported()) controller.toggleActivity('terminal')
+        break
+      case 'sessions':
+        if (isWeb) controller.toggleActivity('sessions')
+        break
+    }
+  }
+  useEffect(() => {
+    const onWorkbench = (event: Event) => {
+      const action = (event as CustomEvent<{ action?: string }>).detail?.action
+      if (action) workbenchRef.current(action)
+    }
+    window.addEventListener('zen:leader-workbench', onWorkbench)
+    return () => window.removeEventListener('zen:leader-workbench', onWorkbench)
+  }, [])
   const prefs = usePreferences((s) => s.global)
   const pins = readPins(prefs.pinnedActivityIds)
   const { pinned, unpinned, recent } = rankActivities(

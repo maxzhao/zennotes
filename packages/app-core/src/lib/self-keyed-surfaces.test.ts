@@ -41,6 +41,16 @@ describe('releaseSelfKeyedSurfaceFocus', () => {
     expect(document.activeElement).toBe(document.body)
   })
 
+  it('splits hard-blocked, global-prefix-passthrough, and space-pan surfaces cleanly', async () => {
+    const mod = await import('./self-keyed-surfaces')
+    expect(mod.GLOBAL_PREFIX_PASSTHROUGH_SURFACES).toContain('[data-atlas-view]')
+    expect(mod.GLOBAL_PREFIX_PASSTHROUGH_SURFACES).toContain('[data-zen-db-grid]:not([data-editing="true"])')
+    expect(mod.GLOBAL_PREFIX_PASSTHROUGH_SURFACES).toContain('[data-workflow-canvas]')
+    expect(mod.SPACE_PAN_SURFACES).toContain('[data-space-pan-surface]')
+    expect(mod.SPACE_PAN_SURFACES).toContain(EXCALIDRAW_SURFACE)
+    expect(mod.HARD_BLOCKED_SURFACES).toContain('[data-link-popover]')
+  })
+
   it('leaves focus alone outside those surfaces', () => {
     mount('<button id="b">x</button>')
     const button = document.getElementById('b')!

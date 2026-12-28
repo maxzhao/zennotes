@@ -8,6 +8,7 @@ import type { LiveToolNode, SettledMessage, WebSession } from '@zennotes/bridge-
 import { ContextMenu } from '../ContextMenu'
 import { enc, request } from '../supervisor/feed'
 import { Activity, RichText, closeStream } from './RichContent'
+import { stripSuggestionsTail } from './suggestions'
 import { useChatDisplayPrefs } from './chat-display-prefs'
 import type { SessionChannel } from './channel'
 import { canEditTitle, renameSession, useSessionTitles } from './navigation'
@@ -141,7 +142,11 @@ export function RunningActivity({
             </div>
           ))}
           {unmatchedChildren.length > 0 && <ChildCards channel={channel} items={unmatchedChildren} />}
-          {stream && <div data-stream-body><RichText channel={channel} text={closeStream(stream)} streaming /></div>}
+          {stream && (
+            <div data-stream-body>
+              <RichText channel={channel} text={closeStream(stripSuggestionsTail(stream, true))} streaming />
+            </div>
+          )}
           {!tools.length && !unmatchedChildren.length && !stream && (
             <span className="text-ink-500">{tr('sessions.waitingForNextStep')}</span>
           )}
@@ -249,7 +254,10 @@ export function TraceDrawer({
                   typeof message.content === 'string' && (
                     <section key={i}>
                       <small className="text-ink-500">{message.role === 'user' ? tr('sessions.user') : tr('sessions.assistant')}</small>
-                      <RichText text={message.content} channel={channel} />
+                      <RichText
+                        text={message.role === 'assistant' ? stripSuggestionsTail(message.content) : message.content}
+                        channel={channel}
+                      />
                     </section>
                   ),
               )}
@@ -371,7 +379,11 @@ function ChildCard({ channel, item }: { channel: SessionChannel; item: ChildActi
         <section className="mt-2 max-h-72 overflow-auto overscroll-contain">
           <PublicSteps channel={channel} steps={item.steps} />
           {item.stageTail && (
-            <RichText text={closeStream(item.stageTail)} channel={channel} streaming={activeChild(item.status)} />
+            <RichText
+              text={closeStream(stripSuggestionsTail(item.stageTail, activeChild(item.status)))}
+              channel={channel}
+              streaming={activeChild(item.status)}
+            />
           )}
         </section>
       )}

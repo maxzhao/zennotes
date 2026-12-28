@@ -325,12 +325,6 @@ export function Detail({
     choices.find((x) => ['reject', 'decline', 'cancel', 'deny', 'rollback'].includes(x.id))
   const positive = choices.filter((x) => !['reject', 'decline', 'cancel', 'deny', 'rollback'].includes(x.id))
   const ask = c.kind === 'ask'
-  const compact =
-    review &&
-    !meeting &&
-    !ask &&
-    (!['risk_gate', 'memory_write', 'config_change', 'radar_upgrade'].includes(c.kind) ||
-      JSON.stringify(prompt).length > 1600)
   const linkedSessionKey =
     text(prompt.session_key) || text(prompt.thread_key) || text(mandate?.thread_key)
   const linkedMessageId =
@@ -461,17 +455,17 @@ export function Detail({
       {c.kind === 'risk_gate' && (
         <p className="sv-risk">{tr('supervisor.externalEffectsMayBeIrreversibleVerifyThe')}</p>
       )}
-      {!compact && c.kind === 'memory_write' && (
+      {c.kind === 'memory_write' && (
         <div className="sv-preview">
           <MemoryChangePreview prompt={prompt} />
         </div>
       )}
-      {!compact && c.kind === 'radar_upgrade' && (
+      {c.kind === 'radar_upgrade' && (
         <div className="sv-preview">
           <UpgradePreview prompt={prompt} />
         </div>
       )}
-      {!compact && c.kind === 'meeting_verdict' && text(prompt.minutes_path) && (
+      {c.kind === 'meeting_verdict' && text(prompt.minutes_path) && (
         <MinutesLink
           path={text(prompt.minutes_path)}
           owner={c.project_id === '__global__' ? undefined : data.fleet.find((x) => x.project_id === c.project_id)}
@@ -483,7 +477,7 @@ export function Detail({
         typeof prompt.phase_index === 'number' && (
           <StepTrack step={prompt.phase_index} total={prompt.phase_count} />
         )}
-      {compact ? null : c.status === 'settled' || resolved || settled ? (
+      {c.status === 'settled' || resolved || settled ? (
         <>
           <small>{tr('supervisor.processedReadOnly')} {when(c.settled_at)}</small>
           <Fields value={c.resolution} />

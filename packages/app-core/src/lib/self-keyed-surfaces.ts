@@ -23,29 +23,53 @@
  * every key), so handing the keyboard to the sidebar must also release DOM
  * focus from these surfaces.
  */
-export const SELF_KEYED_SURFACES = [
-  // Runs its own vim-style motion grid.
-  '[data-zen-db-grid]',
-  '[data-workflow-list-pane]',
-  '[data-workflow-canvas]',
-  // Owns bracket region navigation before global Vim buffer prefixes.
-  '[data-atlas-view]',
+/**
+ * Layer 1 (Hard-blocked): surfaces that own every keystroke outright, including
+ * Space leader and pane prefixes. Text inputs, xterm, and modal dialogs are
+ * checked alongside this selector in VimNav.
+ */
+export const HARD_BLOCKED_SURFACES = [
   // The link popover: its editor and its Create button own every key, and
   // its Escape closes it rather than walking the sidebar.
-  '[data-link-popover]'
+  '[data-link-popover]',
+  '[data-mermaid-editor]',
+  '.mw-popover',
+  '.mw-popover-panel',
+  '[data-asset-lightbox]',
 ].join(', ')
 
 /**
- * The Excalidraw canvas is deliberately NOT in the list above. VimNav's global
- * bindings are meant to work from inside a drawing: the leader on a Space tap
- * (#309), gt/gT between buffers, the Ctrl+W pane prefix. So VimNav lets those
- * run first and yields only afterwards, at the point where it would otherwise
- * route the key into a panel (#721: with the sidebar open, Escape went to the
- * sidebar's "back to editor" instead of leaving the Arrow tool). What the
- * canvas shares with the list is the handoff rule below: giving the keyboard
- * to the sidebar must take DOM focus away from it too.
+ * Backward-compatible alias for surfaces where VimNav yields non-prefix keys
+ * (keeping only Ctrl+W pane handoff where applicable).
+ */
+export const SELF_KEYED_SURFACES = [
+  '[data-zen-db-grid][data-editing="true"]',
+  '[data-link-popover]',
+].join(', ')
+
+/**
+ * Layer 2 (Global prefix passthrough): surfaces that keep their internal
+ * single-key navigation (j/k/h/l/m/Enter/Escape/etc.) while letting global
+ * Vim prefixes (Space leader, Ctrl+W pane switch, gt/gT tab cycle) through.
+ */
+export const GLOBAL_PREFIX_PASSTHROUGH_SURFACES = [
+  '[data-atlas-view]',
+  '[data-zen-db-grid]:not([data-editing="true"])',
+  '[data-workflow-list-pane]',
+  '[data-workflow-canvas]',
+  '[data-extension-vim-surface]',
+  '[data-project-diff-tab]',
+].join(', ')
+
+/**
+ * Layer 3 (Space tap vs hold-pan): drawing/whiteboard canvases where holding
+ * Space pans and a quick tap (< 250ms) opens the leader menu.
  */
 export const EXCALIDRAW_SURFACE = '[data-excalidraw-view]'
+export const SPACE_PAN_SURFACES = [
+  '[data-space-pan-surface]',
+  EXCALIDRAW_SURFACE,
+].join(', ')
 
 /** Extension sidebars and diff viewers keep their internal normal-mode keys
  *  while still allowing global Ctrl+W pane switching, Space leader, and gt/gT. */
@@ -55,7 +79,7 @@ export const GLOBAL_VIM_PASSTHROUGH_SURFACES = [
 ].join(', ')
 
 /** Every surface that keeps the keys while it holds DOM focus. */
-const FOCUS_HANDOFF_SURFACES = `${SELF_KEYED_SURFACES}, ${EXCALIDRAW_SURFACE}, ${GLOBAL_VIM_PASSTHROUGH_SURFACES}`
+const FOCUS_HANDOFF_SURFACES = `${HARD_BLOCKED_SURFACES}, ${SELF_KEYED_SURFACES}, ${GLOBAL_PREFIX_PASSTHROUGH_SURFACES}, ${SPACE_PAN_SURFACES}`
 
 /** Blur the active element when it sits inside a surface that keeps its own
  *  keys, so keys follow the store's focused panel instead of the surface's own

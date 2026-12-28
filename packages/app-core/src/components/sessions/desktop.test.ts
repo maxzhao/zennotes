@@ -7,14 +7,21 @@ import { makeLeaf } from '../../lib/pane-layout'
 import { useStore } from '../../store'
 import {
   COMPLETION_SOUND_PREF,
+  DEFAULT_SCENE_SOUNDS,
   DesktopPreference,
+  MASTER_VOLUME_PREF,
   NOTIFY_ASK_PREF,
   NOTIFY_DONE_PREF,
+  SOUNDS_PREF,
   TAB_FLASH_PREF,
   TAB_STATUS_PREF,
   getNotificationPrefs,
   notifyDesktop,
   playCompletionSound,
+  playNotificationSound,
+  resetSoundThrottle,
+  updateNotificationPref,
+  updateSceneSound,
   useNotificationPrefs,
   useWorkspaceNotices,
 } from './desktop'
@@ -40,6 +47,9 @@ afterEach(() => {
   localStorage.removeItem(NOTIFY_ASK_PREF)
   localStorage.removeItem(NOTIFY_DONE_PREF)
   localStorage.removeItem(COMPLETION_SOUND_PREF)
+  localStorage.removeItem(MASTER_VOLUME_PREF)
+  localStorage.removeItem(SOUNDS_PREF)
+  resetSoundThrottle()
   useNotificationPrefs.setState(getNotificationPrefs())
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -183,4 +193,52 @@ it('defaults tab status and flash on, completion sound off, and filters desktop 
   expect(AudioCtx).toHaveBeenCalledOnce()
   expect(start).toHaveBeenCalledOnce()
   expect(stopOsc).toHaveBeenCalledOnce()
+})
+
+it('supports 4-scene sounds, master volume, mute, per-scene 800ms throttling, and forced preview', () => {
+  expect(getNotificationPrefs().masterVolume).toBe(70)
+  expect(getNotificationPrefs().sounds).toEqual(DEFAULT_SCENE_SOUNDS)
+
+  const starts: number[] = []
+  const resume = vi.fn(async () => {})
+  const AudioCtx = vi.fn(() => ({
+    state: 'suspended',
+    currentTime: 0,
+    destination: {},
+    resume,
+    createOscillator: () => ({
+      type: 'sine',
+      frequency: { setValueAtTime: vi.fn() },
+      connect: vi.fn(),
+      start: (t: number) => starts.push(t),
+      stop: vi.fn(),
+    }),
+    createGain: () => ({
+      gain: { setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+      connect: vi.fn(),
+    }),
+  }))
+  vi.stubGlobal('AudioContext', AudioCtx)
+  vi.stubGlobal('fetch', undefined)
+
+  updateNotificationPref('completionSound', true)
+  playNotificationSound('done', { now: 1000 })
+  playNotificationSound('done', { now: 1400 }) // throttled within 800ms
+  playNotificationSound('ask', { now: 1400 }) // different scene plays immediately
+  expect(AudioCtx).toHaveBeenCalledOnce() // singleton AudioContext reused
+  expect(resume).toHaveBeenCalled()
+  expect(starts).toHaveLength(2)
+
+  // Forced preview bypasses throttle and completionSound toggle.
+  updateNotificationPref('completionSound', false)
+  playNotificationSound('done', { now: 1450, force: true })
+  expect(starts).toHaveLength(3)
+
+  // Muted scene or zero volume plays nothing.
+  updateSceneSound('notice', 'mute')
+  playNotificationSound('notice', { now: 3000, force: true })
+  expect(starts).toHaveLength(3)
+  updateNotificationPref('masterVolume', 0)
+  playNotificationSound('failed', { now: 4000, force: true })
+  expect(starts).toHaveLength(3)
 })

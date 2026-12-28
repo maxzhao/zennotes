@@ -503,7 +503,7 @@ export function TasksCalendar({
             onRescheduleTask(active, todayIso)
             return
           }
-          if (e.key === 'x' || e.key === ' ') {
+          if (e.key === 'x' || (!vimMode && e.key === ' ')) {
             consume()
             onToggleTask(active)
             return

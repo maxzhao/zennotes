@@ -6,16 +6,24 @@ import { useStore } from '../../store'
 import { webWorkspace } from '../../lib/web-workspace'
 
 export type ChatSide = 'dock' | 'overlay'
+export const DEFAULT_ROSTER_WIDTH = 220
+export const ROSTER_WIDTH_MIN = 180
+export const ROSTER_WIDTH_MAX = 520
+export function clampRosterWidth(width: number): number {
+  if (!Number.isFinite(width)) return DEFAULT_ROSTER_WIDTH
+  return Math.max(ROSTER_WIDTH_MIN, Math.min(ROSTER_WIDTH_MAX, Math.round(width)))
+}
 interface Layout {
   // One retained owner per detached session, independent of DOM mount lifetime.
   sides: Record<string, ChatSide>
   visible: string | null
   collapsed?: string
   dockWidth: number
+  rosterWidth: number
   sideFocused: boolean
   roster: Record<string, boolean>
 }
-const empty: Layout = { sides: {}, visible: null, dockWidth: 420, sideFocused: false, roster: {} }
+const empty: Layout = { sides: {}, visible: null, dockWidth: 420, rosterWidth: DEFAULT_ROSTER_WIDTH, sideFocused: false, roster: {} }
 const layoutKey = () => `zen:chat:layout:${webWorkspace.key ?? webWorkspace.workspaceBase}`
 const oldWidthKey = () => `zen:chat-width:${webWorkspace.workspaceBase}`
 
@@ -33,7 +41,12 @@ function loadLayout(remote?: unknown): Layout {
       ? saved.collapsed : undefined
     const width = saved?.dockWidth ?? Number(localStorage.getItem(oldWidthKey()))
     const dockWidth = Number.isFinite(width) && width >= 300 ? width : empty.dockWidth
-    return { ...empty, sides, visible, collapsed, dockWidth }
+    const rawRosterWidth = saved?.rosterWidth
+    const rosterWidth =
+      typeof rawRosterWidth === 'number' && Number.isFinite(rawRosterWidth)
+        ? clampRosterWidth(rawRosterWidth)
+        : empty.rosterWidth
+    return { ...empty, sides, visible, collapsed, dockWidth, rosterWidth }
   } catch {
     return empty
   }
@@ -51,11 +64,17 @@ workspaceUi.store.subscribe((state, prev) => {
   if (state.chatLayout !== prev.chatLayout && state.chatLayout !== lastLocal) restoreLayout(state.chatLayout)
 })
 let lastLocal: unknown
-useChatLayout.subscribe(({ sides, visible, collapsed, dockWidth }, previous) => {
-  if (sides === previous.sides && visible === previous.visible && collapsed === previous.collapsed && dockWidth === previous.dockWidth) return
-  if (!restoring) updateUi({ chatLayout: lastLocal = { sides, visible, collapsed, dockWidth } })
+useChatLayout.subscribe(({ sides, visible, collapsed, dockWidth, rosterWidth }, previous) => {
+  if (
+    sides === previous.sides &&
+    visible === previous.visible &&
+    collapsed === previous.collapsed &&
+    dockWidth === previous.dockWidth &&
+    rosterWidth === previous.rosterWidth
+  ) return
+  if (!restoring) updateUi({ chatLayout: lastLocal = { sides, visible, collapsed, dockWidth, rosterWidth } })
   try {
-    localStorage.setItem(layoutKey(), JSON.stringify({ sides, visible, collapsed, dockWidth }))
+    localStorage.setItem(layoutKey(), JSON.stringify({ sides, visible, collapsed, dockWidth, rosterWidth }))
   } catch {
     // Private browsing and storage limits must not prevent layout changes.
   }

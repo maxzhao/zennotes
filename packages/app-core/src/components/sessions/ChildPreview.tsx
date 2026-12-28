@@ -1,6 +1,6 @@
 import { t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { type CSSProperties, useLayoutEffect, useRef, useState } from 'react'
 import { useStore } from 'zustand'
 import type {
   ChildPreviewFrame,
@@ -16,6 +16,8 @@ import { request, enc } from '../supervisor/feed'
 import { activeNode, type SessionChannel } from './channel'
 import { Generation, RoleIcon } from './SessionIndicator'
 import { closeStream, RichText } from './RichContent'
+import { useChatLayout } from './layout'
+import { stripSuggestionsTail } from './suggestions'
 import { copySessionIdText, resolveChildCopyPayload, sessionIdMenuItem } from './session-id'
 import { lookupRoleDisplayName, useRoleCatalog } from './summary'
 
@@ -258,8 +260,10 @@ export function ChildPreview({
   const online = useStore(channel.state, (s) => s.network === 'online')
   const live = online && !!(node.ephemeral || activeNode(node))
   const { nodeId, childSaveId } = node
+  const rosterWidth = useChatLayout((s) => s.rosterWidth)
   const [data, set] = useState<Preview>(empty)
   const [headerMenu, setHeaderMenu] = useState<{ x: number; y: number }>()
+  const asideRef = useRef<HTMLElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
   useLayoutEffect(() => {
@@ -328,11 +332,24 @@ export function ChildPreview({
         onClose.current()
       }
     }
+    const outside = (e: Event) => {
+      const target = e.target
+      if (!(target instanceof Element) || !asideRef.current) return
+      if (asideRef.current.contains(target)) return
+      if (
+        target.closest('[data-node-id], .zn-meeting-seat, [data-ctx-menu], dialog[open], [aria-modal="true"]')
+      ) {
+        return
+      }
+      onClose.current()
+    }
     document.addEventListener('keydown', escape, true)
+    document.addEventListener('pointerdown', outside, true)
     return () => {
       controller.abort()
       stop?.()
       document.removeEventListener('keydown', escape, true)
+      document.removeEventListener('pointerdown', outside, true)
     }
   }, [channel, nodeId, childSaveId, live])
   const roleCatalog = useRoleCatalog()
@@ -366,8 +383,10 @@ export function ChildPreview({
   })
   return (
     <aside
+      ref={asideRef}
       aria-label={tr('sessions.contextPreview')}
-      className={`absolute z-30 flex min-h-0 select-text flex-col rounded-lg border border-paper-300 bg-paper-50 px-3 py-2 text-sm shadow-xl ${drawer ? 'inset-0' : 'inset-y-2 right-[224px] w-[min(440px,52%)] max-[1024px]:inset-0 max-[1024px]:w-auto'}`}
+      className={`absolute z-30 flex min-h-0 select-text flex-col rounded-lg border border-paper-300 bg-paper-50 px-3 py-2 text-sm shadow-xl ${drawer ? 'inset-0' : 'inset-y-2 right-[var(--roster-offset,224px)] w-[min(440px,52%)] max-[1024px]:inset-0 max-[1024px]:w-auto'}`}
+      style={drawer ? undefined : ({ '--roster-offset': `${rosterWidth + 4}px` } as CSSProperties)}
     >
       <header
         className="zn-preview-header flex flex-col gap-0.5 border-b border-paper-300 pb-1.5"
@@ -456,12 +475,21 @@ export function ChildPreview({
             {m.role === 'assistant' && m.tools && m.tools.length > 0 && (
               <PreviewToolList tools={m.tools} />
             )}
-            <RichText text={m.content} channel={channel} />
+            <RichText
+              text={m.role === 'assistant' ? stripSuggestionsTail(m.content) : m.content}
+              channel={channel}
+            />
           </section>
         ))}
         {data.tools.length > 0 && <PreviewToolList tools={data.tools} />}
         {live && data.liveTools.length > 0 && <PreviewToolList tools={data.liveTools} live />}
-        {data.stream && <RichText text={closeStream(data.stream)} channel={channel} streaming={streamActive} />}
+        {data.stream && (
+          <RichText
+            text={closeStream(stripSuggestionsTail(data.stream, streamActive))}
+            channel={channel}
+            streaming={streamActive}
+          />
+        )}
       </div>
       {headerMenu && (
         <ContextMenu

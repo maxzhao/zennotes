@@ -28,7 +28,10 @@ import {
 } from '../lib/vim-nav'
 import { isCalendarToggleAvailable } from '../lib/vault-layout'
 import { focusChatSurface, focusPanel, focusPaneInDirection, focusPaneOrEdgePanel } from '../lib/pane-nav'
-import { showSide, useChatLayout } from './sessions/layout'
+import { currentChat, showSide, useChatLayout } from './sessions/layout'
+import { useSummaries } from './sessions/summary'
+import { webWorkspace } from '../lib/web-workspace'
+import { isProjectTerminalSupported } from '../lib/project-terminal-state'
 import {
   findPositionByIndex,
   getIndexedElementByIndex,
@@ -42,14 +45,19 @@ import { findLeaf } from '../lib/pane-layout'
 import { boundedIndexCount, clampIndex, moveIndex } from '../lib/index-navigation'
 import {
   advanceSequence,
+  buildLeaderTrie,
   getKeymapBinding,
+  getKeymapDefinitions,
   getKeymapDisplay,
   getSequenceTokens,
   matchesSequenceToken,
   matchesShortcut,
   matchesShortcutBinding,
+  resolveLeaderNode,
   UNBOUND_BINDING,
-  sequenceTokenFromEvent
+  sequenceTokenFromEvent,
+  type KeymapId,
+  type WhichKeyContext,
 } from '../lib/keymaps'
 import { toggleWrap, wrapLink } from '../lib/cm-format'
 import { convertTableToDatabase } from '../lib/table-to-database'
@@ -70,7 +78,14 @@ import {
 } from '../lib/cloud-auto-sync'
 import { requestSettingsTarget } from '../lib/settings-navigation'
 import { hideWindowToTray, useTrayStore } from '../lib/tray-runtime'
-import { EXCALIDRAW_SURFACE, GLOBAL_VIM_PASSTHROUGH_SURFACES, SELF_KEYED_SURFACES } from '../lib/self-keyed-surfaces'
+import {
+  EXCALIDRAW_SURFACE,
+  GLOBAL_PREFIX_PASSTHROUGH_SURFACES,
+  GLOBAL_VIM_PASSTHROUGH_SURFACES,
+  HARD_BLOCKED_SURFACES,
+  SELF_KEYED_SURFACES,
+  SPACE_PAN_SURFACES,
+} from '../lib/self-keyed-surfaces'
 import { isWorkspaceVirtualTabPath } from '../lib/workspace-tabs'
 import {
   isExcalidrawPath,
@@ -91,10 +106,68 @@ function escapeForAttr(value: string): string {
  * keydown handler always reads the latest values — no stale closures, no
  * dependency on React re-renders between keystrokes.
  */
-// #309: how quickly a Space press+release inside an Excalidraw canvas counts as
-// a "tap" (arm the leader) rather than a hold (let Excalidraw's Hand tool pan).
-// Tuned so a deliberate hold-to-pan clears it while a natural tap stays under it.
-const EXCALIDRAW_LEADER_TAP_MS = 250
+// #309: how quickly a Space press+release inside a pan-capable canvas
+// (Excalidraw / CanvasView) counts as a "tap" (arm the leader) rather than a
+// hold (let the Hand/pan tool drag).
+const SPACE_LEADER_TAP_MS = 250
+
+function resolveActiveEditorView(
+  target: HTMLElement | null,
+  fallback: EditorView | null,
+): EditorView | null {
+  const cmEl = target?.closest<HTMLElement>('.cm-editor')
+  if (cmEl) {
+    const found = EditorView.findFromDOM(cmEl)
+    if (found) return found
+  }
+  return fallback
+}
+
+function buildWhichKeyContext(
+  allowEditorActions: boolean,
+  opts: {
+    atlasEnabled: boolean
+    workflowsEnabled: boolean
+    cloudConflictsWaiting: boolean
+    cloudVaultRemoved: boolean
+    canSwitchVaults: boolean
+    keepRunningInTray: boolean
+    calendarToggleAvailable: boolean
+  },
+): WhichKeyContext {
+  const isWebSupervisor = window.zen?.getAppInfo().runtime === 'web'
+  const activeChat = isWebSupervisor ? currentChat() : null
+  const summary = activeChat ? useSummaries.getState()[activeChat] : undefined
+  const chatIsMeeting =
+    !!activeChat &&
+    (activeChat.startsWith('web:meeting:') || summary?.session_mode === 'meeting')
+  const chatDocked = !!activeChat && !!useChatLayout.getState().sides[activeChat]
+  const chatRunning =
+    summary?.execution_state === 'running' ||
+    summary?.execution_state === 'queued' ||
+    summary?.execution_state === 'waiting_ask'
+  const chatEl = activeChat
+    ? document.querySelector<HTMLElement>(`[data-session="${escapeForAttr(activeChat)}"]`)
+    : null
+  const chatHasTree =
+    chatIsMeeting || !!chatEl?.querySelector('button.zn-chat-header-btn[aria-expanded]')
+  const chatWritable = !summary?.action_permissions?.read_only_reason
+  return {
+    allowEditorActions,
+    ...opts,
+    isWebSupervisor,
+    isGlobalWorkspace: webWorkspace.mode === 'multi-project' && webWorkspace.scope === 'global',
+    hasSchedule: typeof window.zen?.getSchedule === 'function',
+    hasPipelines: isWebSupervisor,
+    hasTerminal: isProjectTerminalSupported(),
+    hasActiveChat: !!activeChat,
+    chatIsMeeting,
+    chatHasTree,
+    chatWritable,
+    chatRunning,
+    chatDocked,
+  }
+}
 
 export function VimNav(): JSX.Element | null {
   const vimMode = useStore((s) => s.vimMode)
@@ -108,22 +181,23 @@ export function VimNav(): JSX.Element | null {
   // because `g` is shared with gg/gd, so it must NOT be consumed on the `g` press.
   const gTabPending = useRef(false)
   const bufferCount = useRef<{ n: number; at: number } | null>(null)
-  const leaderPending = useRef<'leader' | 'leader-l' | 'leader-s' | null>(null)
+  const leaderActive = useRef(false)
+  const leaderPath = useRef<KeymapId[]>([])
   const ctrlWTimer = useRef<ReturnType<typeof setTimeout>>()
   const jumpTopTimer = useRef<ReturnType<typeof setTimeout>>()
   const previousBufferTimer = useRef<ReturnType<typeof setTimeout>>()
   const nextBufferTimer = useRef<ReturnType<typeof setTimeout>>()
   const gTabTimer = useRef<ReturnType<typeof setTimeout>>()
   const leaderTimer = useRef<ReturnType<typeof setTimeout>>()
-  // #309: timestamp of the last Space keydown observed inside an Excalidraw
+  // #309: timestamp of the last Space keydown observed inside a pan-capable
   // canvas (or null). A quick keyup after it arms the leader; a longer hold was
   // a pan and arms nothing.
-  const excalidrawSpaceDownAt = useRef<number | null>(null)
+  const spacePanDownAt = useRef<number | null>(null)
 
   // Hint mode needs a render (to mount HintOverlay), so it's state.
   const [hintActive, setHintActive] = useState(false)
   const [whichKeyState, setWhichKeyState] = useState<{
-    stage: 'leader' | 'leader-l' | 'leader-s'
+    path: KeymapId[]
     allowEditorActions: boolean
   } | null>(null)
   const hintRef = useRef(false)
@@ -264,18 +338,21 @@ export function VimNav(): JSX.Element | null {
     (window.zen.getCapabilities().supportsLocalFilesystemPickers ||
       window.zen.getCapabilities().supportsRemoteWorkspace)
   const resetLeader = useCallback(() => {
-    leaderPending.current = null
+    leaderActive.current = false
+    leaderPath.current = []
     if (leaderTimer.current) clearTimeout(leaderTimer.current)
     setWhichKeyState(null)
   }, [])
   const armLeader = useCallback(
-    (stage: 'leader' | 'leader-l' | 'leader-s', allowEditorActions: boolean) => {
-      leaderPending.current = stage
-      setWhichKeyState({ stage, allowEditorActions })
+    (path: KeymapId[], allowEditorActions: boolean) => {
+      leaderActive.current = true
+      leaderPath.current = path
+      setWhichKeyState({ path, allowEditorActions })
       if (leaderTimer.current) clearTimeout(leaderTimer.current)
       if (!stickyWhichKeyHints) {
         leaderTimer.current = setTimeout(() => {
-          leaderPending.current = null
+          leaderActive.current = false
+          leaderPath.current = []
           setWhichKeyState(null)
         }, whichKeyHintTimeoutMs)
       }
@@ -283,172 +360,41 @@ export function VimNav(): JSX.Element | null {
     [stickyWhichKeyHints, whichKeyHintTimeoutMs]
   )
 
-  const whichKeyItems: WhichKeyItem[] = (() => {
-    if (!whichKeyState) return []
-    if (whichKeyState.stage === 'leader-l') {
-      return [
-      {
-        keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderFormatNote'),
-        label: 'Format note',
-        detail: 'Run markdown formatting on the active note.'
-      },
-      {
-        keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderCopyMarkdown'),
-        label: 'Copy as Markdown',
-        detail: "Copy the whole note's Markdown to the clipboard."
-      },
-      {
-        keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderToggleFavorite'),
-        label: 'Toggle favorite',
-        detail: 'Add or remove the active note from Favorites.'
-      },
-      {
-        keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderTableToDatabase'),
-        label: 'Table to database',
-        detail: 'Turn the table under the cursor into a database, linked from the note.'
-      }
-      ]
-    }
-    if (whichKeyState.stage === 'leader-s') {
-      return [
-        {
-          keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderSearchVaultText'),
-          label: 'Search vault text',
-          detail: 'Fuzzy-search note contents across the vault.'
-        }
-      ]
-    }
-
-    const items: WhichKeyItem[] = [
-      ...(useStore.getState().atlasEnabled
-        ? [
-            {
-              keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderAtlas'),
-              label: 'Open atlas',
-              detail: 'See the vault as a map of notes and links.'
-            }
-          ]
-        : []),
-      ...(cloudConflictsWaiting
-        ? [
-            {
-              keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderCloudConflicts'),
-              label: 'Review Cloud conflicts',
-              detail: 'Open the files waiting on a sync decision, or the vault settings question.'
-            }
-          ]
-        : cloudVaultRemoved
-          ? [
-              {
-                keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderCloudConflicts'),
-                label: 'Review Cloud vault',
-                detail: 'This vault stopped syncing because its Cloud vault is gone. Opens Settings → Cloud.'
-              }
-            ]
-          : []),
-      {
-        keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderOpenBuffers'),
-        label: 'Open buffers',
-        detail: 'Show the active pane’s open buffers in a searchable list.'
-      },
-      {
-        keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderSearchNotes'),
-        label: 'Search notes',
-        detail: 'Open the vault-wide note search palette.'
-      },
-      {
-        keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderSearchGroup'),
-        label: 'Search…',
-        detail: 'Open the search group, then `t` for vault text search.'
-      },
-      {
-        keyLabel: getKeymapDisplay(keymapOverrides, 'vim.hintMode'),
-        label: 'Hint mode',
-        detail: 'Show jump labels to click any button or link by keyboard.'
-      },
-      {
-        keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderToggleSidebar'),
-        label: 'Toggle sidebar',
-        detail: 'Show or hide the left sidebar.'
-      },
-      {
-        keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderNoteOutline'),
-        label: 'Note outline',
-        detail: 'Jump to any heading in the active note.'
-      },
-      {
-        keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderUnresolvedLinks'),
-        label: 'Unresolved links',
-        detail: 'Every link to a note that does not exist yet, with the lines that link to it.'
-      },
-      ...(canSwitchVaults
-        ? [
-            {
-              keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderSwitchVault'),
-              label: 'Switch vault',
-              detail: 'Open the command palette vault switcher for local and remote vaults.'
-            }
-          ]
-        : []),
-      {
-        keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderQuickCapture'),
-        label: 'Quick capture',
-        detail: 'Open the floating capture window.'
-      },
-      ...(keepRunningInTray
-        ? [
-            {
-              keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderHideToTray'),
-              label: 'Hide to tray',
-              detail: 'Hide this window. ZenNotes keeps running, and its tray icon brings the window back.'
-            }
-          ]
-        : []),
-      {
-        keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderTemplatePicker'),
-        label: 'New from template',
-        detail: 'Create a note from a built-in or custom template.'
-      },
-      {
-        keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderInsertTemplate'),
-        label: 'Insert template into note',
-        detail: 'Render a template into the current note.'
-      },
-      {
-        keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderDailyNote'),
-        label: "Today's daily note",
-        detail: 'Open or create the daily note for today.'
-      },
-      {
-        keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderWeeklyNote'),
-        label: "This week's note",
-        detail: 'Open or create the weekly note for this week.'
-      },
-      {
-        keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderMonthlyNote'),
-        label: "This month's note",
-        detail: 'Open or create the monthly note for this month.'
-      },
-      ...(calendarToggleAvailable
-        ? [
-            {
-              keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderCalendar'),
-              label: 'Toggle calendar',
-              detail: 'Show or hide the calendar for the active daily/weekly note.'
-            }
-          ]
-        : [])
-    ]
-    if (whichKeyState.allowEditorActions) {
-      items.push({
-        keyLabel: getKeymapDisplay(keymapOverrides, 'vim.leaderNoteActions'),
-        label: 'Note actions',
-        detail: 'Open the note-local leader group. `f` formats the current note.'
+  const getLeaderCtx = useCallback(
+    (allowEditorActions: boolean) => {
+      const s = useStore.getState()
+      return buildWhichKeyContext(allowEditorActions, {
+        atlasEnabled: s.atlasEnabled,
+        workflowsEnabled: s.workflowsEnabled,
+        cloudConflictsWaiting,
+        cloudVaultRemoved,
+        canSwitchVaults,
+        keepRunningInTray: useTrayStore.getState().keepRunningInTray,
+        calendarToggleAvailable: isCalendarToggleAvailable(s.vaultSettings, s.activeNote),
       })
+    },
+    [calendarToggleAvailable, canSwitchVaults, cloudConflictsWaiting, cloudVaultRemoved, keepRunningInTray],
+  )
+
+  const activeWhichKey = (() => {
+    if (!whichKeyState) return null
+    const ctx = getLeaderCtx(whichKeyState.allowEditorActions)
+    const root = buildLeaderTrie(getKeymapDefinitions(), keymapOverrides, ctx)
+    const { node, trail } = resolveLeaderNode(root, whichKeyState.path)
+    const items: WhichKeyItem[] = node.children.map((child) => ({
+      keyLabel: child.keyLabel,
+      label: child.label,
+      detail: child.detail,
+      isGroup: child.isGroup,
+    }))
+    return {
+      prefix: trail.map((t) => t.keyLabel).filter(Boolean).join(' '),
+      title: node.groupLabel || node.label,
+      breadcrumbs: trail.map((t) => (t.isGroup && t.id !== 'vim.leaderPrefix' ? `+${t.groupLabel || t.label}` : t.groupLabel || t.label)),
+      canGoBack: trail.length > 1,
+      items,
     }
-    return items
-    // An unbound leader action has no key to press, so it leaves the hints.
-  })().filter((item) => !!item.keyLabel)
+  })()
 
   useEffect(() => {
     if (vimMode) return
@@ -470,7 +416,7 @@ export function VimNav(): JSX.Element | null {
     const handler = (e: KeyboardEvent): void => {
       const rawTarget = e.target instanceof HTMLElement ? e.target : null
       if (rawTarget?.closest('.xterm')) return
-      if (rawTarget?.closest('[data-mermaid-editor], .mw-popover, .mw-popover-panel, [data-asset-lightbox]')) return
+      if (rawTarget?.closest(HARD_BLOCKED_SURFACES)) return
       const state = useStore.getState()
       const overrides = state.keymapOverrides
       // An unbound prefix has no token. The empty string never equals a token
@@ -527,7 +473,36 @@ export function VimNav(): JSX.Element | null {
       if (target?.closest('[data-selection-toolbar]')) return
 
       if (tryHandleNormalChords(e, target, state)) return
-      if (target?.closest('.zn-chat, .zn-composer, .session-messages')) return
+      const activeView = resolveActiveEditorView(target, state.editorViewRef)
+      const tok = sequenceTokenFromEvent(e)
+      const gTabStartTokens = [
+        getSequenceTokens(overrides, 'vim.tabNext')[0],
+        getSequenceTokens(overrides, 'vim.tabPrevious')[0],
+      ].filter(Boolean)
+      const isGlobalPrefix =
+        leaderActive.current ||
+        ctrlWPending.current ||
+        gTabPending.current ||
+        tok === leaderToken ||
+        tok === panePrefixToken ||
+        (!!tok && gTabStartTokens.includes(tok))
+
+      const composerEl = target?.closest<HTMLElement>('.zn-composer .cm-editor') ?? null
+      if (composerEl) {
+        const compView = EditorView.findFromDOM(composerEl)
+        if (
+          !isGlobalPrefix ||
+          isEditorInsertMode(compView, state.vimMode) ||
+          isEditorVisualMode(compView, state.vimMode) ||
+          isVimAwaitingArgument(compView) ||
+          (compView && completionStatus(compView.state) === 'active') ||
+          document.querySelector('.cm-tooltip-autocomplete, .zn-chat-completions')
+        ) {
+          return
+        }
+      } else if (target?.closest('.zn-chat, .session-messages') && !isGlobalPrefix) {
+        return
+      }
       // The home view owns its own roving-focus navigation (↑/↓/j/k/Enter), but
       // it does not handle the leader key — so the leader (and any pending leader
       // sequence) must fall through to VimNav, or Space-as-leader is swallowed
@@ -535,18 +510,24 @@ export function VimNav(): JSX.Element | null {
       if (
         shouldYieldToHomeNav(
           target,
-          sequenceTokenFromEvent(e) === leaderToken,
-          !!leaderPending.current
+          tok === leaderToken,
+          leaderActive.current
         )
       ) {
         return
       }
-      // Yield to any surface that runs its own keyboard. See
-      // SELF_KEYED_SURFACES for the list and why it is one list.
+      // Layer 1/2: surfaces in SELF_KEYED_SURFACES only yield for Ctrl+W;
+      // GLOBAL_PREFIX_PASSTHROUGH_SURFACES yield for Space, Ctrl+W, and gt/gT.
       if (
         target?.closest(SELF_KEYED_SURFACES) &&
         !ctrlWPending.current &&
-        sequenceTokenFromEvent(e) !== panePrefixToken
+        tok !== panePrefixToken
+      ) {
+        return
+      }
+      if (
+        target?.closest(GLOBAL_PREFIX_PASSTHROUGH_SURFACES) &&
+        !isGlobalPrefix
       ) {
         return
       }
@@ -557,44 +538,37 @@ export function VimNav(): JSX.Element | null {
       if (target?.closest('.cm-table-cell')?.getAttribute('contenteditable') === 'true') {
         return
       }
-      // CodeMirror's editor surface is contenteditable; keep global
-      // hint/navigation bindings working there. Only skip other
-      // unrelated contenteditable widgets.
+      // CodeMirror's editor surface (main note, ProjectFileTab, CodeEditorCore,
+      // ProjectDiffTab, ReadonlySource) is contenteditable; keep global
+      // hint/navigation bindings working there via EditorView.findFromDOM.
       if (
         target?.isContentEditable &&
-        (!state.editorViewRef || !state.editorViewRef.dom.contains(target))
+        (!activeView || !activeView.dom.contains(target))
       ) {
         return
       }
-      // #285: when focus is inside the calendar panel, stand down so it owns its
-      // keys (h/j/k/l + arrows for day navigation, Escape to leave) via its own
-      // focus-gated capture handler. We don't consume the event, so the panel's
-      // handler (and any global app shortcut) still sees it.
-      // #374: EXCEPT the pane prefix (Ctrl+W) and its pending direction — mirror
-      // the database-grid hand-off above — so Vim pane navigation still works
-      // from the calendar (Ctrl+W h/j/k/l) instead of forcing a mouse click.
+      // #285: when focus is inside the calendar panel, allow global prefixes
+      // (Space leader, Ctrl+W pane nav) while letting day/task keys stay local.
       const calendarPanelEl = document.querySelector('[data-calendar-panel]')
       if (
         calendarPanelEl &&
         target &&
         calendarPanelEl.contains(target) &&
+        !leaderActive.current &&
+        tok !== leaderToken &&
         !ctrlWPending.current &&
-        sequenceTokenFromEvent(e) !== panePrefixToken
+        tok !== panePrefixToken
       ) {
         return
       }
-      // #309: In an Excalidraw canvas, hold-Space pans (the Hand tool). Don't
-      // swallow the Space keydown as the leader — let it reach Excalidraw so
-      // panning works, and arm the leader only on a quick TAP (see the keyup
-      // handler). Record the press time here and yield; other keys fall through
-      // to normal routing. Skip while a leader sequence is already pending so its
-      // follow-up key still routes as a leader command.
+      // #309: In pan-capable canvases (Excalidraw / CanvasView), hold-Space pans.
+      // Let Space keydown through and arm the leader only on a quick tap (< 250ms).
       if (
-        sequenceTokenFromEvent(e) === leaderToken &&
-        !leaderPending.current &&
-        target?.closest(EXCALIDRAW_SURFACE)
+        tok === leaderToken &&
+        !leaderActive.current &&
+        target?.closest(SPACE_PAN_SURFACES)
       ) {
-        if (!e.repeat) excalidrawSpaceDownAt.current = Date.now()
+        if (!e.repeat) spacePanDownAt.current = Date.now()
         return
       }
       const previewEl = getPreviewScrollElement()
@@ -699,8 +673,8 @@ export function VimNav(): JSX.Element | null {
         !!target?.closest(GLOBAL_VIM_PASSTHROUGH_SURFACES) ||
         !!target?.closest('[data-project-file-tab], [data-code-editor-core]')
       if (
-        !leaderPending.current &&
-        !isEditorFocused(state.editorViewRef) &&
+        !leaderActive.current &&
+        !isEditorFocused(activeView) &&
         !atlasOwnsBrackets &&
         !bracketsOwnedBySurface
       ) {
@@ -957,42 +931,36 @@ export function VimNav(): JSX.Element | null {
       // second leader press, which cancels the armed leader so <leader>h and the
       // rest silently do nothing. Swallow the repeat and keep the leader armed.
       // (Mirrors the !e.repeat guard on the Excalidraw arm path.)
-      if (e.repeat && leaderPending.current && sequenceTokenFromEvent(e) === leaderToken) {
+      if (e.repeat && leaderActive.current && tok === leaderToken) {
         e.preventDefault()
         e.stopImmediatePropagation()
         return
       }
 
-      // Cancel a pending leader sequence on Escape.
-      if (leaderPending.current && e.key === 'Escape') {
+      // Cancel a pending leader sequence on Escape, or step back one level on Backspace.
+      if (leaderActive.current && e.key === 'Escape') {
         e.preventDefault()
         e.stopImmediatePropagation()
         resetLeader()
         return
       }
-      // A second press of the leader key is NOT cancelled here: it falls through
-      // to the pending-sequence blocks below so a <leader><leader> binding can
-      // fire when the leader is also the second key (e.g. Space Space). (#338)
-      // Remember that a leader was pending — an UNBOUND second leader press
-      // reaches the arm logic below, where it must dismiss the which-key rather
-      // than arm a fresh one.
-      const leaderWasPending = !!leaderPending.current
-      // ------- Tasks / Tag view active → defer to its own window handler
-      // Both panels install capture-phase window keydowns that handle
-      // j/k/gg/G/Enter/x/Esc/etc. themselves, so we bail and let them — with
-      // one exception: leader input. The leader (Space) and any in-progress
-      // leader sequence fall through to the leader logic below so <leader>h
-      // (hint mode) and every other leader command work in these panels too.
-      // VimNav consumes the leader keypress before TasksView sees it, so the
-      // leader no longer collides with Space-to-toggle. (#151)
+      if (leaderActive.current && e.key === 'Backspace') {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        if (leaderPath.current.length > 0) {
+          const nextPath = leaderPath.current.slice(0, -1)
+          const allowNote =
+            isEditorFocused(state.editorViewRef) &&
+            !isEditorInsertMode(state.editorViewRef, state.vimMode)
+          armLeader(nextPath, allowNote)
+        } else {
+          resetLeader()
+        }
+        return
+      }
+      const leaderWasPending = leaderActive.current
       const panelViewActive =
         isTasksViewActive(state) || isTagsViewActive(state) || isAtlasViewActive(state)
-      // Only defer while that view actually holds keyboard focus. After pane
-      // navigation moves focus to another panel (e.g. Ctrl+W h → sidebar), the
-      // Tasks/Tags tab is still "active" but focusedPanel is no longer
-      // 'tasks'/'tags' — so we must NOT bail here, or the target panel's keys
-      // (sidebar j/k) would be handled by nobody (the view now releases them
-      // too). A null panel means "no explicit focus yet", so keep deferring. (#412)
       const panelViewFocused =
         state.focusedPanel == null ||
         state.focusedPanel === 'tasks' ||
@@ -1001,280 +969,214 @@ export function VimNav(): JSX.Element | null {
       if (
         panelViewActive &&
         panelViewFocused &&
-        !leaderPending.current &&
-        sequenceTokenFromEvent(e) !== leaderToken
+        !leaderActive.current &&
+        tok !== leaderToken
       ) {
         return
       }
-      // The Unresolved Links view stands where the editor would, so it holds
-      // the keyboard whenever the editor panel does, through its own
-      // capture handler. The leader still reaches the logic below.
       if (
         isUnresolvedLinksViewActive(state) &&
         (state.focusedPanel == null || state.focusedPanel === 'editor') &&
-        !leaderPending.current &&
-        sequenceTokenFromEvent(e) !== leaderToken
+        !leaderActive.current &&
+        tok !== leaderToken
       ) {
         return
       }
 
-      // ------- Global leader handling -----------------------------------
-      // Runs before per-panel routing so <Space>-prefixed shortcuts work
-      // from any focus context (sidebar, note list, editor, …). Editor-
-      // specific leader chains (leader-l-f for format) still require an
-      // editor in normal mode; the others are purely UI actions.
+      // ------- Global leader handling (trie-driven) ----------------------
       const editorNormalMode =
+        isEditorFocused(activeView) &&
+        !isEditorInsertMode(activeView, state.vimMode)
+      const noteEditorNormalMode =
         isEditorFocused(state.editorViewRef) &&
         !isEditorInsertMode(state.editorViewRef, state.vimMode)
       const editorInsertMode =
-        isEditorFocused(state.editorViewRef) &&
-        isEditorInsertMode(state.editorViewRef, state.vimMode)
+        isEditorFocused(activeView) &&
+        isEditorInsertMode(activeView, state.vimMode)
 
-      if (leaderPending.current === 'leader') {
-        if (matchesSequenceToken(e, overrides, 'vim.leaderSearchGroup')) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          armLeader('leader-s', editorNormalMode)
-          return
+      const dispatchLeaderLeaf = (id: KeymapId): void => {
+        const activeChat = currentChat()
+        const workbench = (action: string) =>
+          window.dispatchEvent(new CustomEvent('zen:leader-workbench', { detail: { action } }))
+        const chatAction = (action: string) => {
+          if (activeChat)
+            window.dispatchEvent(
+              new CustomEvent('zen:active-chat-action', { detail: { sessionKey: activeChat, action } }),
+            )
         }
-        if (matchesSequenceToken(e, overrides, 'vim.leaderSearchNotes')) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          resetLeader()
-          state.setSearchOpen(true)
-          return
+        switch (id) {
+          case 'vim.leaderSearchNotes':
+            state.setSearchOpen(true)
+            break
+          case 'vim.leaderSearchVaultText':
+            state.setVaultTextSearchOpen(true)
+            break
+          case 'vim.leaderOpenBuffers':
+            state.setBufferPaletteOpen(true)
+            break
+          case 'vim.leaderAtlas':
+            if (state.atlasEnabled) void state.openAtlasView()
+            break
+          case 'vim.leaderWorkflows':
+            if (state.workflowsEnabled) void state.openWorkflowsView()
+            break
+          case 'vim.leaderCloudConflicts':
+            if (hasPendingCloudReview()) openPendingCloudReview(state.activeNote?.path)
+            else if (hasCloudVaultRemovalNotice()) {
+              requestSettingsTarget('cloud')
+              state.setSettingsOpen(true)
+            }
+            break
+          case 'vim.hintMode':
+            setHint(true)
+            break
+          case 'vim.leaderToggleSidebar':
+            state.toggleSidebar()
+            break
+          case 'vim.leaderNoteOutline':
+            state.setOutlinePaletteOpen(true)
+            break
+          case 'vim.leaderUnresolvedLinks':
+            void state.openUnresolvedLinksView()
+            break
+          case 'vim.leaderSwitchVault':
+            if (canSwitchVaults) state.setCommandPaletteOpen(true, 'vault')
+            break
+          case 'vim.leaderQuickCapture':
+            void window.zen.toggleQuickCapture()
+            break
+          case 'vim.leaderHideToTray':
+            if (useTrayStore.getState().keepRunningInTray) void hideWindowToTray()
+            break
+          case 'vim.leaderTemplatePicker':
+            state.setTemplatePaletteOpen(true)
+            break
+          case 'vim.leaderInsertTemplate':
+            state.openTemplatePaletteForInsert()
+            break
+          case 'vim.leaderDailyNote':
+            void state.openTodayDailyNote()
+            break
+          case 'vim.leaderWeeklyNote':
+            void state.openThisWeekWeeklyNote()
+            break
+          case 'vim.leaderMonthlyNote':
+            void state.openThisMonthMonthlyNote()
+            break
+          case 'vim.leaderCalendar':
+            if (isCalendarToggleAvailable(state.vaultSettings, state.activeNote)) {
+              const wasOpen = document.querySelector('[data-calendar-panel]') !== null
+              window.dispatchEvent(new Event('zen:toggle-calendar'))
+              if (!wasOpen) state.setFocusedPanel('calendar')
+            }
+            break
+          case 'vim.leaderFormatNote':
+            if (noteEditorNormalMode) void state.formatActiveNote()
+            break
+          case 'vim.leaderCopyMarkdown':
+            void state.copyActiveNoteAsMarkdown()
+            break
+          case 'vim.leaderToggleFavorite':
+            void state.toggleFavoriteActiveNote()
+            break
+          case 'vim.leaderTableToDatabase':
+            if (noteEditorNormalMode && state.editorViewRef) void convertTableToDatabase(state.editorViewRef)
+            break
+          case 'vim.leaderNotificationsPopover':
+            workbench('notifications')
+            break
+          case 'vim.leaderApprovals':
+            workbench('approvals')
+            break
+          case 'vim.leaderHome':
+            workbench('home')
+            break
+          case 'vim.leaderProjects':
+            workbench('projects')
+            break
+          case 'vim.leaderSchedule':
+            workbench('schedule')
+            break
+          case 'vim.leaderPipelines':
+            workbench('pipelines')
+            break
+          case 'vim.leaderTerminal':
+            workbench('terminal')
+            break
+          case 'vim.leaderSessionNew':
+            if (window.zen?.getAppInfo().runtime === 'web') {
+              workbench('sessions')
+              requestAnimationFrame(() => window.dispatchEvent(new Event('zen:sessions-new')))
+            }
+            break
+          case 'vim.leaderSessionSidebar':
+            workbench('sessions')
+            break
+          case 'vim.leaderSessionRoster':
+            chatAction('roster')
+            break
+          case 'vim.leaderSessionRefresh':
+            chatAction('refresh')
+            break
+          case 'vim.leaderSessionDock':
+            chatAction('dock')
+            break
+          case 'vim.leaderSessionOverlay':
+            chatAction('overlay')
+            break
+          case 'vim.leaderSessionWidth':
+            chatAction('width')
+            break
+          case 'vim.leaderSessionStop':
+            chatAction('stop')
+            break
+          case 'vim.leaderSessionInvite':
+            chatAction('invite')
+            break
+          case 'vim.leaderSessionKick':
+            chatAction('kick')
+            break
         }
-        if (matchesSequenceToken(e, overrides, 'vim.leaderOpenBuffers')) {
+      }
+
+      if (leaderActive.current) {
+        const allowNote = noteEditorNormalMode
+        const root = buildLeaderTrie(getKeymapDefinitions(), overrides, getLeaderCtx(allowNote))
+        const { node } = resolveLeaderNode(root, leaderPath.current)
+        const match = tok ? node.byToken.get(tok) : undefined
+        if (match) {
           e.preventDefault()
           e.stopImmediatePropagation()
-          resetLeader()
-          state.setBufferPaletteOpen(true)
-          return
-        }
-        // Skipped outright when Workflows is off, so the key falls through as
-        // an unbound leader press instead of arming a dead view.
-        if (state.atlasEnabled && matchesSequenceToken(e, overrides, 'vim.leaderAtlas')) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          resetLeader()
-          void state.openAtlasView()
-          return
-        }
-        if (state.workflowsEnabled && matchesSequenceToken(e, overrides, 'vim.leaderWorkflows')) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          resetLeader()
-          void state.openWorkflowsView()
-          return
-        }
-        // Skipped while nothing waits so the key falls through as an unbound
-        // leader press rather than opening an empty dialog.
-        if (
-          (hasPendingCloudReview() || hasCloudVaultRemovalNotice()) &&
-          matchesSequenceToken(e, overrides, 'vim.leaderCloudConflicts')
-        ) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          resetLeader()
-          if (hasPendingCloudReview()) {
-            openPendingCloudReview(state.activeNote?.path)
+          if (match.isGroup) {
+            armLeader([...leaderPath.current, match.id], allowNote)
           } else {
-            // A Cloud vault that went away is answered in Settings → Cloud,
-            // where the status row's Review goes too.
-            requestSettingsTarget('cloud')
-            state.setSettingsOpen(true)
+            resetLeader()
+            dispatchLeaderLeaf(match.id)
           }
           return
         }
-        if (matchesSequenceToken(e, overrides, 'vim.hintMode')) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          resetLeader()
-          setHint(true)
-          return
-        }
-        if (matchesSequenceToken(e, overrides, 'vim.leaderToggleSidebar')) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          resetLeader()
-          state.toggleSidebar()
-          return
-        }
-        if (matchesSequenceToken(e, overrides, 'vim.leaderNoteOutline')) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          resetLeader()
-          state.setOutlinePaletteOpen(true)
-          return
-        }
-        if (matchesSequenceToken(e, overrides, 'vim.leaderUnresolvedLinks')) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          resetLeader()
-          void state.openUnresolvedLinksView()
-          return
-        }
-        if (canSwitchVaults && matchesSequenceToken(e, overrides, 'vim.leaderSwitchVault')) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          resetLeader()
-          state.setCommandPaletteOpen(true, 'vault')
-          return
-        }
-        if (matchesSequenceToken(e, overrides, 'vim.leaderNoteActions') && editorNormalMode) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          armLeader('leader-l', true)
-          return
-        }
-        if (matchesSequenceToken(e, overrides, 'vim.leaderQuickCapture')) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          resetLeader()
-          void window.zen.toggleQuickCapture()
-          return
-        }
-        if (
-          useTrayStore.getState().keepRunningInTray &&
-          matchesSequenceToken(e, overrides, 'vim.leaderHideToTray')
-        ) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          resetLeader()
-          void hideWindowToTray()
-          return
-        }
-        if (matchesSequenceToken(e, overrides, 'vim.leaderTemplatePicker')) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          resetLeader()
-          state.setTemplatePaletteOpen(true)
-          return
-        }
-        if (matchesSequenceToken(e, overrides, 'vim.leaderInsertTemplate')) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          resetLeader()
-          state.openTemplatePaletteForInsert()
-          return
-        }
-        if (matchesSequenceToken(e, overrides, 'vim.leaderDailyNote')) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          resetLeader()
-          void state.openTodayDailyNote()
-          return
-        }
-        if (matchesSequenceToken(e, overrides, 'vim.leaderWeeklyNote')) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          resetLeader()
-          void state.openThisWeekWeeklyNote()
-          return
-        }
-        if (matchesSequenceToken(e, overrides, 'vim.leaderMonthlyNote')) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          resetLeader()
-          void state.openThisMonthMonthlyNote()
-          return
-        }
-        if (matchesSequenceToken(e, overrides, 'vim.leaderCalendar')) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          resetLeader()
-          // The calendar can't render without a note in the pane (Tasks/Tags,
-          // Quick Notes), so pressing it there just dismisses the leader hint
-          // rather than silently doing nothing or leaking to another binding. (#413)
-          if (isCalendarToggleAvailable(state.vaultSettings, state.activeNote)) {
-            // If the calendar is opening (not already shown), move focus into it
-            // once it mounts — the CalendarPanel focuses itself when it sees
-            // focusedPanel === 'calendar'. If it's closing, leave focus alone. (#285)
-            const wasOpen = document.querySelector('[data-calendar-panel]') !== null
-            window.dispatchEvent(new Event('zen:toggle-calendar'))
-            if (!wasOpen) state.setFocusedPanel('calendar')
-          }
-          return
-        }
-        // Any other key cancels leader and falls through to normal routing.
         resetLeader()
       }
 
-      if (leaderPending.current === 'leader-l') {
-        if (matchesSequenceToken(e, overrides, 'vim.leaderFormatNote') && editorNormalMode) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          resetLeader()
-          void state.formatActiveNote()
-          return
-        }
-        if (matchesSequenceToken(e, overrides, 'vim.leaderCopyMarkdown')) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          resetLeader()
-          void state.copyActiveNoteAsMarkdown()
-          return
-        }
-        if (matchesSequenceToken(e, overrides, 'vim.leaderToggleFavorite')) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          resetLeader()
-          void state.toggleFavoriteActiveNote()
-          return
-        }
-        if (matchesSequenceToken(e, overrides, 'vim.leaderTableToDatabase') && editorNormalMode) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          resetLeader()
-          if (state.editorViewRef) void convertTableToDatabase(state.editorViewRef)
-          return
-        }
-        resetLeader()
-      }
-
-      if (leaderPending.current === 'leader-s') {
-        if (matchesSequenceToken(e, overrides, 'vim.leaderSearchVaultText')) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          resetLeader()
-          state.setVaultTextSearchOpen(true)
-          return
-        }
-        resetLeader()
-      }
-
-      // In the tasks/tags panels, only leader input is handled above; hand
-      // every other key (including a just-reset leader sequence) back to the
-      // panel's own capture handler — but only while that view actually holds
-      // keyboard focus. Once pane navigation moves focus to another panel
-      // (e.g. Ctrl+W h → sidebar), fall through so the sidebar/etc. handlers
-      // below run instead of the keys going to nobody. (#151, #412)
-      if (panelViewActive && panelViewFocused && sequenceTokenFromEvent(e) !== leaderToken) {
+      if (panelViewActive && panelViewFocused && tok !== leaderToken) {
         return
       }
 
-      // #338: an unbound second leader press — a leader sequence was pending and
-      // no binding above consumed this key — dismisses the pending which-key
-      // rather than arming a new one. (A <leader><leader> binding is handled by
-      // the pending-sequence blocks above, which return before reaching here.)
-      if (leaderWasPending && sequenceTokenFromEvent(e) === leaderToken) {
+      if (leaderWasPending && tok === leaderToken) {
         e.preventDefault()
         e.stopImmediatePropagation()
         return
       }
       if (
-        sequenceTokenFromEvent(e) === leaderToken &&
+        tok === leaderToken &&
         !editorInsertMode &&
-        // While Vim is mid-command in the focused editor (e.g. after f/t/r or an
-        // operator), Space is the command's argument (r<Space>, f<Space>), not
-        // the leader — let it fall through to codemirror-vim. (#147)
-        !(isEditorFocused(state.editorViewRef) && isVimAwaitingArgument(state.editorViewRef))
+        !(isEditorFocused(activeView) && isVimAwaitingArgument(activeView))
       ) {
         const tag = (e.target as HTMLElement | null)?.tagName
-        if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
           e.preventDefault()
           e.stopImmediatePropagation()
-          armLeader('leader', editorNormalMode)
+          armLeader([], noteEditorNormalMode || editorNormalMode)
           return
         }
       }
@@ -1297,10 +1199,10 @@ export function VimNav(): JSX.Element | null {
         if (
           wantsHalf &&
           previewEl &&
-          !leaderPending.current &&
+          !leaderActive.current &&
           !editorInsertMode &&
-          !isEditorFocused(state.editorViewRef) &&
-          !target?.closest(GLOBAL_VIM_PASSTHROUGH_SURFACES)
+          !isEditorFocused(activeView) &&
+          !target?.closest(GLOBAL_PREFIX_PASSTHROUGH_SURFACES)
         ) {
           const tag = (e.target as HTMLElement | null)?.tagName
           if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
@@ -1479,22 +1381,20 @@ export function VimNav(): JSX.Element | null {
 
     }
 
-    // #309: arm the leader on a quick Space TAP inside an Excalidraw canvas. The
-    // keydown was let through (above) so hold-Space pans; a fast release (under
-    // the tap window) means the user tapped rather than held, so enter leader
-    // mode. A longer hold was a pan and arms nothing.
+    // #309: arm the leader on a quick Space TAP inside a pan-capable canvas
+    // (Excalidraw / CanvasView). Hold-Space pans; a release under 250ms opens which-key.
     const onKeyUp = (e: KeyboardEvent): void => {
-      if (excalidrawSpaceDownAt.current == null) return
+      if (spacePanDownAt.current == null) return
       const leaderToken =
         getSequenceTokens(useStore.getState().keymapOverrides, 'vim.leaderPrefix')[0] ??
         UNBOUND_BINDING
       if (sequenceTokenFromEvent(e) !== leaderToken) return
-      const downAt = excalidrawSpaceDownAt.current
-      excalidrawSpaceDownAt.current = null
+      const downAt = spacePanDownAt.current
+      spacePanDownAt.current = null
       const target = e.target instanceof HTMLElement ? e.target : null
-      if (!target?.closest(EXCALIDRAW_SURFACE)) return
-      if (Date.now() - downAt < EXCALIDRAW_LEADER_TAP_MS) {
-        armLeader('leader', false)
+      if (!target?.closest(SPACE_PAN_SURFACES)) return
+      if (Date.now() - downAt < SPACE_LEADER_TAP_MS) {
+        armLeader([], false)
       }
     }
 
@@ -1511,6 +1411,7 @@ export function VimNav(): JSX.Element | null {
     }
   }, [
     armLeader,
+    getLeaderCtx,
     jumpNoteHistory,
     resetLeader,
     setHint,
@@ -1540,7 +1441,7 @@ export function VimNav(): JSX.Element | null {
     if (e.isComposing || e.keyCode === 229) return false
     if (document.querySelector('.cm-tooltip-autocomplete, .zn-chat-completions')) return false
     if (target?.closest('.cm-table-cell')?.getAttribute('contenteditable') === 'true') return false
-    if (target?.closest(SELF_KEYED_SURFACES) || target?.closest(GLOBAL_VIM_PASSTHROUGH_SURFACES)) return false
+    if (target?.closest(SELF_KEYED_SURFACES) || target?.closest(GLOBAL_PREFIX_PASSTHROUGH_SURFACES)) return false
 
     const chatRoot = target?.closest<HTMLElement>('.zn-chat') ?? null
     const composerEl = target?.closest<HTMLElement>('.zn-composer .cm-editor') ?? null
@@ -1606,7 +1507,7 @@ export function VimNav(): JSX.Element | null {
     }
 
     const tabDelta =
-      !leaderPending.current &&
+      !leaderActive.current &&
       !ctrlWPending.current &&
       !gTabPending.current &&
       !previousBufferPending.current &&
@@ -2743,28 +2644,20 @@ export function VimNav(): JSX.Element | null {
     return <HintOverlay onActivate={exitHints} onCancel={cancelHints} />
   }
 
-  if (whichKeyHintsEnabled && whichKeyState) {
+  if (whichKeyHintsEnabled && activeWhichKey) {
     const leaderDisplay = getKeymapDisplay(keymapOverrides, 'vim.leaderPrefix')
-    const noteActionsDisplay = getKeymapDisplay(keymapOverrides, 'vim.leaderNoteActions')
-    const searchGroupDisplay = getKeymapDisplay(keymapOverrides, 'vim.leaderSearchGroup')
-    const subPrefix =
-      whichKeyState.stage === 'leader-s' ? searchGroupDisplay : noteActionsDisplay
     return (
       <WhichKeyOverlay
-        prefix={whichKeyState.stage === 'leader' ? leaderDisplay : `${leaderDisplay} ${subPrefix}`}
-        title={
-          whichKeyState.stage === 'leader'
-            ? 'Leader'
-            : whichKeyState.stage === 'leader-s'
-              ? 'Leader · Search'
-              : 'Leader · Note Actions'
-        }
+        prefix={activeWhichKey.prefix || leaderDisplay}
+        title={activeWhichKey.title}
+        breadcrumbs={activeWhichKey.breadcrumbs}
+        canGoBack={activeWhichKey.canGoBack}
         detail={
           stickyWhichKeyHints
             ? `Press a key to continue. Press ${leaderDisplay} again or Esc to close.`
             : 'Press a key to continue or Esc to cancel.'
         }
-        items={whichKeyItems}
+        items={activeWhichKey.items}
       />
     )
   }

@@ -291,6 +291,7 @@ export function ExcalidrawView({ path, external }: { path: string; external?: Ex
         window.addEventListener('pointercancel', cancel)
       }}
       data-excalidraw-view
+      data-space-pan-surface=""
       onMouseDownCapture={() => setFocusedPanel('editor')}
       onFocusCapture={() => setFocusedPanel('editor')}
     >

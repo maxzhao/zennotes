@@ -647,6 +647,8 @@ export class SessionChannel {
   private stopForeground?: () => void
   private lastResume = -Infinity
   private lastActivity = 0
+  private hydratedSeq: number | null = null
+  private hydratedIdle = false
   private socket?: WebSocket
   private controller?: AbortController
   private retry?: number
@@ -752,6 +754,8 @@ export class SessionChannel {
       p.reject(Error(tr('sessions.disconnectedCheckSessionAndRetry')))
     }
     this.pending.clear()
+    this.hydratedSeq = null
+    this.hydratedIdle = false
   }
   private resume = (now: number, hiddenMs: number) => {
     const { session, sending, refreshing, network } = this.state.getState()
@@ -1038,14 +1042,29 @@ export class SessionChannel {
       return
     }
     if (frame.type === 'session.hydrated') {
+      this.hydratedSeq = typeof frame.seq === 'number' && Number.isFinite(frame.seq) ? frame.seq : null
+      const stateExec = frame.executionState ?? frame.meta?.execution_state ?? this.state.getState().session?.execution_state
+      this.hydratedIdle = stateExec === 'idle'
       this.finishRefresh()
       this.failures = 0
       for (const call of list(frame.pendingClientTools))
         if (call.targetClientId === clientId()) this.invoke(call)
+    } else if (
+      this.hydratedSeq !== null &&
+      typeof frame.seq === 'number' &&
+      frame.seq <= this.hydratedSeq &&
+      (this.state.getState().session?.execution_state === 'idle' ||
+        (this.hydratedIdle && !this.state.getState().running)) &&
+      (frame.type === 'stream.delta' ||
+        frame.type === 'activity.tool_upsert' ||
+        frame.type === 'subagent.activity')
+    ) {
+      return
     }
     if (frame.type === 'session.meta_updated' || frame.type === 'session.hydrated') {
       const meta = frame.type === 'session.hydrated' ? {
         ...frame.meta,
+        ...(frame.executionState ? { execution_state: frame.executionState } : {}),
         meeting_icon: frame.group?.meetingIcon ?? frame.meta?.meeting_icon,
         meeting_type: frame.group?.meetingType ?? frame.meta?.meeting_type,
         handoff_generation: frame.handoffGeneration ?? frame.meta?.handoff_generation,
