@@ -1,8 +1,6 @@
 import { MeetingIcon } from '../sessions/SessionIndicator'
-import type { PipelineDetailDTO } from '@zennotes/bridge-contract/pipelines'
 import { useGanttViewport } from './use-gantt-viewport'
 import { usePaneScroll } from '../../lib/use-tab-scroll-memory'
-import { PipelineLanes } from './PipelineLanes'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   addDaysIso,
@@ -49,10 +47,8 @@ export function ganttRange(zoom: GanttZoom, anchor: string, weekStart: number): 
 }
 
 interface GanttProps {
-  inspect?:(phase:string,slice?:string)=>void
   anchor: string
   navigation: number
-  pipeline?: PipelineDetailDTO
   busy?: import('@shared/schedule').ScheduleBusyBlock[]
   zoom: GanttZoom
   from: string
@@ -73,7 +69,7 @@ const PRIORITY_DOT: Record<string, string> = {
   low: 'bg-ink-400'
 }
 
-export function ScheduleGantt({ inspect, anchor, navigation, pipeline, busy, zoom, from, to, today, snapshot, openMeeting, openPath, moveTask, toggleChecklist }: GanttProps): JSX.Element {
+export function ScheduleGantt({ anchor, navigation, busy, zoom, from, to, today, snapshot, openMeeting, openPath, moveTask, toggleChecklist }: GanttProps): JSX.Element {
   const { scrollRef, dayPx, scale, zoomBy, minScale, maxScale, panning, panHandlers } = useGanttViewport(DAY_PX[zoom], LEFT, from, anchor, navigation)
   usePaneScroll(scrollRef, 'gantt')
   const days = diffDaysIso(from, to) + 1
@@ -283,7 +279,7 @@ export function ScheduleGantt({ inspect, anchor, navigation, pipeline, busy, zoo
       <div style={{ width: LEFT + width }} className="relative">
         <div className="sticky top-0 z-30 flex border-b border-paper-300 bg-paper-100">
           <div className="sticky left-0 z-10 flex shrink-0 items-end border-r border-paper-300 bg-paper-100 px-3 pb-1 text-xs font-semibold text-ink-600" style={{ width: LEFT }}>
-            {pipeline ? '阶段 / 切片' : '任务（'+(snapshot.tag || '—')+'）'}
+            {'任务（'+(snapshot.tag || '—')+'）'}
           </div>
           <div className="relative shrink-0" style={{ width, height: 44 }}>
             {months.map((month) => (
@@ -340,8 +336,7 @@ export function ScheduleGantt({ inspect, anchor, navigation, pipeline, busy, zoo
             const pos = (d: Date) => x(isoDateLocal(d)) + (d.getHours() + d.getMinutes() / 60) / 24 * dayPx
             return <span key={i} title={block.project_name || '忙碌'} className="absolute top-1 h-4 rounded bg-warning/55" style={{ left: pos(start), width: Math.max(2, pos(end)-pos(start)) }} />
           })}</div></div>}
-        {pipeline && <PipelineLanes inspect={inspect} key={pipeline.slug} pipeline={pipeline} from={from} to={to} today={today} dayPx={dayPx} labelWidth={LEFT} openPath={openPath} />}
-        {!pipeline && <div ref={bodyRef} className="relative">
+        <div ref={bodyRef} className="relative">
           <div aria-hidden className="pointer-events-none absolute inset-y-0" style={{ left: LEFT, width }}>
             {ticks.map((tick) =>
               tick.weekend && zoom !== 'quarter' ? (
@@ -373,7 +368,7 @@ export function ScheduleGantt({ inspect, anchor, navigation, pipeline, busy, zoo
           </div>
           {undatedOpen && undated.map((task) => renderRow(task, true))}
           <DependencyArrows edges={edges} snapshot={snapshot} rowTops={rowTops} x={x} dayPx={dayPx} height={bodyHeight} />
-        </div>}
+        </div>
       </div>
       {dropGhost && (
         <div className="pointer-events-none fixed z-50 rounded bg-accent px-2 py-1 text-xs text-white shadow-lg" style={{ left: dropGhost.x + 10, top: dropGhost.y + 8 }}>

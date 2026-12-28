@@ -48,6 +48,49 @@ export function replaceExtensionHash(hash: string) {
   window.dispatchEvent(new Event(SEARCH_CHANGED))
 }
 
+export function extensionTabBasePath(path: string | null | undefined): string | null {
+  const parsed = parseExtensionTab(path ?? null)
+  if (!parsed) return null
+  return `ext:${parsed.global ? 'global:' : ''}${parsed.name}/${parsed.view}`
+}
+
+const workbenchExtensionViewIds = new Set<string>()
+
+export function setWorkbenchExtensionViewIds(ids: Iterable<string>): void {
+  workbenchExtensionViewIds.clear()
+  for (const id of ids) workbenchExtensionViewIds.add(id)
+}
+
+export function isWorkbenchExtensionTabPath(path: string | null | undefined): boolean {
+  const parsed = parseExtensionTab(path ?? null)
+  if (!parsed || parsed.global) return false
+  return workbenchExtensionViewIds.has(`ext:${parsed.name}/${parsed.view}`)
+}
+
+export function replaceExtensionTabInLeaf<
+  T extends { tabs: string[]; pinnedTabs: string[]; activeTab: string | null; previewTab?: string | null },
+>(leaf: T, nextPath: string, promotePreview = false): T | null {
+  const base = extensionTabBasePath(nextPath)
+  if (!base) return null
+  const existing = leaf.tabs.find((t) => extensionTabBasePath(t) === base)
+  if (!existing) return null
+  const nextPreview =
+    leaf.previewTab === existing ? (promotePreview ? null : nextPath) : leaf.previewTab
+  if (existing === nextPath && leaf.activeTab === nextPath && leaf.previewTab === nextPreview) {
+    return leaf
+  }
+  if (existing === nextPath) {
+    return { ...leaf, activeTab: nextPath, previewTab: nextPreview }
+  }
+  return {
+    ...leaf,
+    tabs: leaf.tabs.map((t) => (t === existing ? nextPath : t)),
+    pinnedTabs: leaf.pinnedTabs.map((t) => (t === existing ? nextPath : t)),
+    previewTab: nextPreview,
+    activeTab: nextPath,
+  }
+}
+
 export function isExtensionTabPath(path: string | null): boolean {
   return parseExtensionTab(path) !== null
 }

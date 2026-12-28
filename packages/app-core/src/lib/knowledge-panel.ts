@@ -5,6 +5,7 @@ import { isHelpTabPath } from '@shared/help'
 import { isWorkspaceTool } from '@shared/workspace-tools'
 import { SCHEDULE_TAB_PATH } from '@shared/schedule'
 import { isTerminalTabPath } from './project-terminal-state'
+import { isWorkbenchExtensionTabPath } from './extension-path'
 import { webWorkspace } from './web-workspace'
 
 export function isNonKnowledgeTabPath(path: string | null | undefined): boolean {
@@ -13,7 +14,7 @@ export function isNonKnowledgeTabPath(path: string | null | undefined): boolean 
     (path === SCHEDULE_TAB_PATH ||
       isTerminalTabPath(path) ||
       isWorkspaceTool(path) ||
-      path.startsWith('ext:') ||
+      (path.startsWith('ext:') && !isWorkbenchExtensionTabPath(path)) ||
       isHelpTabPath(path))
   )
 }

@@ -22,7 +22,6 @@ import {
 } from 'react'
 import { updateLeaf } from '../lib/pane-layout'
 import { useActivityDrag } from '../lib/use-activity-drag'
-import { PIPELINE_TAB_PATH } from '@shared/workspace-tools'
 import { openApprovals } from './sessions/navigation'
 import { createPortal } from 'react-dom'
 import './supervisor/supervisor.css'
@@ -551,36 +550,6 @@ function TerminalPopover({
   )
 }
 
-function usePipelineDiscovery() {
-  const [available, setAvailable] = useState(false)
-  useEffect(() => {
-    if (!window.zen?.getHostWorkspace || window.zen.getAppInfo().runtime !== 'web') return
-    let revision = 0
-    const read = () => {
-      const current = ++revision
-      void window.zen
-        .getHostWorkspace?.()
-        .then((info) => {
-          if (current === revision) setAvailable(info.has_pipelines === true)
-        })
-        .catch(() => {
-          /* keep the last known state until the next resync */
-        })
-    }
-    read()
-    const off = window.zen.onVaultChange?.((e) => {
-      if (e.scope === 'resync' || e.scope === 'folder' || /(?:^|\/)pipelines(?:\/|$)/.test(e.path)) read()
-    })
-    window.addEventListener('focus', read)
-    return () => {
-      revision++
-      off?.()
-      window.removeEventListener('focus', read)
-    }
-  }, [])
-  return available
-}
-
 export function ActivityBar({
   directorySessions,
   projectName,
@@ -603,7 +572,6 @@ export function ActivityBar({
   const [runningSessions, setRunningSessions] = useState(0)
   const sessionsActive = isWeb ? runningSessions : 0
   const sessionBadgeLabel = formatActivityBadge(sessionsActive)
-  const available = usePipelineDiscovery()
   const terminalConnected = useProjectTerminal((s) => s.connected)
   const terminalTriggerRef = useRef<HTMLButtonElement | null>(null)
   const extensions = useExtensions((s) => s.extensions)
@@ -683,16 +651,6 @@ export function ActivityBar({
       icon: calendarIcon,
     })
   }
-  if (available) {
-    paths.push(PIPELINE_TAB_PATH)
-    all.push({
-      canonicalId: 'builtin:pipelines',
-      action: PIPELINE_TAB_PATH,
-      label: tr('nav.pipelines'),
-      order: 40,
-      icon: <Glyph name="layers" size={iconPx} />,
-    })
-  }
   if (isProjectTerminalSupported())
     all.push({
       canonicalId: 'builtin:terminal',
@@ -730,6 +688,7 @@ export function ActivityBar({
   for (const ext of [...extensions, ...(global ? [] : singletons)]) {
     if (ext.error) continue
     for (const view of ext.views ?? []) {
+      if (view.slot === 'workbench') continue
       const singleton = ext.scope === 'singleton' || (!global && singletons.includes(ext))
       const localPath = `ext:${ext.name}/${view.id}` as const
       const isSidebar = view.slot === 'sidebar' && !singleton && !directorySessions
@@ -803,9 +762,13 @@ export function ActivityBar({
         if (global && typeof window.zen?.getSchedule === 'function')
           controller.toggleActivity(SCHEDULE_TAB_PATH, 'builtin:schedule')
         break
-      case 'pipelines':
-        if (available) controller.toggleActivity(PIPELINE_TAB_PATH, 'builtin:pipelines')
+      case 'pipelines': {
+        const pipeExt = extensions.find(
+          (e) => e.name === 'pipeline-admin' && !e.error && e.views?.some((v) => v.id === 'pipelines'),
+        )
+        if (pipeExt) controller.toggleActivity('ext:pipeline-admin/pipelines')
         break
+      }
       case 'terminal':
         if (isProjectTerminalSupported()) controller.toggleActivity('terminal')
         break

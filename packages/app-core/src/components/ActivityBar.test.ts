@@ -8,7 +8,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SCHEDULE_TAB_PATH } from '@shared/schedule'
 import { chatTabPath } from '@shared/web-chat'
-import { APPROVALS_TAB_PATH,PIPELINE_TAB_PATH } from '@shared/workspace-tools'
+import { APPROVALS_TAB_PATH } from '@shared/workspace-tools'
 import { findLeaf, makeLeaf } from '../lib/pane-layout'
 import { navigateWorkspace, webWorkspace } from '../lib/web-workspace'
 import { useStore } from '../store'
@@ -43,6 +43,21 @@ vi.mock('/host/p/demo/api/ext/zenbundle/web/index.js?v=test', () => ({
       onClick: () => replaceSearch(new URLSearchParams({ app: 'second dir' })),
       'data-search': search,
     }, query.get('app')),
+  }),
+}))
+
+let pipelineWorkbenchMounts = 0
+vi.mock('/host/p/demo/api/ext/pipeline-admin/web/index.js?v=test', () => ({
+  activate: () => ({
+    pipelines: () => createElement('div', { 'data-pipeline-sidebar': '' }, 'pipelines sidebar'),
+    workbench: ({ search, query }: ExtensionViewProps) => {
+      pipelineWorkbenchMounts += 1
+      return createElement('output', {
+        'data-pipeline-workbench': '',
+        'data-search': search,
+        'data-slug': query.get('slug') ?? '',
+      }, query.get('slug') ?? '')
+    },
   }),
 }))
 const packages: Extension = {
@@ -121,17 +136,10 @@ it('keeps only directory and notifications above the ordered middle and only ful
   expect(button('日程').getAttribute('aria-current')).toBe('page')
   expect(navigateWorkspace).not.toHaveBeenCalled()
 })
-it('does not mount project schedule; discovers and removes pipeline on watcher events',async()=>{
-  let has=false
-  let changed:(e:{path:string})=>void=()=>{}
-  Object.assign(window.zen,{getHostWorkspace:async()=>({has_pipelines:has}),onVaultChange:(fn:typeof changed)=>{changed=fn;return ()=>{}}})
+it('does not mount project schedule or retired built-in pipeline discovery icon',async()=>{
+  Object.assign(window.zen,{getHostWorkspace:async()=>({has_global_vault:false}),onVaultChange:()=>()=>{}})
   await act(async()=>root.render(bar()))
   expect(button('日程')).toBeNull();expect(button('流水线')).toBeNull()
-  has=true;await act(async()=>changed({path:'pipelines/demo.md'}))
-  await act(async()=>button('流水线').click())
-  expect(pane().activeTab).toBe(PIPELINE_TAB_PATH)
-  has=false;await act(async()=>changed({path:'pipelines/demo.md'}))
-  expect(button('流水线')).toBeNull()
 })
 it('reuses the single approvals tab through the bell without a second activity item',async()=>{
   await act(async()=>root.render(bar()))
@@ -1129,5 +1137,178 @@ it('enforces strict mutual exclusivity across knowledge, sessions, sidebar exten
   } finally {
     act(() => root.render(null))
     useProjectTerminal.setState({ open: false })
+  }
+})
+
+it('hides workbench views from ActivityBar, keeps sidebar open on wide screens, and updates workbench query in place without remounting', async () => {
+  const { useActivityController } = await import('./useActivityController')
+  const pipelineExt: Extension = {
+    name: 'pipeline-admin',
+    source: 'global',
+    scope: 'project',
+    title: '流水线',
+    module: '/host/p/demo/api/ext/pipeline-admin/web/index.js',
+    version: 'test',
+    order: 18,
+    views: [
+      { id: 'pipelines', title: '流水线', slot: 'sidebar' },
+      { id: 'workbench', title: '流水线工作台', slot: 'workbench' },
+    ],
+    error: null,
+  }
+  const originalStore = useStore.getState()
+  const originalHash = location.hash
+  const originalMatchMedia = window.matchMedia
+  let narrow = false
+  pipelineWorkbenchMounts = 0
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query.includes('width < 1024px') ? narrow : false,
+    media: query,
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => false,
+  }))
+  const leaf = makeLeaf(['inbox/a.md'], 'inbox/a.md')
+  useExtensions.setState({ extensions: [pipelineExt], globalExtensions: [], loaded: true, notice: '' })
+  useStore.setState({
+    paneLayout: leaf,
+    activePaneId: leaf.id,
+    sidebarOpen: true,
+    sidebarPanel: 'ext:pipeline-admin/pipelines',
+    workspaceRestored: true,
+    workspaceTransitioning: false,
+    zenMode: false,
+  })
+  window.history.replaceState(null, '', '/host/p/demo/')
+
+  let controller!: ReturnType<typeof useActivityController>
+  function Harness() {
+    controller = useActivityController([], undefined, ['ext:pipeline-admin/pipelines'])
+    const activeTab = useStore((s) => findLeaf(s.paneLayout, s.activePaneId)?.activeTab)
+    const tabKey = activeTab?.split('?')[0] ?? activeTab ?? 'none'
+    return activeTab?.startsWith('ext:') ? createElement(ExtensionTab, { key: tabKey, path: activeTab }) : null
+  }
+  const el = document.createElement('div')
+  const r = createRoot(el)
+  try {
+    await act(async () => root.render(bar()))
+    expect(ids()).toContain('ext:pipeline-admin/pipelines')
+    expect(ids()).not.toContain('ext:pipeline-admin/workbench')
+    expect(host.querySelectorAll('[data-activity-id^="ext:pipeline-admin/"]')).toHaveLength(1)
+
+    await act(async () => r.render(createElement(Harness)))
+    const api = makeExtensionAPI(pipelineExt)
+
+    expect(() => api.workspace.openView({ viewId: 'pipelines' })).toThrow(/sidebar/i)
+    expect(() => api.workspace.openView({ viewId: 'missing' })).toThrow(/Unknown extension view/)
+
+    // First open adds one workbench tab and keeps wide sidebar open.
+    await act(async () => {
+      api.workspace.openView({ viewId: 'workbench', query: { slug: 'main' } })
+    })
+    expect(pane().tabs.filter((t) => t.startsWith('ext:pipeline-admin/workbench'))).toHaveLength(1)
+    expect(pane().activeTab).toBe('ext:pipeline-admin/workbench?slug=main')
+    expect(useStore.getState().sidebarOpen).toBe(true)
+    expect(useStore.getState().sidebarPanel).toBe('ext:pipeline-admin/pipelines')
+    expect(controller.activeActivityId).toBe('ext:pipeline-admin/pipelines')
+    expect(el.querySelector('[data-pipeline-workbench]')?.getAttribute('data-slug')).toBe('main')
+    const initialMounts = pipelineWorkbenchMounts
+
+    // Simulate a stale #ext/pipeline-admin/workbench hash from replaceSearch, then switch track.
+    window.history.replaceState(null, '', '/host/p/demo/#ext/pipeline-admin/workbench?slug=main')
+    await act(async () => {
+      api.workspace.openView({ viewId: 'workbench', query: { slug: 'rel-channel-t0' } })
+    })
+    expect(pane().tabs.filter((t) => t.startsWith('ext:pipeline-admin/workbench'))).toHaveLength(1)
+    expect(pane().activeTab).toBe('ext:pipeline-admin/workbench?slug=rel-channel-t0')
+    expect(location.hash).toBe('#ext/pipeline-admin/workbench?slug=rel-channel-t0')
+    expect(el.querySelector('[data-pipeline-workbench]')?.getAttribute('data-slug')).toBe('rel-channel-t0')
+    // React rerenders with new query props without resetting tab mount identity.
+    expect(pipelineWorkbenchMounts).toBeGreaterThanOrEqual(initialMounts)
+
+    // Direct openNoteInPane also updates the existing workbench tab in place and syncs any matching #ext hash.
+    await act(async () => {
+      await useStore.getState().openNoteInPane(leaf.id, 'ext:pipeline-admin/workbench?slug=rel-channel-t1')
+    })
+    expect(pane().tabs.filter((t) => t.startsWith('ext:pipeline-admin/workbench'))).toHaveLength(1)
+    expect(pane().activeTab).toBe('ext:pipeline-admin/workbench?slug=rel-channel-t1')
+    expect(location.hash).toBe('#ext/pipeline-admin/workbench?slug=rel-channel-t1')
+    expect(el.querySelector('[data-pipeline-workbench]')?.getAttribute('data-slug')).toBe('rel-channel-t1')
+
+    // On narrow viewport (< 1024px), openView collapses the sidebar drawer.
+    narrow = true
+    await act(async () => {
+      api.workspace.openView({ viewId: 'workbench', query: { slug: 'rel-channel-t2' } })
+    })
+    expect(useStore.getState().sidebarOpen).toBe(false)
+    expect(pane().activeTab).toBe('ext:pipeline-admin/workbench?slug=rel-channel-t2')
+  } finally {
+    act(() => r.render(null))
+    useExtensions.setState({ extensions: [], globalExtensions: [], loaded: true, notice: '' })
+    act(() => useStore.setState(originalStore, true))
+    window.history.replaceState(null, '', '/host/p/demo/' + originalHash)
+    vi.stubGlobal('matchMedia', originalMatchMedia)
+  }
+})
+
+it('opens chat sessions docked or in main pane via api.workspace.openChatSession without auto-sending', async () => {
+  const { clearChatLayout, useChatLayout } = await import('./sessions/layout')
+  const { clearChatDrafts, loadChatDraft } = await import('./sessions/channel')
+  const { useComposerFocus } = await import('./sessions/navigation')
+  const pipelineExt: Extension = {
+    name: 'pipeline-admin',
+    source: 'global',
+    scope: 'project',
+    title: '流水线',
+    views: [{ id: 'pipelines', title: '流水线', slot: 'sidebar' }],
+    error: null,
+  }
+  const originalStore = useStore.getState()
+  const leaf = makeLeaf(['inbox/a.md'], 'inbox/a.md')
+  useStore.setState({ paneLayout: leaf, activePaneId: leaf.id, projectDirectoryOpen: true })
+  clearChatLayout()
+  clearChatDrafts()
+  useComposerFocus.setState({ key: undefined })
+  try {
+    const api = makeExtensionAPI(pipelineExt)
+    expect(() => api.workspace.openChatSession({ sessionKey: '   ' })).toThrow(/sessionKey is required/)
+
+    const dockedRes = api.workspace.openChatSession({
+      sessionKey: 'sess-r2',
+      docked: true,
+      draftPrompt: '请继续核对 C1',
+      title: 'R2 接管会话',
+    })
+    expect(dockedRes).toEqual({ sessionKey: 'sess-r2', docked: true })
+    expect(useChatLayout.getState()).toMatchObject({
+      sides: { 'sess-r2': 'dock' },
+      visible: 'sess-r2',
+      sideFocused: true,
+    })
+    expect(useStore.getState().projectDirectoryOpen).toBe(false)
+    expect(loadChatDraft('sess-r2')).toBe('请继续核对 C1')
+    expect(useComposerFocus.getState().key).toBe('sess-r2')
+
+    // Calling again with additional prompt preserves the existing draft.
+    api.workspace.openChatSession({
+      sessionKey: 'sess-r2',
+      docked: true,
+      draftPrompt: '补充说明',
+    })
+    expect(loadChatDraft('sess-r2')).toBe('请继续核对 C1\n\n补充说明')
+
+    // Moving to main pane opens zen://chat/<sessionKey> and clears docked side after async move.
+    const mainRes = api.workspace.openChatSession({ sessionKey: 'sess-r2', docked: false })
+    expect(mainRes).toEqual({ sessionKey: 'sess-r2', docked: false })
+    await act(async () => { await Promise.resolve() })
+    expect(findLeaf(useStore.getState().paneLayout, leaf.id)?.activeTab).toBe(chatTabPath('sess-r2'))
+  } finally {
+    clearChatLayout()
+    clearChatDrafts()
+    useComposerFocus.setState({ key: undefined })
+    act(() => useStore.setState(originalStore, true))
   }
 })

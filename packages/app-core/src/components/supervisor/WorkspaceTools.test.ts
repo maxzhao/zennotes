@@ -18,7 +18,7 @@ import { useActivityController } from '../useActivityController'
 function TestBell() { return createElement(Notifications, { controller: useActivityController([]) }) }
 import { useStore } from '../../store'
 import { findLeaf, makeLeaf } from '../../lib/pane-layout'
-import {APPROVALS_TAB_PATH, PIPELINE_TAB_PATH, isWorkspaceTool} from '@shared/workspace-tools'
+import {APPROVALS_TAB_PATH, isWorkspaceTool} from '@shared/workspace-tools'
 import {
   getSavedTree,
   openApprovals,
@@ -38,7 +38,7 @@ import {Fragment} from 'react'
 import ApprovalsView from './ApprovalsView'
 type Surface='approvals'|'memory'|'radar'|'sources'|'runs'|'channels'
 import { webWorkspace, navigateWorkspace } from '../../lib/web-workspace'
-import { appendNote, pipelineBase } from './pipelines'
+import { projectApiBase } from './feed'
 
 vi.mock('../../lib/web-workspace', () => ({
   navigateWorkspace: vi.fn(async () => {}),
@@ -206,8 +206,6 @@ const http = vi.fn(async (url: string, init: RequestInit = {}) => {
   if (!init.method && url.split('?')[0].endsWith('/memory/overview'))
     return Response.json({global:agentsDocument,project:url.includes('project_id=a')?{...agentsDocument,chars:600,project_id:'a'}:null,pending_proposals_count:2})
   if (!init.method && url.split('?')[0].endsWith('/overview')) return Response.json(data)
-  if (!init.method && url.endsWith('/maxa/pipelines'))
-    return Response.json({ drift_state: 'aligned', items: [] })
   if (!init.method && url.endsWith('/memory/proposals?status=all'))
     return Response.json({
       items: [
@@ -709,9 +707,9 @@ it('uses the deployment API in single-project mode without needing a slug', asyn
   try {
     Object.assign(webWorkspace, { mode: 'legacy', apiBase: '/single/api', projectId: null })
     data.fleet[0].zennotes_slug = null
-    expect(pipelineBase(data.fleet[0])).toBe('/single/api')
+    expect(projectApiBase(data.fleet[0])).toBe('/single/api')
     await show('runs')
-    expect(http.mock.calls.map(([url]) => url)).toContain('/single/api/maxa/pipelines')
+    expect(http.mock.calls.map(([url]) => url)).not.toContain('/single/api/maxa/pipelines')
   } finally {
     Object.assign(webWorkspace, original)
   }
@@ -996,25 +994,6 @@ it.each([4001, 4002])(
   },
 )
 
-it('appends notes using baseVersion and leaves a 409 for explicit review', async () => {
-  http
-    .mockResolvedValueOnce(Response.json({ version: 'abc', slug: 'demo', human_notes_markdown: 'old' }))
-    .mockResolvedValueOnce(new Response('{}', { status: 409 }))
-  await expect(appendNote('/api', 'demo', 'new')).rejects.toMatchObject({ status: 409 })
-  expect(http).toHaveBeenCalledTimes(2)
-  expect(http.mock.calls[1]).toEqual([
-    '/api/maxa/pipelines/demo',
-    expect.objectContaining({
-      method: 'PATCH',
-      body: JSON.stringify({
-        action: 'update_human_notes',
-        baseVersion: 'abc',
-        human_notes_markdown: 'old\n\nnew',
-      }),
-    }),
-  ])
-})
-
 it.each([true,false])('mounts independent tools read-only (global %s)', async global=>{
   for (const surface of ['approvals','channels','memory','runs','sources'] as const) {
     await show(surface,global)
@@ -1106,8 +1085,7 @@ it('ignores obsolete fragments and reuses a single approvals tab across navigati
    expect(pane().tabs).toEqual([])
    await act(async()=>openApprovals())
    expect(pane().activeTab).toBe(APPROVALS_TAB_PATH)
-   await act(async()=>useStore.getState().openNoteInPane(leaf.id,PIPELINE_TAB_PATH))
-   expect(pane().activeTab).toBe(PIPELINE_TAB_PATH)
+   await act(async()=>useStore.getState().openNoteInPane(leaf.id, 'notes/demo.md'))
    await act(async()=>openApprovals())
    expect(pane().tabs.filter(t=>t===APPROVALS_TAB_PATH)).toHaveLength(1)
   }finally{act(()=>useStore.setState(original,true))}

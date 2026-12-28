@@ -1,5 +1,5 @@
 import type { ApprovalCard, EventFeedTarget, NotificationItem, SupervisorOverview, SupervisorProject } from '@zennotes/bridge-contract/supervisor'
-import { PIPELINE_TAB_PATH } from '@shared/workspace-tools'
+const PIPELINE_WORKBENCH_TAB_PATH = 'ext:pipeline-admin/workbench'
 import { globalExtensionTabPath, replaceExtensionHash } from '../../lib/extension-path'
 import { navigateWorkspace, webWorkspace } from '../../lib/web-workspace'
 import { useExtensions, openExtensionView } from '../ExtensionHost'
@@ -193,6 +193,8 @@ export function openNoticeTarget(
     return
   }
   if (kind === 'pipeline') {
+    const slug = query?.slug && /^[a-z0-9-]+$/.test(query.slug) ? query.slug : ''
+    const targetPath = slug ? `${PIPELINE_WORKBENCH_TAB_PATH}?slug=${slug}` : PIPELINE_WORKBENCH_TAB_PATH
     if (opts.projectId) {
       const { sameWorkspace, crossWorkspaceDestination } = resolveWorkspaceDestination(
         opts.projectId,
@@ -203,7 +205,7 @@ export function openNoticeTarget(
         if (crossWorkspaceDestination) {
           stashPendingWorkspaceJump(crossWorkspaceDestination, {
             kind: 'tab',
-            path: PIPELINE_TAB_PATH,
+            path: targetPath,
           })
           opts.onBeforeNavigate?.()
           void navigateWorkspace(crossWorkspaceDestination)
@@ -214,8 +216,9 @@ export function openNoticeTarget(
         return
       }
     }
+    if (openExtensionTarget('pipeline-admin', 'workbench', slug ? { slug } : query, opts.onBeforeNavigate)) return
     opts.onBeforeNavigate?.()
-    focus(PIPELINE_TAB_PATH)
+    openApprovals('', webWorkspace.scope === 'global')
     return
   }
   if (kind === 'cron') {

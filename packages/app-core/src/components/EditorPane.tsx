@@ -1,7 +1,7 @@
 import { t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../lib/i18n'
 import { ExtensionTab, resolveExtensionTab, useExtensions } from './ExtensionHost'
-import { isExtensionTabPath, parseExtensionTab } from '../lib/extension-path'
+import { extensionTabBasePath, isExtensionTabPath, parseExtensionTab } from '../lib/extension-path'
 import { GrabButton } from '../lib/context-copy'
 import { useEditorContext } from '../lib/context-markdown'
 import { TranslationButton } from './TranslationButton'
@@ -220,7 +220,7 @@ import { useSessionTitles } from './sessions/navigation'
 import { resolveSessionCopyPayload, sessionIdMenuItem } from './sessions/session-id'
 import { showSide, useChatLayout } from './sessions/layout'
 import { Generation, SessionIcon, SessionIndicator } from './sessions/SessionIndicator'
-import { isWorkspaceTool, workspaceToolTitle, PIPELINE_TAB_PATH } from '@shared/workspace-tools'
+import { isWorkspaceTool, workspaceToolTitle } from '@shared/workspace-tools'
 import { csvPathFromDatabaseTab, isDatabaseTabPath, databaseTitleFromTab, databaseTabPath, isDatabaseCsvPath } from '@shared/databases'
 import { isTagsTabPath } from '@shared/tags'
 import { isHelpTabPath } from '@shared/help'
@@ -4873,7 +4873,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
           {content && <VersionConflictBanner path={content.path} />}
           <PaneScrollContext.Provider value={{ paneId, tabPath: activeTab ?? 'zen://home' }}>
           {isExtensionTabPath(activeTab) ? (
-            <ExtensionTab key={activeTab} path={activeTab!} />
+            <ExtensionTab key={extensionTabBasePath(activeTab) ?? activeTab!} path={activeTab!} />
           ) : isWorkflowsTabPath(activeTab) ? (
             <LazyWorkflowsView />
           ) : isAtlasTabPath(activeTab) ? (
@@ -4898,7 +4898,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
             </Suspense>
           ) : isWorkspaceTool(activeTab) ? (
             <Suspense fallback={<div role="status" className="p-4 text-sm">{tr('nav.loadingWorkspace2')}</div>}>
-              {activeTab === PIPELINE_TAB_PATH ? <PipelineView /> : <ApprovalsView />}
+              <ApprovalsView />
             </Suspense>
           ) : isScheduleTabPath(activeTab) ? (
             <LazyScheduleView />
@@ -5175,7 +5175,6 @@ const ProjectFileTab = lazy(() => import('./ProjectFileTab'))
 const ProjectDiffTab = lazy(() => import('./ProjectDiffTab'))
 const SessionTab = lazy(() => import('./sessions/SessionTab'))
 const ProjectTerminalTab = lazy(() => import('./ProjectTerminal'))
-const PipelineView = lazy(() => import('./schedule/PipelineView'))
 const ApprovalsView = lazy(() => import('./supervisor/ApprovalsView'))
 const MermaidFileEditor = lazy(() => import('./mermaid-editor/MermaidFileEditor'))
 

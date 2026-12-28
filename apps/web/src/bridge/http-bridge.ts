@@ -1,5 +1,4 @@
 import { BundleError } from '@zennotes/bridge-contract/bundles'
-import { PipelineVersionConflictError, type PipelineConflictResponse, type PipelineDetailDTO, type PipelineListResponse, type PipelinePatchRequest } from '@zennotes/bridge-contract/pipelines'
 import { webWorkspace, installWorkspaceLeaveGuard } from '@zennotes/app-core/host'
 import { installWebClipboard, writeWebClipboardText } from './clipboard'
 import { VersionConflictError, type WriteOptions, type LinkReference, type TranslationResult, type PeerProject } from '@zennotes/bridge-contract/maxa'
@@ -276,7 +275,7 @@ function platformSync(): NodeJS.Platform {
 // Vault info
 // --------------------------------------------------------------------
 
-async function getHostWorkspace(): Promise<{ has_global_vault?: boolean; has_pipelines?: boolean }> {
+async function getHostWorkspace(): Promise<{ has_global_vault?: boolean }> {
   return jsonRequest('/workspace')
 }
 
@@ -533,27 +532,6 @@ function scheduleQueryString(params: Record<string, string | undefined>): string
   for (const [key, value] of Object.entries(params)) if (value) query.set(key, value)
   const text = query.toString()
   return text ? `?${text}` : ''
-}
-const pipelinePath = (slug: string) => '/maxa/pipelines/' + encodeURIComponent(slug)
-function listPipelines(): Promise<PipelineListResponse> {
-  return jsonRequest('/maxa/pipelines', { cache: 'no-store' })
-}
-function getPipeline(slug: string): Promise<PipelineDetailDTO> {
-  return jsonRequest(pipelinePath(slug), { cache: 'no-store' })
-}
-async function patchPipeline(slug: string, request: PipelinePatchRequest): Promise<PipelineDetailDTO> {
-  try {
-    return await jsonRequest(pipelinePath(slug), { method: 'PATCH', body: { ...request } })
-  } catch (err) {
-    if (err instanceof HttpRequestError && err.status === 409) {
-      let conflict: PipelineConflictResponse | undefined
-      try { conflict = JSON.parse(err.body) } catch { /* preserve original HTTP error */ }
-      if (conflict?.code === 'VERSION_CONFLICT' && conflict.pipeline?.slug === slug && conflict.version && conflict.pipeline.version === conflict.version) {
-        throw new PipelineVersionConflictError(conflict)
-      }
-    }
-    throw err
-  }
 }
 function getSchedule(query: ScheduleQuery = {}): Promise<ScheduleSnapshot> {
   return jsonRequest(`/maxa/schedule${scheduleQueryString({ tag: query.tag, project: query.project, from: query.from, to: query.to })}`, { cache: 'no-store' })
@@ -1604,7 +1582,6 @@ export const httpBridge: ZenBridge = {
   mutateBundleReview: input => bundleRequest('/review', input),
   mutateBundleMarks: input => bundleRequest('/marks', input),
   getLinks, getOrphans, translateNote, translationCacheStatus, createCanvas, listPeerProjects,
-  listPipelines, getPipeline, patchPipeline,
   createScheduleEvent: (event) => jsonRequest<ScheduleMeetingItem>('/maxa/schedule/events', {method:'POST',body:{...event}}),
   getSchedule, patchScheduleTask, patchScheduleMeeting, deleteScheduleEvent, getScheduleAvailability, putScheduleAvailability,
   // Workflows and custom templates are the capabilities the SERVER decides;

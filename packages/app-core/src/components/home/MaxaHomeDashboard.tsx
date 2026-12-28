@@ -10,7 +10,6 @@ import {
 } from 'react'
 import { localizedTitle } from '@shared/i18n'
 import { SCHEDULE_TAB_PATH } from '@shared/schedule'
-import { PIPELINE_TAB_PATH } from '@shared/workspace-tools'
 import type {
   EventFeedItem,
   EventFeedResponse,
@@ -39,7 +38,6 @@ import { ServiceScope } from '../supervisor/ServiceScope'
 import { projectLabel } from '../supervisor/controls'
 import { post, query, refreshOverview, request, useSupervisor } from '../supervisor/feed'
 import { openDailyReportNote, openExtensionTarget, openNoticeTarget } from '../supervisor/notice-target'
-import { pipelineBase } from '../supervisor/pipelines'
 import {
   HOME_CARD_MAX_CONCURRENCY,
   HOME_CARD_TIMEOUT_MS,
@@ -152,6 +150,7 @@ interface CardRuntimeState {
 }
 
 interface PipelineStripInfo {
+  slug?: string
   title: string
   phase: string
   status: string
@@ -322,46 +321,47 @@ export function MaxaHomeDashboard({
     }
   }, [isGlobal])
 
-  // Fetch active pipeline strip (project only)
+  // Fetch active pipeline strip via pipeline-admin extension service (project only)
+  const hasPipelineExtension = useMemo(
+    () => extensions.some((e) => e.name === 'pipeline-admin' && !e.error && e.views?.some((v) => v.id === 'workbench')),
+    [extensions],
+  )
   useEffect(() => {
-    if (isGlobal || !currentProject) {
-      setPipelineInfo(null)
-      return
-    }
-    const pBase = pipelineBase(currentProject)
-    if (!pBase) {
+    if (isGlobal || !hasPipelineExtension) {
       setPipelineInfo(null)
       return
     }
     let active = true
     void request<{
-      items?: Array<{
+      active_tracks?: Array<{
         title?: string
         slug?: string
         status?: string
-        current_phase_id?: string
-        phases?: Array<{ status?: string }>
+        current_node?: string
+        progress?: { phases_done?: number; phases_total?: number }
+        phases?: Array<{ state?: string }>
         external_wait?: { next_check_at?: string }
       }>
-    }>(`${pBase}/maxa/pipelines`)
+    }>(`${webWorkspace.apiBase}/ext/pipeline-admin/svc/pipelines?scope=active`)
       .then((res) => {
         if (!active) return
-        const activeList = (res.items ?? []).filter(
+        const top = (res.active_tracks ?? []).find(
           (item) => item.status && !['completed', 'cancelled', 'archived', 'done'].includes(item.status),
         )
-        const top = activeList[0]
         if (!top) {
           setPipelineInfo(null)
           return
         }
         const phases = Array.isArray(top.phases) ? top.phases : []
-        const totalSteps = phases.length || 6
-        const doneSteps = phases.length
-          ? phases.filter((p) => p.status === 'completed' || p.status === 'done').length
-          : 0
+        const totalSteps = top.progress?.phases_total || phases.length || 6
+        const doneSteps =
+          typeof top.progress?.phases_done === 'number'
+            ? top.progress.phases_done
+            : phases.filter((p) => p.state === 'DONE').length
         setPipelineInfo({
+          slug: top.slug,
           title: top.title || top.slug || '流水线',
-          phase: top.current_phase_id || '',
+          phase: top.current_node || '',
           status: top.status || 'active',
           doneSteps,
           totalSteps,
@@ -374,7 +374,7 @@ export function MaxaHomeDashboard({
     return () => {
       active = false
     }
-  }, [isGlobal, currentProject?.project_id])
+  }, [isGlobal, hasPipelineExtension, currentProject?.project_id])
 
   const loadSingleCard = useCallback(
     async (card: ResolvedHomeCard, outerSignal: AbortSignal) => {
@@ -1127,7 +1127,11 @@ export function MaxaHomeDashboard({
             >
               <button
                 type="button"
-                onClick={() => focus(PIPELINE_TAB_PATH)}
+                onClick={() => {
+                  if (!openExtensionTarget('pipeline-admin', 'workbench', pipelineInfo.slug ? { slug: pipelineInfo.slug } : undefined)) {
+                    openApprovals('', false)
+                  }
+                }}
                 className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5 text-left"
               >
                 <span className="font-semibold text-ink-900">{pipelineInfo.title}</span>
@@ -1165,7 +1169,11 @@ export function MaxaHomeDashboard({
               </button>
               <button
                 type="button"
-                onClick={() => focus(PIPELINE_TAB_PATH)}
+                onClick={() => {
+                  if (!openExtensionTarget('pipeline-admin', 'workbench', pipelineInfo.slug ? { slug: pipelineInfo.slug } : undefined)) {
+                    openApprovals('', false)
+                  }
+                }}
                 className="shrink-0 font-medium text-accent hover:underline"
               >
                 查看流水线 ›

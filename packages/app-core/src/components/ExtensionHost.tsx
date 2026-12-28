@@ -8,9 +8,12 @@ import { create } from 'zustand'
 import type { VaultChangeEvent } from '@shared/ipc'
 import { useStore } from '../store'
 import {
-  globalExtensionTabPath, parseExtensionHash, parseExtensionTab, replaceExtensionHash,
+  extensionTabBasePath, globalExtensionTabPath, isWorkbenchExtensionTabPath,
+  parseExtensionHash, parseExtensionTab, replaceExtensionHash,
+  replaceExtensionTabInLeaf, setWorkbenchExtensionViewIds,
   subscribeExtensionSearch, type ExtensionTabRef,
 } from '../lib/extension-path'
+import { chatTabPath } from '@shared/web-chat'
 import {
   isForbiddenGitPath,
   isForbiddenProjectPath,
@@ -53,9 +56,15 @@ import {
   type ReviewCommentInput,
 } from '../lib/project-git'
 import { currentSupervisor, subscribeSupervisor } from './supervisor/feed'
-import { openApprovals, resolveTree, setTreeSelection, useTreeSelection } from './sessions/navigation'
+import { existingChannel, loadChatDraft, seedChatDraft } from './sessions/channel'
+import { moveMain, moveSide, showSide, useChatLayout } from './sessions/layout'
+import {
+  focus, openApprovals, openChatTab, resolveTree, setSessionTitle,
+  setTreeSelection, useComposerFocus, useTreeSelection,
+} from './sessions/navigation'
 import { panel } from './sessions/workbench'
 
+export type ExtensionViewSlot = 'tab' | 'sidebar' | 'workbench'
 export interface Extension {
   name: string
   source: 'project' | 'global'
@@ -65,7 +74,7 @@ export interface Extension {
   apiBase?: string
   title?: string
   title_i18n?: Record<string, string>
-  views?: { id: string; title: string; title_i18n?: Record<string,string>; order?: number; slot?: 'tab' | 'sidebar' }[]
+  views?: { id: string; title: string; title_i18n?: Record<string,string>; order?: number; slot?: ExtensionViewSlot }[]
   home_cards?: ExtensionHomeCardManifest[]
   module?: string
   styles?: string[]
@@ -74,9 +83,26 @@ export interface Extension {
   order?: number
   error: string | null
 }
+export interface OpenExtensionViewArgs {
+  viewId: string
+  query?: string | URLSearchParams | Record<string, string | number | boolean | null | undefined>
+  preview?: boolean
+  split?: 'right' | 'bottom'
+}
+export interface OpenChatSessionArgs {
+  sessionKey: string
+  docked?: boolean
+  draftPrompt?: string
+  title?: string
+  focus?: boolean
+}
 export function isSidebarExtensionView(extension: Extension | undefined, viewId: string): boolean {
   if (!extension || extension.error || extension.scope === 'singleton') return false
   return extension.views?.some((v) => v.id === viewId && v.slot === 'sidebar') === true
+}
+export function isWorkbenchExtensionView(extension: Extension | undefined, viewId: string): boolean {
+  if (!extension || extension.error || extension.scope === 'singleton') return false
+  return extension.views?.some((v) => v.id === viewId && v.slot === 'workbench') === true
 }
 export function resolveExtensionTab(ref: ExtensionTabRef, extensions: Extension[], globalExtensions: Extension[]) {
   return (ref.global ? globalExtensions : extensions).find(e => e.name === ref.name)
@@ -98,6 +124,20 @@ export const useExtensions = create<{
 
 
 }))
+function syncWorkbenchExtensionViewIds(extensions: Extension[]): void {
+  const ids: string[] = []
+  for (const ext of extensions) {
+    if (ext.error || ext.scope === 'singleton') continue
+    for (const view of ext.views ?? []) {
+      if (view.slot === 'workbench') ids.push(`ext:${ext.name}/${view.id}`)
+    }
+  }
+  setWorkbenchExtensionViewIds(ids)
+}
+syncWorkbenchExtensionViewIds(useExtensions.getState().extensions)
+useExtensions.subscribe((state, prev) => {
+  if (state.extensions !== prev.extensions) syncWorkbenchExtensionViewIds(state.extensions)
+})
 export interface ExtensionViewProps {
   search: string
   query: URLSearchParams
@@ -363,6 +403,140 @@ function openProjectDiffFromExtension(args: {
   openWorkspaceVirtualTab(tabPath, args)
 }
 
+function normalizeViewQuery(
+  query: OpenExtensionViewArgs['query'],
+): string {
+  if (query == null) return ''
+  if (typeof query === 'string') {
+    const raw = query.replace(/^\?/, '')
+    return raw ? `?${raw}` : ''
+  }
+  if (query instanceof URLSearchParams) {
+    const raw = query.toString()
+    return raw ? `?${raw}` : ''
+  }
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined && value !== null) params.set(key, String(value))
+  }
+  const raw = params.toString()
+  return raw ? `?${raw}` : ''
+}
+
+function openExtensionViewFromExtension(extension: Extension, args: OpenExtensionViewArgs): { path: string } {
+  if (!args || typeof args.viewId !== 'string' || !args.viewId.trim()) {
+    throw new Error('viewId is required')
+  }
+  const viewId = args.viewId.trim()
+  const view = extension.views?.find((v) => v.id === viewId)
+  if (!view) {
+    throw new Error(`Unknown extension view: ${viewId}`)
+  }
+  if (view.slot === 'sidebar') {
+    throw new Error(`Sidebar view "${viewId}" cannot be opened as an editor tab`)
+  }
+  const search = normalizeViewQuery(args.query)
+  const tabPath = `ext:${extension.name}/${viewId}${search}`
+  if (view.slot === 'workbench') {
+    openWorkbenchExtensionTab(tabPath, { preview: args.preview, split: args.split })
+  } else {
+    openWorkspaceVirtualTab(tabPath, { preview: args.preview, split: args.split })
+  }
+  return { path: tabPath }
+}
+
+function openWorkbenchExtensionTab(
+  tabPath: string,
+  opts: { preview?: boolean; split?: 'right' | 'bottom' } = {},
+): void {
+  const parsed = parseExtensionTab(tabPath)
+  const base = extensionTabBasePath(tabPath)
+  if (!parsed || !base) {
+    openWorkspaceVirtualTab(tabPath, opts)
+    return
+  }
+  if (opts.split === 'right' || opts.split === 'bottom') {
+    openWorkspaceVirtualTab(tabPath, opts)
+    return
+  }
+  let replaced = false
+  useStore.setState((cur) => {
+    const leaf = findLeaf(cur.paneLayout, cur.activePaneId)
+    const nextLeaf = leaf ? replaceExtensionTabInLeaf(leaf, tabPath, opts.preview !== true) : null
+    if (!nextLeaf) return cur
+    replaced = true
+    const nextLayout = updateLeaf(cur.paneLayout, cur.activePaneId, () => nextLeaf) ?? cur.paneLayout
+    return {
+      paneLayout: nextLayout,
+      activePaneId: cur.activePaneId,
+      selectedPath: tabPath,
+      projectDirectoryOpen: false,
+    }
+  })
+  if (replaced) {
+    const registry = useExtensions.getState()
+    const route = parseExtensionHash(location.hash)
+    if (route && hashTabPath(route, registry.extensions, registry.globalExtensions) === base) {
+      const nextHash = `#ext/${base.slice(4)}${parsed.search}`
+      if (location.hash !== nextHash) replaceExtensionHash(nextHash)
+    }
+    closeKnowledgeDrawer()
+    return
+  }
+  openWorkspaceVirtualTab(tabPath, opts)
+}
+
+function openChatSessionFromExtension(args: OpenChatSessionArgs): { sessionKey: string; docked: boolean } {
+  if (!args || typeof args.sessionKey !== 'string' || !args.sessionKey.trim()) {
+    throw new Error('sessionKey is required')
+  }
+  const sessionKey = args.sessionKey.trim()
+  if (args.title) setSessionTitle(sessionKey, args.title)
+  useStore.setState({ projectDirectoryOpen: false })
+  let docked: boolean
+  if (args.docked === true) {
+    docked = true
+    const path = chatTabPath(sessionKey)
+    const inMainPane = useStore.getState().paneLayout
+    const hasMainTab = (node: typeof inMainPane): boolean =>
+      node.kind === 'leaf' ? node.tabs.includes(path) : node.children.some(hasMainTab)
+    if (useChatLayout.getState().sides[sessionKey] === 'dock' && !hasMainTab(inMainPane)) {
+      showSide(sessionKey)
+    } else {
+      void moveSide(sessionKey, 'dock')
+    }
+    useStore.getState().setFocusedPanel?.('chatside')
+  } else if (args.docked === false) {
+    docked = false
+    if (useChatLayout.getState().sides[sessionKey]) {
+      void moveMain(sessionKey)
+    } else {
+      useChatLayout.setState({ sideFocused: false })
+      focus(chatTabPath(sessionKey))
+    }
+  } else {
+    docked = !!useChatLayout.getState().sides[sessionKey]
+    openChatTab(sessionKey, args.title)
+  }
+  const prompt = typeof args.draftPrompt === 'string' ? args.draftPrompt.trim() : ''
+  if (prompt) {
+    const channel = existingChannel(sessionKey)
+    const existingDraft = channel ? channel.draft : loadChatDraft(sessionKey)
+    const nextDraft = !existingDraft.trim()
+      ? prompt
+      : existingDraft.includes(prompt)
+        ? existingDraft
+        : `${existingDraft.trimEnd()}\n\n${prompt}`
+    if (channel) channel.replaceDraft(nextDraft)
+    else seedChatDraft(sessionKey, nextDraft)
+  }
+  if (prompt || args.focus !== false) {
+    useComposerFocus.setState({ key: sessionKey })
+  }
+  closeKnowledgeDrawer()
+  return { sessionKey, docked }
+}
+
 export function makeExtensionAPI(extension: Extension) {
   const name = extension.name
   const projectOnly = () => { if (extension.scope === 'singleton') throw new Error('No project context: singleton has no implicit Vault') }
@@ -594,6 +768,14 @@ export function makeExtensionAPI(extension: Extension) {
       getBundleIndex() {
         workspaceOnly()
         return currentBundleIndex(useStore.getState())
+      },
+      openView(args: OpenExtensionViewArgs) {
+        workspaceOnly()
+        return openExtensionViewFromExtension(extension, args)
+      },
+      openChatSession(args: OpenChatSessionArgs) {
+        workspaceOnly()
+        return openChatSessionFromExtension(args)
       },
       openTerminal() {
         workspaceOnly()
@@ -909,6 +1091,10 @@ export function ExtensionSidebarPanel({ panelId }: { panelId: string }): JSX.Ele
   )
 }
 export function openExtensionView(path: string): void {
+  if (isWorkbenchExtensionTabPath(path)) {
+    openWorkbenchExtensionTab(path)
+    return
+  }
   const state = useStore.getState()
   void state
     .openNoteInPane(state.activePaneId, path)
@@ -944,7 +1130,7 @@ export function ExtensionRuntime(): JSX.Element | null {
       if (targetParsed && !targetParsed.global && isSidebarExtensionView(targetExt ?? undefined, targetParsed.view)) {
         return
       }
-      if (target !== next.selectedPath) replaceExtensionHash('')
+      if (target !== extensionTabBasePath(next.selectedPath)) replaceExtensionHash('')
     })
   }, [restored, transitioning])
   // Fall back to knowledge panel if an active sidebar extension disappears or is prohibited.

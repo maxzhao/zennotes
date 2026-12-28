@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { APPROVALS_TAB_PATH, PIPELINE_TAB_PATH } from '@shared/workspace-tools'
+import { APPROVALS_TAB_PATH } from '@shared/workspace-tools'
 import { SCHEDULE_TAB_PATH } from '@shared/schedule'
 import { editPreferences, usePreferences } from '../lib/server-preferences'
 import { useStore } from '../store'
@@ -130,7 +130,7 @@ export function useActivityController(
       kind: 'view',
       close: returnToWork,
       open() {
-        if (id === SCHEDULE_TAB_PATH || id === PIPELINE_TAB_PATH) focus(id)
+        if (id === SCHEDULE_TAB_PATH) focus(id)
         else {
           openExtensionView(id)
           if (directorySessions) history.replaceState(null, '', '#ext/' + id.slice(4))

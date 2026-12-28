@@ -13,8 +13,7 @@ import type {
 import { Choices, Empty, meta as joinMeta, projectLabel, usePlane } from './controls'
 import { CopyButton } from '../CopyButton'
 import { Sources } from './Sources'
-import { post, RequestError, useRead, type RunAction } from './feed'
-import { pipelineBase } from './pipelines'
+import { post, projectApiBase, RequestError, useRead, type RunAction } from './feed'
 
 const badge = 'rounded bg-paper-200 px-2 py-1 text-xs tabular-nums'
 const line = 'flex flex-wrap items-center gap-2'
@@ -81,7 +80,7 @@ function Report({ path, fleet }: { path: string; fleet: SupervisorProject[] }) {
 
   const [open, setOpen] = useState(false)
   const project = fleet.find((p) => path.startsWith(`${p.project_root}/.maxa/research/`))
-  const api = project && pipelineBase(project)
+  const api = project && projectApiBase(project)
   const file = path.split('/').pop()
   if (!api || !file || !/^[\w-]+\.md$/.test(file)) {
     return (

@@ -1,4 +1,3 @@
-import type { PipelineListResponse, PipelineDetailDTO, PipelinePatchRequest } from './pipelines.js'
 import type { LinkReference, WriteOptions, TranslationResult, PeerProject } from './maxa.js'
 import type {
   AvailabilityConfig,
@@ -275,7 +274,7 @@ export interface ZenBridge {
   getServerCapabilities(): Promise<ServerCapabilities | null>
   /** Authenticated multi-project host capabilities, never a project registry entry. */
   createScheduleEvent?(event: import('./schedule').ScheduleEventInput): Promise<import('./schedule').ScheduleMeetingItem>
-  getHostWorkspace?(): Promise<{ has_global_vault?: boolean; has_pipelines?: boolean }>
+  getHostWorkspace?(): Promise<{ has_global_vault?: boolean }>
   getServerSession(): Promise<ServerSessionStatus>
   loginServerSession(token: string): Promise<ServerSessionStatus>
   logoutServerSession(): Promise<ServerSessionStatus>
@@ -419,9 +418,6 @@ export interface ZenBridge {
   translateNote?(path: string): Promise<TranslationResult>
   listPeerProjects?(): Promise<PeerProject[]>
   /** Maxa schedule center. Absent on runtimes without a znserver backend. */
-  listPipelines?(): Promise<PipelineListResponse>
-  getPipeline?(slug: string): Promise<PipelineDetailDTO>
-  patchPipeline?(slug: string, request: PipelinePatchRequest): Promise<PipelineDetailDTO>
   getSchedule?(query?: ScheduleQuery): Promise<ScheduleSnapshot>
   /** Rejects with `ScheduleVersionConflictError` on a stale `baseVersion`. */
   patchScheduleTask?(tag: string, id: number, patch: ScheduleTaskPatch): Promise<ScheduleTaskItem>

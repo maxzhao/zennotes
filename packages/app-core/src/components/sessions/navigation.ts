@@ -8,7 +8,7 @@ import type { WebSession, CreateSession } from '@zennotes/bridge-contract/web-ch
 import { change, post } from '../supervisor/feed'
 import { chatTabPath } from '@shared/web-chat'
 import { selectedTree } from '@shared/workbench'
-import { APPROVALS_TAB_PATH, PIPELINE_TAB_PATH } from '@shared/workspace-tools'
+import { APPROVALS_TAB_PATH } from '@shared/workspace-tools'
 import { SCHEDULE_TAB_PATH } from '@shared/schedule'
 import { allLeaves } from '../../lib/pane-layout'
 import { closeKnowledgeDrawer } from '../../lib/knowledge-panel'
@@ -155,7 +155,8 @@ interface PendingCrossWorkspaceJump {
 const PENDING_SESSION_JUMP_KEY = 'zen:pending-session-jump:v1'
 const PENDING_WORKSPACE_JUMP_KEY = 'zen:pending-workspace-jump:v1'
 const PENDING_SESSION_JUMP_TTL_MS = 30_000
-const ALLOWED_JUMP_TABS = new Set<string>([APPROVALS_TAB_PATH, PIPELINE_TAB_PATH, SCHEDULE_TAB_PATH])
+const PIPELINE_WORKBENCH_TAB_PATH = 'ext:pipeline-admin/workbench'
+const ALLOWED_JUMP_TABS = new Set<string>([APPROVALS_TAB_PATH, PIPELINE_WORKBENCH_TAB_PATH, SCHEDULE_TAB_PATH])
 export interface PendingWorkspaceJump {
   kind: 'note' | 'tab'
   path: string
@@ -165,7 +166,12 @@ export interface PendingWorkspaceJump {
 }
 function isSafeJumpPath(kind: 'note' | 'tab', path: string): boolean {
   if (!path || /[\\\x00-\x1f]/.test(path)) return false
-  if (kind === 'tab') return ALLOWED_JUMP_TABS.has(path)
+  if (kind === 'tab') {
+    return (
+      ALLOWED_JUMP_TABS.has(path) ||
+      /^ext:pipeline-admin\/workbench\?slug=[a-z0-9-]+$/.test(path)
+    )
+  }
   if (path.startsWith('/') || path.includes('?') || path.includes('#')) return false
   return !path.split('/').some((seg) => !seg || seg === '.' || seg === '..')
 }

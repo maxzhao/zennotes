@@ -33,19 +33,16 @@ import {
 import { enc, post } from './feed'
 import { CopyButton } from '../CopyButton'
 import { meetingResult, MinutesLink } from '../Meetings'
-import { Notes, Phase, Tier, tiers, TreeStatus } from './Governance'
-import { usePipelines, type PipelineState } from './pipelines'
+import { Tier, tiers, TreeStatus } from './Governance'
 
 function Inspector({
   p,
   path,
   runId,
-  pipes,
 }: {
   p?: SupervisorProject
   path?: string
   runId?: string
-  pipes?: PipelineState | null
 }) {
   useLiveLocale()
 
@@ -64,7 +61,7 @@ function Inspector({
     <aside className="sv-card sv-inspect">
       <h2>{meta(tr('supervisor.checkRuns'), p ? projectLabel(p) : tr('supervisor.globalControl'))}</h2>
       <Choices
-        labels={{ logs: tr('supervisor.logsAndOutput'), nodes: tr('supervisor.pipelineNodesAndComments'), diff: tr('supervisor.readOnlyGitDiff') }}
+        labels={{ logs: tr('supervisor.logsAndOutput'), diff: tr('supervisor.readOnlyGitDiff') }}
         value={tab}
         onChange={setTab}
       />
@@ -127,8 +124,6 @@ function Inspector({
         </>
       ) : !p ? (
         <p>{tr('supervisor.selectProject')}</p>
-      ) : tab === 'nodes' ? (
-        <Notes p={p} path={checkout} items={pipes?.items ?? []} />
       ) : (
         <>
           <small>{meta(checkout, tr('supervisor.64KiBLimit'), tr('sessions.readOnly'))}</small>
@@ -268,8 +263,7 @@ function RunRows({
 export function Runs({ project: p }: { project: SupervisorProject }) {
   useLiveLocale()
 
-  const { revision, filter, id } = usePlane()
-  const pipes = usePipelines([p], revision)
+  const { filter, id } = usePlane()
   const [tree, setTree] = useState(''),
     [source, setSource] = useState(''),
     [status, setStatus] = useState(''),
@@ -394,7 +388,6 @@ export function Runs({ project: p }: { project: SupervisorProject }) {
           key={tree + (current?.run_id ?? direct)}
           path={tree || current?.checkout || undefined}
           runId={ready ? current?.run_id : undefined}
-          pipes={pipes[p.project_id]}
         />
       </div>
     </>
@@ -403,7 +396,7 @@ export function Runs({ project: p }: { project: SupervisorProject }) {
 export function Fleet() {
   useLiveLocale()
 
-  const { data, base, revision, filter, run, busy, id, switchTo } = usePlane()
+  const { data, base, filter, run, busy, id, switchTo } = usePlane()
   const [tier, setTier] = useState(''),
     [project, setProject] = useState(''),
     [selected, choose] = useState(id),
@@ -419,7 +412,6 @@ export function Fleet() {
     ),
     recent,
   )
-  const pipes = usePipelines(projects, revision)
   const scoped = projects.find((p) => p.project_id === project)
   const mandate = data.active_mandates.find((m) => m.id === id)
   const lookup = usePages<RunSummary>(
@@ -429,7 +421,6 @@ export function Fleet() {
   const linked = lookup.fresh ? lookup.items.find((r) => r.run_id === id || r.mandate_id === id) : undefined
   const target = mandate?.project_id ?? linked?.project_id ?? id
   function card(item: SupervisorProject) {
-    const state = pipes[item.project_id]
     const label = projectLabel(item)
     return (
       <article className="sv-card" key={item.project_id}>
@@ -451,7 +442,6 @@ export function Fleet() {
             {meta(
               item.available ? tr('nav.available') : item.availability_error || tr('nav.unavailable'),
               tr('supervisor.active0', {0: item.active_mandates}),
-              `DualRoot ${state?.drift ?? '—'}`,
             )}
           </small>
           <CopyButton value={item.project_id} label="project_id" text="ID" />
@@ -471,9 +461,6 @@ export function Fleet() {
               {tr('supervisor.inspect')} {c.label} →
             </button>
           </div>
-        ))}
-        {state?.items.map((n) => (
-          <Phase key={n.slug} p={item} item={n} />
         ))}
         <button
           className="mt-auto"
@@ -497,9 +484,7 @@ export function Fleet() {
       item.checkouts.every(
         (c) => c.available && !c.occupancy && c.host_state === 'sleeping',
       ) &&
-      !data.needs_you.some((c) => c.project_id === item.project_id) &&
-      pipes[item.project_id]?.drift === 'aligned' &&
-      !pipes[item.project_id]?.items.some((i) => i.blocked || i.comments),
+      !data.needs_you.some((c) => c.project_id === item.project_id),
   )
   const primary = projects.filter((p) => !quiet.includes(p))
   const open =
@@ -628,7 +613,6 @@ export function Fleet() {
           <Inspector
             key={p.project_id + checkout + current?.run_id}
             p={p}
-            pipes={pipes[p.project_id]}
             path={checkout || current?.checkout || p.project_root}
             runId={runs.fresh ? current?.run_id : undefined}
           />

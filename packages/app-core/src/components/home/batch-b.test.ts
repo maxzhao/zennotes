@@ -317,8 +317,8 @@ describe('Batch B (#7 notifications & #1 home dashboard)', () => {
             unread_count: 2,
           })
         }
-        if (parsed.pathname.endsWith('/maxa/pipelines')) {
-          return Response.json({ items: mockPipelines, drift_state: 'aligned' })
+        if (parsed.pathname.endsWith('/ext/pipeline-admin/svc/pipelines')) {
+          return Response.json({ active_tracks: mockPipelines })
         }
         if (parsed.pathname.endsWith('/approvals')) {
           return Response.json({ items: mockOverview.needs_you, next_cursor: null, has_more: false, total_count: mockOverview.needs_you.length })
@@ -930,7 +930,7 @@ describe('Batch B (#7 notifications & #1 home dashboard)', () => {
     )
     expect(navigateWorkspace).toHaveBeenCalledWith('/zen/p/alpha/')
     history.replaceState(null, '', '/zen/p/alpha/')
-    expect(consumePendingWorkspaceJump()).toMatchObject({ kind: 'tab', path: 'zen://pipeline' })
+    expect(consumePendingWorkspaceJump()).toMatchObject({ kind: 'tab', path: 'ext:pipeline-admin/workbench' })
 
     vi.mocked(navigateWorkspace).mockClear()
     openNoticeTarget(

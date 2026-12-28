@@ -26,7 +26,7 @@ import {
   type WorktreeBusy,
 } from '@zennotes/bridge-contract/web-chat'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { supervisorClient, type Quota, type SupervisorOverview } from '@zennotes/bridge-contract/supervisor'
+import { supervisorClient, type Quota, type SupervisorOverview, type SupervisorProject } from '@zennotes/bridge-contract/supervisor'
 import { webWorkspace } from '../../lib/web-workspace'
 import { idleTransportMs, observeForeground, resumeCooldownMs, staleAfterHiddenMs } from '../../lib/foreground-resume'
 
@@ -824,4 +824,10 @@ export function query(path: string, params: Record<string, string | undefined | 
   const search = new URLSearchParams()
   for (const [key, value] of Object.entries(params)) if (value) search.set(key, value)
   return search.size ? path + '?' + search : path
+}
+export function projectApiBase(project: SupervisorProject): string | undefined {
+  if (webWorkspace.mode !== 'multi-project') return webWorkspace.apiBase
+  const slug = project.zennotes_slug ?? (project.project_id === webWorkspace.projectId ? webWorkspace.workspaceBase.split('/').pop() : undefined)
+  if (!slug || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) return
+  return `${webWorkspace.deploymentBase}/p/${slug}/api`
 }

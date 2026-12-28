@@ -253,6 +253,8 @@ describe('ExtensionHost sidebar slot & api.workspace scope guards', () => {
     expect(() => api.workspace.getActiveFile()).toThrow('No project context: singleton has no implicit workspace')
     expect(() => api.workspace.openFile({ checkout: '/repo', path: 'a.ts' })).toThrow('No project context: singleton has no implicit workspace')
     expect(() => api.workspace.syncPathMutation({ checkout: '/repo', kind: 'delete', oldPath: 'a.ts', isDir: false })).toThrow('No project context: singleton has no implicit workspace')
+    expect(() => api.workspace.openView({ viewId: 'workbench' })).toThrow('No project context: singleton has no implicit workspace')
+    expect(() => api.workspace.openChatSession({ sessionKey: 's1' })).toThrow('No project context: singleton has no implicit workspace')
     expect(() => api.workspace.openTerminal()).toThrow('No project context: singleton has no implicit workspace')
   })
 })

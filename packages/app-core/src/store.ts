@@ -7,7 +7,14 @@ import { captureNavigationContext } from './lib/navigation-context'
 import { webWorkspace } from './lib/web-workspace'
 import { isChatTabPath } from '@shared/web-chat'
 import { isWorkspaceTool } from '@shared/workspace-tools'
-import { isExtensionTabPath } from './lib/extension-path'
+import {
+  extensionTabBasePath,
+  isExtensionTabPath,
+  isWorkbenchExtensionTabPath,
+  parseExtensionHash,
+  replaceExtensionHash,
+  replaceExtensionTabInLeaf,
+} from './lib/extension-path'
 import { parseProjectTab } from '@shared/workbench'
 import { confirmChoiceApp } from './lib/confirm-requests'
 import {
@@ -10925,16 +10932,31 @@ export const useStore = create<Store>((set, get) => {
     if (isAtlasTabPath(path) && !s.atlasEnabled) return
     // Tasks / Tags / Help / Trash tabs are virtual — add them without touching disk.
     if (isWorkspaceVirtualTabPath(path)) {
+      const isWorkbench = isWorkbenchExtensionTabPath(path)
       set((cur) => {
         const nextLayout =
-          updateLeaf(cur.paneLayout, paneId, (l) => leafWithAddedTab(l, path, insertIndex)) ??
-          cur.paneLayout
+          updateLeaf(cur.paneLayout, paneId, (l) =>
+            isWorkbench
+              ? (replaceExtensionTabInLeaf(l, path) ?? leafWithAddedTab(l, path, insertIndex))
+              : leafWithAddedTab(l, path, insertIndex),
+          ) ?? cur.paneLayout
         return {
           paneLayout: nextLayout,
           activePaneId: paneId,
           ...activeFieldsFrom(nextLayout, paneId, cur.noteContents, cur.noteDirty)
         }
       })
+      if (isWorkbench && typeof location !== 'undefined' && typeof history !== 'undefined') {
+        const nextBase = extensionTabBasePath(path)
+        const hashParsed = parseExtensionHash(location.hash)
+        const hashBase = hashParsed
+          ? `ext:${hashParsed.global ? 'global:' : ''}${hashParsed.name}/${hashParsed.view}`
+          : null
+        if (nextBase && hashBase === nextBase) {
+          const nextHash = `#ext/${path.slice(4)}`
+          if (location.hash !== nextHash) replaceExtensionHash(nextHash)
+        }
+      }
       return
     }
     if (!s.noteContents[path]) {

@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { SCHEDULE_TAB_PATH } from '@shared/schedule'
 import { HELP_TAB_PATH } from '@shared/help'
-import { knowledgePanelTransition } from './knowledge-panel'
+import { isNonKnowledgeTabPath, knowledgePanelTransition } from './knowledge-panel'
+import { setWorkbenchExtensionViewIds } from './extension-path'
 import { sidebarNoteLabel, toProjectRelativePath, normalizeVaultSettings } from './vault-layout'
 
 vi.mock('../store', () => ({ useStore: {} }))
@@ -15,6 +16,19 @@ describe('knowledge panel context', () => {
     expect(knowledgePanelTransition(HELP_TAB_PATH, 'a.md', false, true, true)).toBe(true)
     expect(knowledgePanelTransition(HELP_TAB_PATH, 'a.md', false, false, true)).toBeNull()
     expect(knowledgePanelTransition(HELP_TAB_PATH, 'a.md', false, true, false)).toBeNull()
+  })
+  it('exempts registered workbench extension views (with or without query) from auto-collapse', () => {
+    try {
+      setWorkbenchExtensionViewIds(['ext:pipeline-admin/workbench'])
+      expect(isNonKnowledgeTabPath('ext:pipeline-admin/workbench')).toBe(false)
+      expect(isNonKnowledgeTabPath('ext:pipeline-admin/workbench?slug=main')).toBe(false)
+      expect(isNonKnowledgeTabPath('ext:global:pipeline-admin/workbench?slug=main')).toBe(true)
+      expect(isNonKnowledgeTabPath('ext:zen/tasks')).toBe(true)
+      expect(knowledgePanelTransition('a.md', 'ext:pipeline-admin/workbench?slug=main', true, false, true)).toBeNull()
+      expect(knowledgePanelTransition('ext:pipeline-admin/workbench?slug=main', 'a.md', false, true, true)).toBeNull()
+    } finally {
+      setWorkbenchExtensionViewIds([])
+    }
   })
   it('formats paths relative to a project without requiring a prefix', () => {
     const settings = { projectPathPrefix: './.maxa//' }

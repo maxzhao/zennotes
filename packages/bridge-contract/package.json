@@ -22,7 +22,6 @@
     "./maxa": "./src/maxa.ts",
     "./supervisor": "./src/supervisor.ts",
     "./web-chat": "./src/web-chat.ts",
-    "./pipelines": "./src/pipelines.ts",
     "./schedule": "./src/schedule.ts"
   },
   "scripts": {
