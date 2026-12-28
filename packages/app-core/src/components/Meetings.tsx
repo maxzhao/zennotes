@@ -30,7 +30,7 @@ export function MeetingForm({
         <MeetingEditor
           key={owner?.project_id ?? '__global__'}
           p={owner}
-          initial={owner && initial === owner ? checkout : undefined}
+          initial={owner && initial?.project_id === owner.project_id ? checkout : undefined}
           close={close}
         />
       )}

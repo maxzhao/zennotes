@@ -8,31 +8,35 @@ import {
   blockingSession,
   chatKey,
   executing,
+  isCheckoutUnavailable,
   nextOccupancy,
   readOnlyReason,
   type SessionNetwork,
 } from '@shared/web-chat'
 import type { SupervisorOverview } from '@zennotes/bridge-contract/supervisor'
-import type {
-  WebAsset,
-  WebSession,
-  ChatEvent,
-  SessionCommand,
-  ChatAction,
-  CheckoutOccupancy,
-  HostState,
-  SessionRuntime,
-  WorktreeBusy,
-  SessionHistory,
-  ChatAsk,
-  SettledMessage,
-  ClientCall,
-  LiveToolNode,
-  SessionInfo,
-  SessionMeta,
-  Delivery,
-  WorkerAsk,
+import {
+  isSessionCrossCheckoutDerived,
+  type WebAsset,
+  type WebSession,
+  type ChatEvent,
+  type SessionCommand,
+  type ChatAction,
+  type CheckoutOccupancy,
+  type HostState,
+  type SessionCrossCheckoutDerived,
+  type SessionRuntime,
+  type WorktreeBusy,
+  type SessionHistory,
+  type ChatAsk,
+  type SettledMessage,
+  type ClientCall,
+  type LiveToolNode,
+  type SessionInfo,
+  type SessionMeta,
+  type Delivery,
+  type WorkerAsk,
 } from '@zennotes/bridge-contract/web-chat'
+import { handleCrossCheckoutDerived } from './cross-checkout'
 import { chatRefs, currentChat, useChatLayout } from './layout'
 import { allLeaves } from '../../lib/pane-layout'
 import { webWorkspace } from '../../lib/web-workspace'
@@ -728,8 +732,12 @@ export class SessionChannel {
     this.state.setState(patch)
     if (update.session_key !== this.key) return
     const unlocked = session.locked_by_local_nvim && update.locked_by_local_nvim === false
-    const resumed = network === 'disconnected' && executing(update.execution_state) &&
-      !session.archived && !patch.session?.locked_by_local_nvim
+    const resumed =
+      network === 'disconnected' &&
+      executing(update.execution_state) &&
+      !session.archived &&
+      !patch.session?.locked_by_local_nvim &&
+      !isCheckoutUnavailable(patch.session)
     if (unlocked || resumed) void this.connect()
   }
   syncFocus = (event?: Event) => {
@@ -759,7 +767,15 @@ export class SessionChannel {
   }
   private resume = (now: number, hiddenMs: number) => {
     const { session, sending, refreshing, network } = this.state.getState()
-    if (!session || session.archived || session.locked_by_local_nvim || sending || refreshing) return
+    if (
+      !session ||
+      session.archived ||
+      session.locked_by_local_nvim ||
+      isCheckoutUnavailable(session) ||
+      sending ||
+      refreshing
+    )
+      return
     if (now - this.lastResume < resumeCooldownMs) return
     const { paneLayout, projectDirectoryOpen } = useStore.getState()
     const visible = useChatLayout.getState().visible === this.key ||
@@ -824,7 +840,7 @@ export class SessionChannel {
       const s = data.session
       setSessionTitle(this.key, sessionTitle(s))
       summarize(this.key, s, foreground(this.key))
-      const historyOnly = s.archived || s.locked_by_local_nvim
+      const historyOnly = s.archived || s.locked_by_local_nvim || isCheckoutUnavailable(s)
       this.state.setState((view) => ({
         session: s,
         info: normalizeInfo(view.info, s),
@@ -985,7 +1001,13 @@ export class SessionChannel {
       (e) => done(false, e),
     )
   }
-  receive(frame: ChatEvent | Reply | TreeDelta | ChildPreviewFrame) {
+  receive(frame: ChatEvent | Reply | TreeDelta | ChildPreviewFrame | SessionCrossCheckoutDerived) {
+    if (isSessionCrossCheckoutDerived(frame)) {
+      if (frame.source_session_key === this.key || frame.target_session_key === this.key) {
+        handleCrossCheckoutDerived(frame, refreshOverview)
+      }
+      return
+    }
     if (frame.sessionKey && frame.sessionKey !== this.key) return
     if (frame.type === 'session.tree_delta') {
       if (frame.sessionKey !== this.key || !Array.isArray(frame.nodes)) return
@@ -1081,6 +1103,21 @@ export class SessionChannel {
             execution_state: meta.execution_state ?? session.execution_state,
             action_permissions: meta.action_permissions ?? session.action_permissions,
             locked_by_local_nvim: meta.locked_by_local_nvim ?? session.locked_by_local_nvim,
+            checkout: meta.checkout ?? session.checkout,
+            checkout_branch:
+              meta.checkout_branch !== undefined ? meta.checkout_branch : session.checkout_branch,
+            checkout_available:
+              frame.type === 'session.hydrated' && frame.readOnlyReason === 'checkout_unavailable'
+                ? false
+                : meta.checkout_available !== undefined
+                  ? meta.checkout_available
+                  : session.checkout_available,
+            checkout_label:
+              meta.checkout_label !== undefined ? meta.checkout_label : session.checkout_label,
+            is_primary_checkout:
+              meta.is_primary_checkout !== undefined
+                ? meta.is_primary_checkout
+                : session.is_primary_checkout,
           },
         })
       }
@@ -1104,7 +1141,15 @@ export class SessionChannel {
     if (frame.type === 'message.committed' && frame.message.role === 'user')
       summarize(this.key, { execution_state: 'running', ...pidPatch })
     if (frame.type === 'activity.cleared') {
-      summarize(this.key, { execution_state: 'idle', ...pidPatch }, this.focused)
+      summarize(
+        this.key,
+        {
+          execution_state: 'idle',
+          ...(frame.notify_user !== undefined ? { notify_user: frame.notify_user } : {}),
+          ...pidPatch,
+        },
+        this.focused,
+      )
       this.finishForm()
       refreshOverview()
     }

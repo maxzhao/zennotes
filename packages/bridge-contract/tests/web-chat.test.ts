@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { isSessionRuntimeChanged } from '../src/web-chat'
+import { isSessionCrossCheckoutDerived, isSessionRuntimeChanged } from '../src/web-chat'
 
 const runtime = {
   type: 'session_runtime_changed',
@@ -28,4 +28,23 @@ it('rejects unscoped updates and host or network states used as execution states
     { ...runtime, execution_state: 'disconnected' },
   ])
     expect(isSessionRuntimeChanged(invalid)).toBe(false)
+})
+
+it('validates session.cross_checkout_derived payloads', () => {
+  const valid = {
+    type: 'session.cross_checkout_derived',
+    project_id: 'alpha',
+    source_session_key: 'web:chat:a',
+    target_session_key: 'web:chat:b',
+    source_checkout: '/alpha-wt',
+    target_checkout: '/alpha',
+    auto_started: true,
+    worktree_busy: false,
+    title: '续接会话',
+  }
+  expect(isSessionCrossCheckoutDerived(valid)).toBe(true)
+  expect(isSessionCrossCheckoutDerived({ ...valid, source_session_key: '' })).toBe(false)
+  expect(isSessionCrossCheckoutDerived({ ...valid, target_session_key: undefined })).toBe(false)
+  expect(isSessionCrossCheckoutDerived({ ...valid, auto_started: 'yes' })).toBe(false)
+  expect(isSessionCrossCheckoutDerived(null)).toBe(false)
 })

@@ -42,6 +42,20 @@ export function tabMetadata(payload: unknown) {
       meta.handoff_generation = generation
     if (typeof saveId === 'string' && saveId.trim() && !saveId.trim().startsWith('pending:'))
       meta.leaf_save_id = saveId.trim()
+    const projectId = row.project_id ?? row.projectId
+    const checkout = row.checkout
+    const checkoutBranch = row.checkout_branch ?? row.checkoutBranch
+    const checkoutAvailable = row.checkout_available ?? row.checkoutAvailable
+    const checkoutLabel = row.checkout_label ?? row.checkoutLabel
+    const isPrimaryCheckout = row.is_primary_checkout ?? row.isPrimaryCheckout
+    if (typeof projectId === 'string' && projectId) meta.project_id = projectId
+    if (typeof checkout === 'string' && checkout) meta.checkout = checkout
+    if (typeof checkoutBranch === 'string' || checkoutBranch === null)
+      meta.checkout_branch = checkoutBranch
+    if (typeof checkoutAvailable === 'boolean') meta.checkout_available = checkoutAvailable
+    if (typeof checkoutLabel === 'string' || checkoutLabel === null)
+      meta.checkout_label = checkoutLabel
+    if (typeof isPrimaryCheckout === 'boolean') meta.is_primary_checkout = isPrimaryCheckout
     if (Object.keys(meta).length) summaries[key] = { ...summaries[key], ...meta }
   }
   if (payload && typeof payload === 'object') {
@@ -82,6 +96,12 @@ export function saveTabMetadata(
       meetingIcon: summaries[session_key]?.meeting_icon,
       handoffGeneration: summaries[session_key]?.handoff_generation,
       leafSaveId: summaries[session_key]?.leaf_save_id,
+      project_id: summaries[session_key]?.project_id,
+      checkout: summaries[session_key]?.checkout,
+      checkout_branch: summaries[session_key]?.checkout_branch,
+      checkout_available: summaries[session_key]?.checkout_available,
+      checkout_label: summaries[session_key]?.checkout_label,
+      is_primary_checkout: summaries[session_key]?.is_primary_checkout,
     }))
     if (!items.length) localStorage.removeItem(storageKey())
     else localStorage.setItem(storageKey(), JSON.stringify({ items }))

@@ -2,8 +2,14 @@ import { t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
 import { clearChatDraft } from './channel'
 import { releaseSide } from './layout'
-import { sessionGroup } from '@shared/web-chat'
-import { Generation, SessionIcon, SessionIndicator } from './SessionIndicator'
+import {
+  UNAVAILABLE_CHECKOUT_SENTINEL,
+  isCheckoutUnavailable,
+  resolveSessionWorktreeBadge,
+  sessionGroup,
+  type SessionWorktreeBadge,
+} from '@shared/web-chat'
+import { Generation, SessionIcon, SessionIndicator, WorktreeBadge } from './SessionIndicator'
 import { useSummaries, summarizePage, summarize } from './summary'
 import {
   clearSessionLists,
@@ -56,12 +62,14 @@ export function sourceBadge(s: WebSession) {
 export function SessionRow({
   session: s,
   owner,
+  worktreeBadge,
   active,
   open,
   menu,
 }: {
   session: WebSession
   owner?: string
+  worktreeBadge?: SessionWorktreeBadge | null
   active: boolean
   open: () => void
   menu: (x: number, y: number) => void
@@ -104,6 +112,7 @@ export function SessionRow({
             </span>
           )}
           <span className="truncate">{mode}</span>
+          {worktreeBadge && <WorktreeBadge badge={worktreeBadge} compact />}
           {s.last_run_status === 'failed_attempt' && (
             <span
               data-failed-attempt-badge=""
@@ -204,7 +213,9 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
   )
   const selectedProject = project ?? data?.fleet.find((p) => p.project_id === selection.projectId)
   const currentTree = resolveTree(selectedProject, selection)?.path
+  const unavailableCount = selectedProject?.unavailable_checkout_session_count ?? 0
   const [allTrees, setAllTrees] = useState(false)
+  const [showUnavailable, setShowUnavailable] = useState(false)
   const resolvedProjectId = project?.project_id ?? webWorkspace.projectId
   // A cold project feed can still issue a scoped request before the first overview.
   const coldCheckout =
@@ -215,9 +226,11 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
       ? undefined
       : allTrees
         ? undefined
-        : data
-          ? currentTree
-          : coldCheckout
+        : showUnavailable
+          ? UNAVAILABLE_CHECKOUT_SENTINEL
+          : data
+            ? currentTree
+            : coldCheckout
   const projectId = global
     ? scopeFilter === 'projects' && checkout
       ? selectedProject?.project_id ?? selection.projectId
@@ -228,6 +241,7 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
     if (selection.checkout) {
       if (global) setScopeFilter('projects')
       setAllTrees(false)
+      setShowUnavailable(false)
       choose('all')
       archive(false)
       search('')
@@ -305,7 +319,7 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
       channel = s.origin_kind === 'channel'
     if (manual && !s.protected) {
       items.push({ label: tr('sessions.rename'), disabled: !canEditTitle(s), onSelect: () => rename(s) })
-      if (s.session_mode === 'meeting') {
+      if (s.session_mode === 'meeting' || s.is_group) {
         const isGlobal = !s.project_id || s.project_id === '__global__'
         const owner = isGlobal ? undefined : data?.fleet.find((p) => p.project_id === s.project_id)
         const canOpenHere = isGlobal ? global : !!owner && project?.project_id === owner.project_id
@@ -317,16 +331,29 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
             if (path && canOpenHere) openHost(path)
           },
         })
-      } else
+      } else {
+        const owner =
+          s.project_id && s.project_id !== '__global__'
+            ? data?.fleet.find((p) => p.project_id === s.project_id)
+            : undefined
+        const primaryCheckout =
+          owner?.checkouts.find((tree) => tree.is_primary && tree.available)?.path ||
+          owner?.checkouts.find((tree) => tree.available)?.path
+        const unavailable = isCheckoutUnavailable(s)
         add(
-          tr('sessions.forkNewSession'),
+          unavailable ? '分叉到主工作树继续' : tr('sessions.forkNewSession'),
           async () => {
-            const fork = await forkSession(endpoint)
+            const fork = await forkSession(
+              endpoint,
+              undefined,
+              unavailable && primaryCheckout ? { targetCheckout: primaryCheckout } : undefined,
+            )
             openChatTab(fork.session_key, sessionTitle(fork))
             onNavigate?.()
           },
-          lockedSession(s),
+          lockedSession(s) || (unavailable && !primaryCheckout),
         )
+      }
     } else if (channel) {
       items.push({ label: tr('sessions.channelBindings'), onSelect: () => inspect(s) })
       add(
@@ -343,7 +370,7 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
             sessionMembershipChanged()
           }
         },
-        lockedSession(s),
+        lockedSession(s) || isCheckoutUnavailable(s),
       )
     }
     if (busySession(s) && s.action_permissions?.can_cancel)
@@ -399,7 +426,13 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
   const sessions = (page?.items ?? [])
     .filter(
       (item) =>
-        (origin === 'all' || item.origin_kind === origin) && (!checkout || item.checkout === checkout),
+        (origin === 'all' || item.origin_kind === origin) &&
+        (!checkout ||
+          (checkout === UNAVAILABLE_CHECKOUT_SENTINEL
+            ? isCheckoutUnavailable(item) ||
+              (!!selectedProject &&
+                !selectedProject.checkouts.some((tree) => tree.available && tree.path === item.checkout))
+            : item.checkout === checkout)),
     )
     .map((item) => ({ ...item, ...summaries[item.session_key] }))
   const message = problem || listError || error
@@ -504,8 +537,16 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
             <select
               className="min-w-0 flex-1 rounded-lg border border-paper-300 bg-transparent px-2 py-1 text-xs text-ink-900 outline-none focus:border-accent"
               aria-label={tr('sessions.sessionWorktree')}
-              value={currentTree}
-              onChange={(e) => selectTree(selectedProject.project_id, e.target.value)}
+              value={showUnavailable ? UNAVAILABLE_CHECKOUT_SENTINEL : currentTree}
+              onChange={(e) => {
+                const value = e.target.value
+                if (value === UNAVAILABLE_CHECKOUT_SENTINEL) {
+                  setShowUnavailable(true)
+                } else {
+                  setShowUnavailable(false)
+                  selectTree(selectedProject.project_id, value)
+                }
+              }}
             >
               {selectedProject.checkouts
                 .filter((tree) => tree.available)
@@ -514,6 +555,11 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
                     {tree.branch || tree.path}
                   </option>
                 ))}
+              {(unavailableCount > 0 || showUnavailable) && (
+                <option value={UNAVAILABLE_CHECKOUT_SENTINEL}>
+                  {`其他（已移除工作树 · ${unavailableCount}）`}
+                </option>
+              )}
             </select>
           )}
         </div>
@@ -572,20 +618,34 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
                         }}
                       />
                     ) : (
-                      <SessionRow
-                        key={s.session_key}
-                        session={s}
-                        owner={
-                          global && scopeFilter !== 'global'
-                            ? data
-                              ? projectName(data, s.project_id)
-                              : s.project_id
-                            : undefined
-                        }
-                        active={active === s.session_key}
-                        open={() => open(s)}
-                        menu={(x, y) => menu({ s, x, y })}
-                      />
+                      (() => {
+                        const rowProject = s.project_id
+                          ? data?.fleet.find((p) => p.project_id === s.project_id)
+                          : undefined
+                        const rawBadge = resolveSessionWorktreeBadge(s, rowProject, currentTree)
+                        const rowBadge =
+                          rawBadge &&
+                          (allTrees || showUnavailable || rawBadge.removed || isCheckoutUnavailable(s))
+                            ? rawBadge
+                            : null
+                        return (
+                          <SessionRow
+                            key={s.session_key}
+                            session={s}
+                            owner={
+                              global && scopeFilter !== 'global'
+                                ? data
+                                  ? projectName(data, s.project_id)
+                                  : s.project_id
+                                : undefined
+                            }
+                            worktreeBadge={rowBadge}
+                            active={active === s.session_key}
+                            open={() => open(s)}
+                            menu={(x, y) => menu({ s, x, y })}
+                          />
+                        )
+                      })()
                     ),
                   )}
                 </section>

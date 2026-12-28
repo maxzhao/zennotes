@@ -329,8 +329,15 @@ export function openApprovals(id = '', all = false) {
   useApprovalSelection.setState({ id, all })
   focus(APPROVALS_TAB_PATH)
 }
-export async function forkSession(endpoint: string, upToCycle?: number) {
-  const fork = await post<WebSession>(endpoint + '/fork', { up_to_cycle: upToCycle })
+export async function forkSession(
+  endpoint: string,
+  upToCycle?: number,
+  opts?: { targetCheckout?: string },
+) {
+  const body: { up_to_cycle?: number; target_checkout?: string } = {}
+  if (upToCycle !== undefined) body.up_to_cycle = upToCycle
+  if (opts?.targetCheckout) body.target_checkout = opts.targetCheckout
+  const fork = await post<WebSession>(endpoint + '/fork', body)
   sessionMembershipChanged()
   return fork
 }

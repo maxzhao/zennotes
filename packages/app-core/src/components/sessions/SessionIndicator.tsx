@@ -2,7 +2,7 @@ import { t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
 import { useEffect } from 'react'
 import { webWorkspace } from '../../lib/web-workspace'
-import { sessionDot, type SessionSummary } from '@shared/web-chat'
+import { sessionDot, type SessionSummary, type SessionWorktreeBadge } from '@shared/web-chat'
 import { Glyph, roleGlyph } from '../supervisor/Glyph'
 import { useMeetingIcons, useRoleIcons, useSummaries } from './summary'
 import './sessions.css'
@@ -138,6 +138,46 @@ export function Generation({
       title={tr('sessions.sessionGeneration01Handoffs', {0: generation, 1: generation - 1})}
     >
       {header ? tr('sessions.generation0', {0: generation}) : `G${generation}`}
+    </span>
+  )
+}
+
+export function WorktreeBadge({
+  badge,
+  compact = false,
+}: {
+  badge?: SessionWorktreeBadge | null
+  compact?: boolean
+}) {
+  if (!badge) return null
+  const iconSize = compact ? 11 : 12
+  return (
+    <span
+      className={compact ? 'zn-session-worktree-badge' : 'zn-chat-chip zn-chat-worktree-chip'}
+      data-worktree-badge=""
+      data-removed={badge.removed ? 'true' : undefined}
+      data-different={badge.isDifferentFromActive ? 'true' : undefined}
+      title={badge.title}
+      aria-label={badge.title}
+    >
+      <svg
+        aria-hidden="true"
+        width={iconSize}
+        height={iconSize}
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className="shrink-0 opacity-80"
+      >
+        <circle cx="4.5" cy="3.5" r="1.5" />
+        <circle cx="4.5" cy="12.5" r="1.5" />
+        <circle cx="11.5" cy="5.5" r="1.5" />
+        <path d="M4.5 5v6M11.5 7c0 2.5-3 2.5-7 3.5" />
+      </svg>
+      <span className="truncate">{badge.label}</span>
     </span>
   )
 }

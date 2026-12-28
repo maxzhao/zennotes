@@ -119,6 +119,35 @@
   font-weight: 500;
   @apply border border-paper-300/80 bg-paper-200/70 text-ink-600;
 }
+.zn-chat-worktree-chip {
+  gap: 0.25rem;
+  max-width: 14rem;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.zn-session-worktree-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  min-width: 0;
+  max-width: 60%;
+  flex: 0 1 auto;
+  border-radius: 0.25rem;
+  padding-inline: 0.3rem;
+  @apply border border-paper-300/80 bg-paper-200/70 text-ink-600;
+}
+.zn-chat-worktree-chip[data-different='true'],
+.zn-session-worktree-badge[data-different='true'] {
+  border-color: rgb(var(--z-accent) / 0.45);
+  background: rgb(var(--z-accent) / 0.1);
+  @apply text-ink-800;
+}
+.zn-chat-worktree-chip[data-removed='true'],
+.zn-session-worktree-badge[data-removed='true'] {
+  border-color: rgb(var(--z-yellow) / 0.55);
+  background: rgb(var(--z-yellow) / 0.14);
+  @apply text-amber-700 dark:text-amber-300;
+}
 .zn-chat-status-pill {
   display: inline-flex;
   align-items: center;

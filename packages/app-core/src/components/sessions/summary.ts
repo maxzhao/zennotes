@@ -48,24 +48,38 @@ export function lookupRoleDisplayName(
   return roleCatalog?.find((entry) => entry.role_id?.trim().replace(/^@/, '') === id)?.display_name?.trim() || undefined
 }
 export const useSummaries = create<Record<string, SessionSummary>>(() => cachedTabs.summaries)
-function updatedSummary(old: SessionSummary, patch: SessionMeta | Partial<SessionRuntime>, focused: boolean) {
+function updatedSummary(
+  key: string,
+  old: SessionSummary,
+  patch: SessionMeta | Partial<SessionRuntime>,
+  focused: boolean,
+) {
   const next = { ...old }
   const meta = patch as SessionMeta
+  if (meta.session_mode) next.session_mode = meta.session_mode
+  if (meta.is_group !== undefined) next.is_group = meta.is_group
+  const isMeetingSession = Boolean(
+    next.is_group || next.session_mode === 'meeting' || key.startsWith('web:meeting:'),
+  )
+  const allowCompletedUnread = isMeetingSession
+    ? patch.notify_user === true
+    : patch.notify_user !== false
   const state = patch.execution_state
   if (state) {
     next.execution_state = state
     next.waiting_input = false
     next.waiting_for = null
     if (state !== 'idle') next.completed_unread = false
-    else if (executing(old.execution_state)) next.completed_unread = !focused
+    else if (executing(old.execution_state) && allowCompletedUnread)
+      next.completed_unread = !focused
   }
   if (patch.waiting_input !== undefined) next.waiting_input = patch.waiting_input
   if (patch.waiting_for !== undefined) next.waiting_for = patch.waiting_for
-  if (patch.completed_unread !== undefined) next.completed_unread = patch.completed_unread && !focused
+  if (patch.completed_unread !== undefined)
+    next.completed_unread = allowCompletedUnread ? patch.completed_unread && !focused : false
   if (patch.locked_by_local_nvim !== undefined) next.locked_by_local_nvim = patch.locked_by_local_nvim
   if (patch.action_permissions) next.action_permissions = patch.action_permissions
   if (meta.archived !== undefined) next.archived = meta.archived
-  if (meta.session_mode) next.session_mode = meta.session_mode
   const meetingIcon = meta.meetingIcon ?? meta.meeting_icon
   const meetingType = meta.meetingType ?? meta.meeting_type
   const generation = meta.handoffGeneration ?? meta.handoff_generation
@@ -80,13 +94,18 @@ function updatedSummary(old: SessionSummary, patch: SessionMeta | Partial<Sessio
   if (role) next.role = role
   const projectId = (patch as { project_id?: string | null }).project_id ?? meta.project_id
   if (projectId) next.project_id = projectId
+  if (typeof meta.checkout === 'string' && meta.checkout) next.checkout = meta.checkout
+  if (meta.checkout_branch !== undefined) next.checkout_branch = meta.checkout_branch
+  if (meta.checkout_available !== undefined) next.checkout_available = meta.checkout_available
+  if (meta.checkout_label !== undefined) next.checkout_label = meta.checkout_label
+  if (meta.is_primary_checkout !== undefined) next.is_primary_checkout = meta.is_primary_checkout
   return Object.keys(next).some((k) => next[k as keyof SessionSummary] !== old[k as keyof SessionSummary])
     ? next
     : undefined
 }
 export function summarize(key: string, patch: SessionMeta | Partial<SessionRuntime>, focused = false) {
   if (!key) return
-  const next = updatedSummary(useSummaries.getState()[key] ?? {}, patch, focused)
+  const next = updatedSummary(key, useSummaries.getState()[key] ?? {}, patch, focused)
   if (next) useSummaries.setState({ [key]: next })
 }
 export function summarizePage(items: WebSession[], before: Record<string, SessionSummary>) {
@@ -96,7 +115,7 @@ export function summarizePage(items: WebSession[], before: Record<string, Sessio
     const key = item.session_key
     // A runtime/ask event that arrived during the GET takes precedence over the page.
     if (!key || before[key] !== current[key]) continue
-    const next = updatedSummary(current[key] ?? {}, item, false)
+    const next = updatedSummary(key, current[key] ?? {}, item, false)
     if (next) updates[key] = next
   }
   if (Object.keys(updates).length) useSummaries.setState(updates)

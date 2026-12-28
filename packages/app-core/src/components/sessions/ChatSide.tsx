@@ -5,7 +5,10 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { ContextMenu } from '../ContextMenu'
 import { CloseIcon } from '../icons'
 import { resolveSessionCopyPayload, sessionIdMenuItem } from './session-id'
-import { useSessionTitles } from './summary'
+import { resolveSessionWorktreeBadge } from '@shared/web-chat'
+import { useSupervisor } from '../supervisor/feed'
+import { resolveTree, useTreeSelection } from './navigation'
+import { useSessionTitles, useSummaries } from './summary'
 import { useStore } from '../../store'
 import { hideSide, moveMain, moveSide, releaseSide, showSide, useChatLayout } from './layout'
 
@@ -18,6 +21,9 @@ export function ChatSide() {
 
   const { sides, visible, dockWidth } = useChatLayout()
   const titles = useSessionTitles()
+  const summaries = useSummaries()
+  const { overview } = useSupervisor()
+  const selection = useTreeSelection()
   const aside = useRef<HTMLElement>(null)
   const [dragWidth, setDragWidth] = useState<number>()
   const [headerMenu, setHeaderMenu] = useState<{ x: number; y: number }>()
@@ -118,11 +124,20 @@ export function ChatSide() {
             value={visible}
             onChange={(e) => showSide(e.target.value)}
           >
-            {Object.keys(sides).map((key) => (
-              <option key={key} value={key}>
-                {titles[key] || tr('sessions.untitledSession')}
-              </option>
-            ))}
+            {Object.keys(sides).map((key) => {
+              const summary = summaries[key]
+              const project = summary?.project_id
+                ? overview?.fleet.find((p) => p.project_id === summary.project_id)
+                : undefined
+              const activeCheckout = resolveTree(project, selection)?.path
+              const badge = resolveSessionWorktreeBadge(summary, project, activeCheckout)
+              const baseTitle = titles[key] || tr('sessions.untitledSession')
+              return (
+                <option key={key} value={key}>
+                  {badge ? `${baseTitle} [${badge.label}]` : baseTitle}
+                </option>
+              )
+            })}
           </select>
           {!narrow && (
             <button

@@ -201,6 +201,8 @@ export function MaxaHomeDashboard({
 
   const [homeSummary, setHomeSummary] = useState<HomeSummary | null>(null)
   const [reportMarkedRead, setReportMarkedRead] = useState(false)
+  const markedReadKeyRef = useRef<string | null>(null)
+  const summaryReqSeqRef = useRef(0)
   const [events, setEvents] = useState<EventFeedItem[]>([])
   const [timelineTab, setTimelineTab] = useState<'pending' | 'unread'>('pending')
   const [timelineIndex, setTimelineIndex] = useState(0)
@@ -245,10 +247,18 @@ export function MaxaHomeDashboard({
   useEffect(() => {
     if (!overview) return
     let active = true
+    const seq = ++summaryReqSeqRef.current
     void request<HomeSummary>(query(base + '/home/summary', projectId ? { project_id: projectId } : {}))
       .then((res) => {
-        if (active) {
-          setHomeSummary(res)
+        if (!active || seq !== summaryReqSeqRef.current) return
+        setHomeSummary(res)
+        if (
+          res.scope !== 'global' ||
+          !res.report ||
+          res.report.read ||
+          res.report.dedup_key !== markedReadKeyRef.current
+        ) {
+          markedReadKeyRef.current = null
           setReportMarkedRead(false)
         }
       })
@@ -670,14 +680,28 @@ export function MaxaHomeDashboard({
   const markCurrentReportRead = () => {
     if (homeSummary?.scope !== 'global' || !homeSummary.report) return
     const report = homeSummary.report
+    markedReadKeyRef.current = report.dedup_key
+    summaryReqSeqRef.current += 1
     setReportMarkedRead(true)
     void post(base + '/notifications/read', {
       note_path: report.note_path,
       dedup_key: report.dedup_key,
       project_id: GLOBAL_PROJECT_ID,
     })
-      .then(() => refreshOverview())
-      .catch(() => setReportMarkedRead(false))
+      .then(() => {
+        setHomeSummary((prev) =>
+          prev?.scope === 'global' && prev.report?.dedup_key === report.dedup_key
+            ? { ...prev, report: { ...prev.report, read: true } }
+            : prev,
+        )
+        refreshOverview()
+      })
+      .catch(() => {
+        if (markedReadKeyRef.current === report.dedup_key) {
+          markedReadKeyRef.current = null
+          setReportMarkedRead(false)
+        }
+      })
   }
 
   const globalReport = homeSummary?.scope === 'global' ? homeSummary.report : null
@@ -795,6 +819,8 @@ export function MaxaHomeDashboard({
                     <button
                       type="button"
                       onClick={() => {
+                        markedReadKeyRef.current = globalReport.dedup_key
+                        summaryReqSeqRef.current += 1
                         setReportMarkedRead(true)
                         openDailyReportNote(globalReport.note_path, {
                           dedupKey: globalReport.dedup_key,

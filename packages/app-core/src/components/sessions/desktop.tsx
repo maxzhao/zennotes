@@ -459,7 +459,7 @@ export function notifyDesktop(event: WorkspaceNotice) {
   if (type === 'approval_created' && useSettled.getState().has(id)) return
   const prefs = getNotificationPrefs()
   if (type === 'approval_created' && !prefs.notifyAsk) return
-  if (type === 'turn_done' && !prefs.notifyDone) return
+  if (type === 'turn_done' && (event.notify_user === false || !prefs.notifyDone)) return
   if (type === 'approval_created') {
     playNotificationSound('ask')
   } else if (type === 'turn_done') {

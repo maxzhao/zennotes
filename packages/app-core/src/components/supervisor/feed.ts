@@ -11,16 +11,19 @@ import {
   workspaceNotice,
 } from '../sessions/summary'
 import {
+  GLOBAL_PROJECT_ID,
   collectScopedHostOccupancies,
   matchesNoticeScope,
   matchesSessionSummaryScope,
   resolveAllowedProjects,
 } from '../sessions/scope'
+import { handleCrossCheckoutDerived } from '../sessions/cross-checkout'
 import { sessionMembershipChanged } from '../sessions/session-list'
 import { openSessionKeys, saveTabMetadata, tabMetadata } from '../sessions/tab-titles'
 import { useChatLayout } from '../sessions/layout'
 import { useStore } from '../../store'
 import {
+  isSessionCrossCheckoutDerived,
   isSessionRuntimeChanged,
   type SessionRuntimeChanged,
   type WorktreeBusy,
@@ -229,6 +232,7 @@ export function markDailyReportReadIfNeeded(notePath: string | null | undefined,
   const targetBase = base ?? `${webWorkspace.hostApiBase}/maxa/supervisor/v1`
   void post(targetBase + '/notifications/read', {
     note_path: normalized,
+    project_id: GLOBAL_PROJECT_ID,
     ...(dedupKey ? { dedup_key: dedupKey } : {}),
   })
     .then(() => {
@@ -351,7 +355,7 @@ function reconcileStaleSummaries(
     if (!isExecutingState(prev?.execution_state)) continue
     if (current[key] !== prev) continue
     if (!matchesSessionSummaryScope(key, prev.project_id, allowedProjects, global)) continue
-    if (!liveKeys.has(key)) summarize(key, { execution_state: 'idle' })
+    if (!liveKeys.has(key)) summarize(key, { execution_state: 'idle', notify_user: false })
   }
 }
 function withoutSettled(overview: SupervisorOverview, global: boolean, justSettled = false) {
@@ -624,6 +628,23 @@ function observe(scope: Snapshot) {
                 summarize(key, { archived })
                 sessionMembershipChanged(key, archived)
               }
+              if (isSessionCrossCheckoutDerived(update)) {
+                const allowed = matchesNoticeScope(
+                  update.project_id,
+                  update.source_session_key,
+                  resolveAllowedProjects(snapshot.overview, {
+                    global: scope.global,
+                    projectId: !scope.global ? webWorkspace.projectId : undefined,
+                  }),
+                  scope.global,
+                )
+                if (allowed) {
+                  handleCrossCheckoutDerived(update, refreshOverview)
+                  runtimeVersion++
+                  if (!timer) schedule(120)
+                }
+                return
+              }
               if (update.type === 'session_meta_updated' && key) {
                 const meta = update.meta ?? update
                 const archived = useSummaries.getState()[key]?.archived
@@ -636,17 +657,29 @@ function observe(scope: Snapshot) {
                 ['approval_created', 'approval_settled', 'human_notify', 'turn_done'].includes(update.type)
               ) {
                 const id = update.request_id ?? update.card?.request_id
+                const existingSummary = key ? useSummaries.getState()[key] : undefined
+                const isMeetingTurn =
+                  !!key &&
+                  (key.startsWith('web:meeting:') ||
+                    existingSummary?.session_mode === 'meeting' ||
+                    existingSummary?.is_group === true ||
+                    update.session_mode === 'meeting' ||
+                    update.is_group === true)
+                const suppressTurnNotice =
+                  update.type === 'turn_done' &&
+                  (isMeetingTurn ? update.notify_user !== true : update.notify_user === false)
                 if (update.type === 'turn_done' && key) {
                   summarize(key, {
                     execution_state: update.status === 'failed' ? 'failed' : 'idle',
-                    completed_unread: update.status !== 'failed',
+                    completed_unread: update.status !== 'failed' && !suppressTurnNotice,
+                    ...(update.notify_user !== undefined ? { notify_user: update.notify_user } : {}),
                     ...(update.project_id ? { project_id: update.project_id } : {}),
                   })
                   if (snapshot.overview) {
                     publish({ ...snapshot, overview: withoutActiveSession(snapshot.overview, key) })
                   }
                 }
-                if (id) {
+                if (id && !suppressTurnNotice) {
                   const eventProjectId =
                     update.project_id ??
                     update.card?.project_id ??
@@ -702,6 +735,7 @@ function observe(scope: Snapshot) {
           ...instanceEvents,
           'quota_updated',
           'session_runtime_changed',
+          'session.cross_checkout_derived',
           'session_meta_updated',
           'session_created',
           'session_deleted',

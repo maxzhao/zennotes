@@ -18,6 +18,7 @@ export interface SessionSignals {
   waiting_input?: boolean
   waiting_for?: SessionWait | null
   completed_unread?: boolean
+  notify_user?: boolean
 }
 export interface SessionRuntime extends SessionSignals {
   project_id: string
@@ -55,6 +56,34 @@ export interface WorktreeBusy {
   status?: string
 }
 export type SessionProtectionReason = 'active_project_topic_binding'
+export interface SessionCrossCheckoutDerived {
+  type: 'session.cross_checkout_derived'
+  project_id: string
+  source_session_key: string
+  target_session_key: string
+  source_checkout: string
+  target_checkout: string
+  auto_started: boolean
+  worktree_busy: boolean
+  title: string
+}
+export function isSessionCrossCheckoutDerived(value: unknown): value is SessionCrossCheckoutDerived {
+  if (!value || typeof value !== 'object') return false
+  const event = value as Partial<SessionCrossCheckoutDerived>
+  return (
+    event.type === 'session.cross_checkout_derived' &&
+    typeof event.project_id === 'string' &&
+    typeof event.source_session_key === 'string' &&
+    !!event.source_session_key &&
+    typeof event.target_session_key === 'string' &&
+    !!event.target_session_key &&
+    typeof event.source_checkout === 'string' &&
+    typeof event.target_checkout === 'string' &&
+    typeof event.auto_started === 'boolean' &&
+    typeof event.worktree_busy === 'boolean' &&
+    typeof event.title === 'string'
+  )
+}
 export interface WebSession extends SessionSignals {
   session_key: string
   protected?: boolean
@@ -64,6 +93,8 @@ export interface WebSession extends SessionSignals {
   project_id: string
   checkout: string
   checkout_branch: string | null
+  checkout_available?: boolean
+  checkout_label?: string | null
   is_primary_checkout: boolean
   execution_state: ExecutionState
   locked_by_local_nvim: boolean
@@ -112,6 +143,7 @@ export interface WorkspaceNotice {
   title?: string
   message?: string
   status?: string
+  notify_user?: boolean
 }
 export type AskAnswer = { id: string } & ({ text: string } | { selected: string })
 export type AskResponse =
@@ -444,7 +476,7 @@ export type ChatEvent = { sessionKey: string; seq: number } & (
   | { type: 'stream.delta'; kind: 'text' | 'reasoning' | 'reset'; delta: string }
   | { type: 'message.committed'; message: SettledMessage }
   | { type: 'activity.tool_upsert'; tools: LiveToolNode[] }
-  | { type: 'activity.cleared' }
+  | { type: 'activity.cleared'; notify_user?: boolean }
   | { type: 'interaction.ask_opened'; ask: ChatAsk | WorkerAsk }
   | { type: 'interaction.ask_closed'; requestId: string }
   | { type: 'client_tool.invoke'; targetClientId: string; call: ClientCall }

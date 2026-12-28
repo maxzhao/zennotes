@@ -2170,7 +2170,10 @@ it('shows display names (never raw @group_manager/@group-manager) before executi
     try {
       const chip = () => host.querySelector('[data-header-role]')?.textContent
       const statusPill = () => host.querySelector('.zn-chat-status-pill')
-      expect(host.querySelector('[data-header-role]')?.nextElementSibling).toBe(statusPill())
+      const roleEl = host.querySelector('[data-header-role]')
+      const worktreeEl = host.querySelector('[data-worktree-badge]')
+      expect(roleEl?.nextElementSibling).toBe(worktreeEl)
+      expect(worktreeEl?.nextElementSibling).toBe(statusPill())
       expect(chip()).toBe('默认角色')
       act(() => applyRoleIcons([
         { role_id: 'frontend', display_name: '前端工程师' },

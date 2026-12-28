@@ -4,7 +4,7 @@ import { useProjectAdminServiceReady } from '../../lib/project-files'
 import { ReadonlySource, ReadonlyVimSurface } from './ReadonlyVimSurface'
 import { ChatVim } from './chat-vim'
 import { SessionTree, treeNodes, useTreePanel } from './SessionTree'
-import { Generation, RoleIcon, SessionIcon } from './SessionIndicator'
+import { Generation, RoleIcon, SessionIcon, WorktreeBadge } from './SessionIndicator'
 import { ProjectBackground } from './ProjectBackground'
 import { moveSide, useChatLayout, toggleRoster } from './layout'
 import {
@@ -27,13 +27,20 @@ import {
 } from 'react'
 import { useStore } from 'zustand'
 import type { SettledMessage, WebAsset } from '@zennotes/bridge-contract/web-chat'
-import { readOnlyReason } from '@shared/web-chat'
+import {
+  isCheckoutUnavailable,
+  readOnlyReason,
+  resolveSessionWorktreeBadge,
+} from '@shared/web-chat'
 import {
   clearSessionJumpTarget,
   executionLabels,
   forkSession,
   openChatTab,
+  resolveTree,
+  sessionTitle,
   useSessionJumpTarget,
+  useTreeSelection,
 } from './navigation'
 import { askKey, lookupRoleDisplayName, useRoleCatalog } from './summary'
 import { useSupervisor } from '../supervisor/feed'
@@ -336,6 +343,30 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
   const { overview } = useSupervisor()
   const projectAdminReady = useProjectAdminServiceReady()
   const project = overview?.fleet.find((p) => p.project_id === v.session?.project_id)
+  const selection = useTreeSelection()
+  const activeSelectedCheckout = resolveTree(project, selection)?.path
+  const worktreeBadge = resolveSessionWorktreeBadge(v.session, project, activeSelectedCheckout)
+  const checkoutUnavailable = isCheckoutUnavailable(v.session)
+  const primaryCheckout = useMemo(
+    () =>
+      project?.checkouts.find((tree) => tree.is_primary && tree.available)?.path ||
+      project?.checkouts.find((tree) => tree.available)?.path ||
+      undefined,
+    [project],
+  )
+  const [forkingToPrimary, setForkingToPrimary] = useState(false)
+  const forkToPrimary = useCallback(async () => {
+    if (!primaryCheckout || forkingToPrimary) return
+    setForkingToPrimary(true)
+    try {
+      const created = await forkSession(c.url, undefined, { targetCheckout: primaryCheckout })
+      openChatTab(created.session_key, sessionTitle(created))
+    } catch (e) {
+      c.report(e)
+    } finally {
+      setForkingToPrimary(false)
+    }
+  }, [c, primaryCheckout, forkingToPrimary])
   const projectRoot = v.session?.checkout || project?.project_root || null
   const [codePreview, setCodePreview] = useState<CodeFilePreviewTarget | null>(null)
   const [mediaPreview, setMediaPreview] = useState<WebAsset | null>(null)
@@ -574,7 +605,8 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
   const widthInfo = CHAT_WIDTH_PRESETS[chatPrefs.widthPreset]
   const nextWidthLabel = CHAT_WIDTH_PRESETS[widthInfo.next].label
   const rootDisplayProps = chatDisplayRootProps(chatPrefs)
-  const hasComposer = v.session && !v.session.locked_by_local_nvim && !v.session.archived
+  const hasComposer =
+    v.session && !v.session.locked_by_local_nvim && !v.session.archived && !checkoutUnavailable
   const statusMode = !hasComposer && mode.startsWith(tr('sessions.composer')) ? tr('sessions.messagesNORMALReadOnly') : mode
   const connecting = v.network === 'loading' || v.network === 'connecting'
   const reason = v.session && readOnlyReason(v.session)
@@ -606,6 +638,7 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
               <SessionTitle channel={c} session={v.session} />
               <Generation sessionKey={c.key} header />
               {headerRoleLabel && <span className="zn-chat-chip" data-header-role>{headerRoleLabel}</span>}
+              <WorktreeBadge badge={worktreeBadge} />
               <span className="zn-chat-status-pill" data-tone={state} role="status">
                 <span className="zn-chat-status-dot" aria-hidden="true" />
                 <span>{executionLabels[state]}</span>
@@ -774,9 +807,22 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
                 )}
               </div>
               {reason && (
-                <p className="zn-chat-width p-2 text-xs text-ink-500" role="status">
-                  {reason}
-                </p>
+                <div
+                  className="zn-chat-width flex flex-wrap items-center justify-between gap-2 p-2 text-xs text-ink-500"
+                  role="status"
+                >
+                  <span>{reason}</span>
+                  {checkoutUnavailable && !meeting && !v.session?.archived && primaryCheckout && (
+                    <button
+                      type="button"
+                      className="zn-chat-header-btn text-accent disabled:opacity-60"
+                      disabled={forkingToPrimary}
+                      onClick={() => void forkToPrimary()}
+                    >
+                      {forkingToPrimary ? '分叉中…' : '分叉到主工作树继续'}
+                    </button>
+                  )}
+                </div>
               )}
               {hasComposer && <ComposerDock channel={c} handle={composer} vimMode={vimMode} />}
               <SessionFooter

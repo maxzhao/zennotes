@@ -1,5 +1,10 @@
-import type { CheckoutOccupancy, HostState } from './web-chat'
-export type { CheckoutOccupancy, HostState, SessionRuntimeChanged } from './web-chat'
+import type { CheckoutOccupancy, HostState, WebSession } from './web-chat'
+export type {
+  CheckoutOccupancy,
+  HostState,
+  SessionCrossCheckoutDerived,
+  SessionRuntimeChanged,
+} from './web-chat'
 /** Same-origin znserver /maxa/supervisor/v1 wire types. */
 export type AutomationTier = 'observe' | 'supervised' | 'autonomous'
 
@@ -98,6 +103,7 @@ export interface SupervisorProject extends ProjectMeta {
   approved_checkouts: { path: string; available: boolean; error: string | null }[]
   open_mandates: number
   active_mandates: number
+  unavailable_checkout_session_count?: number
 }
 
 export interface ConfigChangePrompt {
@@ -796,6 +802,8 @@ export function supervisorClient(
     createThread: (body: CreateThread) => post<ChatThread>(base + '/sessions', body),
     patchThread: (key: string, body: { title: string } | { archived: boolean }) =>
       change<ChatThread>(`${base}/sessions/${enc(key)}`, 'PATCH', body),
+    forkSession: (key: string, body?: { up_to_cycle?: number; target_checkout?: string }) =>
+      post<WebSession>(`${base}/sessions/${enc(key)}/fork`, body ?? {}),
     idleStatus: () => request<IdleStatus>(base + '/idle/status'),
     calendarDays: (year: number, month?: number) =>
       request<{ days: CalendarDay[] }>(
