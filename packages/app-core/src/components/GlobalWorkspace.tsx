@@ -22,6 +22,9 @@ import { ToastHost } from './ui'
 
 const VaultWorkspace = lazy(() => import('../App'))
 const Editor = lazy(() => import('./Editor').then((module) => ({ default: module.Editor })))
+const WorktreeSwitcher = lazy(() =>
+  import('./WorktreeSwitcher').then((module) => ({ default: module.WorktreeSwitcher })),
+)
 
 import { WorkspaceIdentity } from './WorkspaceIdentity'
 
@@ -157,6 +160,7 @@ function DirectoryWorkspace(): JSX.Element {
     void restoreGlobalWorkspace()
   }, [])
   const settings = useStore((s) => s.settingsOpen)
+  const zenMode = useStore((s) => s.zenMode)
   const [sessions, showSessions] = useState(false)
   const setShowProjects = (projectDirectoryOpen: boolean) => useStore.setState({ projectDirectoryOpen })
   const layout = useStore((s) => s.paneLayout)
@@ -219,6 +223,11 @@ function DirectoryWorkspace(): JSX.Element {
         </>
       )}
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {!zenMode && (
+          <Suspense fallback={null}>
+            <WorktreeSwitcher />
+          </Suspense>
+        )}
         <ProjectDirectoryView>
           <Suspense fallback={<p className="p-6 text-sm text-ink-400">{tr('nav.loadingWorkspace2')}</p>}>
             <Editor />

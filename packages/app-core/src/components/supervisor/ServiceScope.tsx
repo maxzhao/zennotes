@@ -3,7 +3,7 @@ import { useI18n as useLiveLocale } from '../../lib/i18n'
 import { useState, useRef, type ReactNode } from 'react'
 import type { SupervisorOverview } from '@zennotes/bridge-contract/supervisor'
 import { webWorkspace } from '../../lib/web-workspace'
-import { openApprovals, useCronSelection } from '../sessions/navigation'
+import { openApprovals } from '../sessions/navigation'
 import { PlaneContext, type Plane } from './controls'
 import { useSupervisor, useRead, refreshOverview, RequestError } from './feed'
 import './supervisor.css'
@@ -97,8 +97,6 @@ function BoundScope({
     revision,
     go: (action, key = '') => {
       if (action === 'approvals') openApprovals(key)
-      if (action === 'cron' || action === 'newCron')
-        useCronSelection.setState({ id: action === 'newCron' ? key : null })
     },
     switchTo: (_, action, key = '') => {
       if (action === 'approvals') openApprovals(key, true)

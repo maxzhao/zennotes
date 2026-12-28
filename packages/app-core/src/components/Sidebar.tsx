@@ -2732,7 +2732,7 @@ export function Sidebar({ narrow, hostProject }: { narrow: boolean; hostProject?
     if (window.zen.getAppInfo().runtime === "web") {
       items.push({ kind: "separator" });
       items.push({
-        label: worktreeBarCollapsed ? "显示工作树栏" : "隐藏工作树栏",
+        label: `${worktreeBarCollapsed ? "显示" : "隐藏"}${webWorkspace.scope === "global" ? "全局状态栏" : "工作树栏"}`,
         onSelect: () => toggleWorktreeBar(),
       });
     }

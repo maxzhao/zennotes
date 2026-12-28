@@ -36,6 +36,7 @@ import { canManageWorkflows } from './workflow-workspace'
 import { toggleCheckbox } from './cm-toggle-checkbox'
 import { isProjectTerminalSupported, useProjectTerminal } from './project-terminal-state'
 import { toggleWorktreeBar } from '../components/WorktreeSwitcher'
+import { webWorkspace } from './web-workspace'
 import {
   harperAddWordAtCursor,
   harperApplyFirstSuggestion,
@@ -2434,9 +2435,9 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
 
   cmds.push({
     id: 'app.worktreeBar',
-    title: '显示/隐藏工作树栏',
+    title: webWorkspace.scope === 'global' ? '显示/隐藏全局状态栏' : '显示/隐藏工作树栏',
     category: tr('editor.view'),
-    keywords: 'worktree bar header collapse 工作树 折叠 隐藏 显示',
+    keywords: 'worktree bar header collapse global status 工作树 全局状态栏 顶栏 折叠 隐藏 显示',
     when: () => window.zen?.getAppInfo?.().runtime === 'web',
     run: () => toggleWorktreeBar(),
   })

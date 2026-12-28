@@ -13,12 +13,8 @@ import {
   useSessionLists,
 } from './session-list'
 import { webWorkspace } from '../../lib/web-workspace'
-import { Cron } from '../supervisor/Cron'
-import { ServiceScope } from '../supervisor/ServiceScope'
-import { useCronSelection } from './navigation'
 import { useCallback, useEffect, useState } from 'react'
 import type { SessionPage, WebSession } from '@zennotes/bridge-contract/web-chat'
-import type { CronList } from '@zennotes/bridge-contract/supervisor'
 import { chatTabPath, chatKey } from '@shared/web-chat'
 import { findLeaf, allLeaves } from '../../lib/pane-layout'
 import { confirmApp } from '../../lib/confirm-requests'
@@ -26,7 +22,7 @@ import { useStore } from '../../store'
 import { Glyph } from '../supervisor/Glyph'
 import { ContextMenu, type ContextMenuItem } from '../ContextMenu'
 import { PlusIcon } from '../icons'
-import { api, change, enc, post, query, refreshOverview, request, useSupervisor } from '../supervisor/feed'
+import { change, enc, post, query, refreshOverview, request, useSupervisor } from '../supervisor/feed'
 import { Modal, openHost, PlaneContext, projectName } from '../supervisor/controls'
 import { minutesNote, roleTag } from '../Meetings'
 import { ThreadForm } from './ThreadForm'
@@ -38,7 +34,6 @@ import {
   getSavedTree,
   resolveTree,
   selectTree,
-  openScheduleRule,
   useSessionTitles,
   sessionTitle,
   renameSession,
@@ -213,13 +208,11 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
     if (selection.checkout) {
       if (global) setAllProjects(true)
       setAllTrees(false)
-      setRules(false)
       choose('all')
       archive(false)
       search('')
     }
   }, [selection, global])
-  const [rules, setRules] = useState(false)
   const [origin, choose] = useState('all'),
     [archived, archive] = useState(false),
     [q, search] = useState('')
@@ -325,30 +318,6 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
         },
         lockedSession(s),
       )
-    } else if (s.cron_job_id) {
-      const id = s.cron_job_id
-      items.push({
-        label: tr('sessions.viewSchedule'),
-        onSelect: () => {
-          setRules(true)
-          openScheduleRule(global, id)
-        },
-      })
-      add(tr('sessions.runOnceNow'), () => post(base + '/cron/' + enc(id) + '/run', { trial: true }))
-      add(tr('sessions.pauseSchedule'), async () => {
-        const jobs = await request<CronList>(
-          query(base + '/cron', { project_id: project?.project_id, job_id: id }),
-        )
-        const j = jobs.items.find((item) => item.job_id === id)
-        if (!j) throw Error(tr('sessions.scheduleNotFound'))
-        const { recent_outcomes, ...config } = j.config
-        await api(base).updateCron(id, {
-          ...config,
-          mode: j.mode,
-          schedule_expr: j.schedule_expr,
-          enabled: false,
-        })
-      })
     }
     if (busySession(s) && s.action_permissions?.can_cancel)
       add(tr('sessions.stopRun'), () => post(endpoint + '/cancel', { mode: 'hard' }))
@@ -425,71 +394,54 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
         </button>
         <button
           type="button"
-          className="zn-panel-header-button flex h-8 shrink-0 items-center rounded-md px-2 text-xs text-ink-600 [@media(hover:hover)]:hover:bg-paper-200/70 aria-pressed:bg-paper-300/70 aria-pressed:font-medium aria-pressed:text-ink-900"
-          aria-pressed={rules}
-          onClick={() => {
-            setRules(!rules)
-            useCronSelection.setState({ id: null })
-          }}
+          disabled={!data || busy}
+          aria-label={tr('sessions.new')}
+          title={tr('sessions.new')}
+          className="zn-panel-header-button flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-ink-600 [@media(hover:hover)]:hover:bg-paper-200/70 disabled:cursor-not-allowed disabled:opacity-40"
+          onClick={() => create(true)}
         >
-          {rules ? tr('sessions.backToSession') : tr('sessions.schedules')}
+          <PlusIcon width={14} height={14} />
+          <span>{tr('sessions.new')}</span>
         </button>
-        {!rules && (
-          <button
-            type="button"
-            disabled={!data || busy}
-            aria-label={tr('sessions.new')}
-            title={tr('sessions.new')}
-            className="zn-panel-header-button flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-ink-600 [@media(hover:hover)]:hover:bg-paper-200/70 disabled:cursor-not-allowed disabled:opacity-40"
-            onClick={() => create(true)}
-          >
-            <PlusIcon width={14} height={14} />
-            <span>{tr('sessions.new')}</span>
-          </button>
-        )}
       </header>
-      {!rules && (
-        <div className="shrink-0 px-3">
-          <label className="flex h-9 w-full items-center gap-2 rounded-lg border border-paper-300 bg-transparent px-2.5 text-sm text-ink-600 focus-within:border-accent focus-within:text-ink-900">
-            <Glyph name="search" size={16} />
-            <input
-              type="search"
-              className="w-full min-w-0 bg-transparent text-ink-900 placeholder:text-ink-500 outline-none"
-              aria-label={tr('sessions.searchSessions')}
-              placeholder={tr('sessions.searchSessions')}
-              value={q}
-              onChange={(e) => search(e.target.value)}
-            />
-          </label>
-        </div>
-      )}
-      {!rules && (
-        <div
-          role="group"
-          aria-label={tr('sessions.sessionList')}
-          className="mx-3 mt-3 flex shrink-0 rounded-lg border border-paper-300 p-0.5"
-        >
-          {Object.entries({
-            all: tr('sessions.all'),
-            manual: tr('sessions.manual'),
-            cron: tr('sessions.scheduled'),
-            channel: tr('sessions.channel'),
-          }).map(
-            ([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={origin === value}
-                onClick={() => choose(value)}
-                className="zn-panel-segment h-8 min-w-0 flex-1 truncate rounded-md px-1 text-sm text-ink-600 [@media(hover:hover)]:hover:bg-paper-200/70 aria-pressed:bg-paper-300/70 aria-pressed:font-medium aria-pressed:text-ink-900"
-              >
-                {label}
-              </button>
-            ),
-          )}
-        </div>
-      )}
-      {!rules && global && (
+      <div className="shrink-0 px-3">
+        <label className="flex h-9 w-full items-center gap-2 rounded-lg border border-paper-300 bg-transparent px-2.5 text-sm text-ink-600 focus-within:border-accent focus-within:text-ink-900">
+          <Glyph name="search" size={16} />
+          <input
+            type="search"
+            className="w-full min-w-0 bg-transparent text-ink-900 placeholder:text-ink-500 outline-none"
+            aria-label={tr('sessions.searchSessions')}
+            placeholder={tr('sessions.searchSessions')}
+            value={q}
+            onChange={(e) => search(e.target.value)}
+          />
+        </label>
+      </div>
+      <div
+        role="group"
+        aria-label={tr('sessions.sessionList')}
+        className="mx-3 mt-3 flex shrink-0 rounded-lg border border-paper-300 p-0.5"
+      >
+        {Object.entries({
+          all: tr('sessions.all'),
+          manual: tr('sessions.manual'),
+          cron: tr('sessions.scheduled'),
+          channel: tr('sessions.channel'),
+        }).map(
+          ([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={origin === value}
+              onClick={() => choose(value)}
+              className="zn-panel-segment h-8 min-w-0 flex-1 truncate rounded-md px-1 text-sm text-ink-600 [@media(hover:hover)]:hover:bg-paper-200/70 aria-pressed:bg-paper-300/70 aria-pressed:font-medium aria-pressed:text-ink-900"
+            >
+              {label}
+            </button>
+          ),
+        )}
+      </div>
+      {global && (
         <label className="mx-3 mt-2 flex shrink-0 items-center justify-between gap-2 text-xs text-ink-500">
           <span>{tr('sessions.scope')}</span>
           <select
@@ -506,7 +458,7 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
           </select>
         </label>
       )}
-      {!rules && selectedProject && (
+      {selectedProject && (
         <div className="mx-3 mt-2 flex shrink-0 items-center gap-1 text-xs">
           {[false, true].map((all) => (
             <button
@@ -537,19 +489,7 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
           )}
         </div>
       )}
-      {rules ? (
-        <div
-          className="sv zn-sidebar-scroll mt-1 min-h-0 flex-1 overflow-y-auto px-3 pb-3"
-          style={{ scrollbarGutter: 'stable', background: 'transparent' }}
-        >
-          <div className="sv-stack">
-            <ServiceScope>
-              <Cron />
-            </ServiceScope>
-          </div>
-        </div>
-      ) : (
-        <>
+      <>
           <div className="mx-3 mt-2 flex shrink-0 items-center justify-between px-0.5 text-xs text-ink-500">
             <select
               className="bg-transparent text-ink-600 outline-none hover:text-ink-900"
@@ -636,8 +576,7 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
           {popup && (
             <ContextMenu x={popup.x} y={popup.y} items={actions(popup.s)} onClose={() => menu(undefined)} />
           )}
-        </>
-      )}
+      </>
       {data && (creating || binding) && (
         <PlaneContext.Provider
           value={{

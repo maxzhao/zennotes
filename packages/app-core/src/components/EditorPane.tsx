@@ -1024,8 +1024,9 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
   const chatCollapsed = useChatLayout((s) => s.collapsed)
   const retainedChatKey =
     chatCollapsed && chatSides[chatCollapsed] ? chatCollapsed : Object.keys(chatSides)[0]
-  const showWorktreeRestore =
-    isWeb && !zenMode && webWorkspace.scope !== 'global' && worktreeBarCollapsed && isTopLeft
+  const showWorktreeRestore = isWeb && !zenMode && worktreeBarCollapsed && isTopLeft
+  const worktreeBarRestoreLabel =
+    webWorkspace.scope === 'global' ? '显示全局状态栏' : '显示工作树栏'
   const showCollapsedChatRestore =
     isWeb && !zenMode && !chatVisible && !!retainedChatKey && isTopLeft
   const dragsWindow = useStore(
@@ -4686,8 +4687,8 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
             <button
               type="button"
               data-worktree-bar-restore=""
-              aria-label="显示工作树栏"
-              title="显示工作树栏"
+              aria-label={worktreeBarRestoreLabel}
+              title={worktreeBarRestoreLabel}
               aria-expanded={false}
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-accent transition hover:bg-paper-200 hover:text-ink-900"
               onClick={() => setWorktreeBarCollapsed(false)}
@@ -4732,8 +4733,8 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
               <button
                 type="button"
                 data-worktree-bar-restore=""
-                aria-label="显示工作树栏"
-                title="显示工作树栏"
+                aria-label={worktreeBarRestoreLabel}
+                title={worktreeBarRestoreLabel}
                 aria-expanded={false}
                 className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-accent transition hover:bg-paper-200 hover:text-ink-900"
                 onClick={() => setWorktreeBarCollapsed(false)}

@@ -21,16 +21,16 @@ export interface Plane {
   base: string
   data: SupervisorOverview
   project?: SupervisorProject
-  route?: 'radar' | 'sources' | 'newCron'
+  route?: 'radar' | 'sources'
   id: string
   filter: string
   go: (
-    route: 'approvals' | 'newCron' | 'cron' | 'home' | 'radar' | 'sources' | 'channels' | 'memory',
+    route: 'approvals' | 'home' | 'radar' | 'sources' | 'channels' | 'memory',
     id?: string,
   ) => void
   switchTo: (
     project?: SupervisorProject,
-    route?: 'approvals' | 'newCron' | 'cron' | 'home' | 'radar' | 'sources' | 'channels' | 'memory',
+    route?: 'approvals' | 'home' | 'radar' | 'sources' | 'channels' | 'memory',
     id?: string,
     minutes?: string,
   ) => void

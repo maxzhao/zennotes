@@ -1,5 +1,6 @@
 import type {
   Checkout,
+  GlobalHostStatus,
   ProjectFileTarget,
   SupervisorProject,
   ProjectTerminalExec,
@@ -24,6 +25,17 @@ export function treeStatus(tree: Checkout) {
     ? `${active.execution_state === 'waiting_ask' ? '等待拍板' : '正在运行'} · ${active.title || '未命名会话'}`
     : '空闲'
   return status + (tree.locked_by_local_nvim ? ' · 本地 Neovim 占用' : '')
+}
+export function globalHostStatus(host?: GlobalHostStatus | null): string {
+  const active = host?.occupancy
+  if (active) {
+    const base = `${active.execution_state === 'waiting_ask' ? '等待拍板' : '正在运行'} · ${active.title || '未命名会话'}`
+    const extra = (host?.occupying_sessions?.length ?? 0) > 1 ? host!.occupying_sessions!.length - 1 : 0
+    return extra > 0 ? `${base} (+${extra})` : base
+  }
+  if (host?.host_state === 'degraded') return '宿主异常'
+  if (host?.host_state === 'starting') return '启动中'
+  return '空闲'
 }
 export function quickQuery(value: string) {
   if (value.startsWith('>')) return { mode: 'command' as const, text: value.slice(1).trimStart() }

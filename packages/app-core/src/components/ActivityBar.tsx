@@ -277,8 +277,8 @@ function SessionsCountTracker({ onCount }: { onCount: (count: number) => void })
 }
 
 function GitSummaryTracker() {
-  const { tree } = useWorktree()
-  useGitSummarySync(tree?.path)
+  const { project, tree } = useWorktree()
+  useGitSummarySync(project ? tree?.path : undefined)
   return null
 }
 
@@ -928,7 +928,7 @@ export function ActivityBar({
           y={projectCtxMenu.y}
           items={[
             {
-              label: worktreeBarCollapsed ? '显示工作树栏' : '隐藏工作树栏',
+              label: `${worktreeBarCollapsed ? '显示' : '隐藏'}${webWorkspace.scope === 'global' ? '全局状态栏' : '工作树栏'}`,
               onSelect: () => toggleWorktreeBar(),
             },
           ]}
@@ -936,7 +936,7 @@ export function ActivityBar({
         />
       )}
       {isWeb && <SessionsCountTracker onCount={setRunningSessions} />}
-      {isWeb && !global && <GitSummaryTracker />}
+      {isWeb && !directorySessions && <GitSummaryTracker />}
       {isWeb && <Notifications controller={controller} />}
       {isProjectTerminalSupported() && (
         <TerminalPopover controller={controller} triggerRef={terminalTriggerRef} />

@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  globalHostStatus,
   isForbiddenGitPath,
   isForbiddenVaultGitPath,
   parseProjectDiffTab,
@@ -17,6 +18,7 @@ import {
   addReviewComment,
   clearExtensionViewBadges,
   clearReviewComments,
+  formatGitSummaryTooltip,
   formatReviewCommentsPrompt,
   getReviewComments,
   openGitSourceFile,
@@ -25,6 +27,7 @@ import {
   useExtensionViewBadges,
   useGitReviewComments,
   useGitSummaryStore,
+  type GitSummary,
 } from './project-git'
 import { makeExtensionAPI, useExtensions, type Extension } from '../components/ExtensionHost'
 import { ActivityBar } from '../components/ActivityBar'
@@ -37,15 +40,29 @@ import { useTreeSelection } from '../components/sessions/navigation'
 import { panel, useWorkbench } from '../components/sessions/workbench'
 
 const supState = vi.hoisted(() => ({
+  global: false,
+  base: '/host/p/proj-1/api/supervisor/v1',
   overview: undefined as SupervisorOverview | undefined,
   listeners: new Set<() => void>(),
+}))
+
+const webWorkspaceMock = vi.hoisted(() => ({
+  mode: 'multi-project' as 'multi-project' | 'legacy',
+  scope: 'project' as 'project' | 'global',
+  projectId: 'proj-1' as string | null,
+  key: 'proj-1',
+  deploymentBase: '/host',
+  workspaceBase: '/host/p/proj-1',
+  apiBase: '/host/p/proj-1/api',
+  hostApiBase: '/host/api',
+  globalURL: '/host/',
 }))
 
 vi.mock('../components/supervisor/feed', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../components/supervisor/feed')>()
   const snapshot = () => ({
-    global: false,
-    base: '/host/p/proj-1/api/supervisor/v1',
+    global: supState.global,
+    base: supState.base,
     overview: supState.overview,
     error: undefined as string | undefined,
     connected: true,
@@ -66,16 +83,7 @@ vi.mock('../components/supervisor/feed', async (importOriginal) => {
 })
 
 vi.mock('../lib/web-workspace', () => ({
-  webWorkspace: {
-    mode: 'multi-project',
-    scope: 'project',
-    projectId: 'proj-1',
-    key: 'proj-1',
-    deploymentBase: '/host',
-    workspaceBase: '/host/p/proj-1',
-    apiBase: '/host/p/proj-1/api',
-    hostApiBase: '/host/api',
-  },
+  webWorkspace: webWorkspaceMock,
   navigateWorkspace: vi.fn(async () => {}),
   listHostProjects: async () => ({ projects: [] }),
 }))
@@ -213,6 +221,19 @@ beforeEach(() => {
     sidebarOpen: true,
     sidebarPanel: 'knowledge',
   })
+  Object.assign(webWorkspaceMock, {
+    mode: 'multi-project',
+    scope: 'project',
+    projectId: 'proj-1',
+    key: 'proj-1',
+    deploymentBase: '/host',
+    workspaceBase: '/host/p/proj-1',
+    apiBase: '/host/p/proj-1/api',
+    hostApiBase: '/host/api',
+    globalURL: '/host/',
+  })
+  supState.global = false
+  supState.base = '/host/p/proj-1/api/supervisor/v1'
   useExtensions.setState({ loaded: true, extensions: [projectAdminExt], globalExtensions: [singletonExt], notice: '' })
   supState.overview = makeOverview()
   for (const cb of supState.listeners) cb()
@@ -496,8 +517,8 @@ describe('ActivityBar badges, WorktreeSwitcher dual-plane summary & ProjectDiffT
             is_primary: false,
             vault_mode: 'mounted',
             drift: { drift_state: 'ahead', current_code_sha: 'abc1234', last_checkpoint: null },
-            code: { available: true, is_git: true, branch: 'feat/git-panel', detached: false, ahead: 2, behind: 0, changed_count: 4, conflict_count: 0 },
-            vault: { available: true, is_git: true, shared_across_worktrees: true, inline_with_code: false, branch: 'maxa-vault', ahead: 0, behind: 0, changed_count: 2, plane_a_changed_count: 1, conflict_count: 0 },
+            code: { available: true, reason: null, is_git: true, branch: 'feat/git-panel', head_sha: 'abc1234000000000000000000000000000000000', detached: false, upstream: 'origin/feat/git-panel', ahead: 2, behind: 0, operation: null, changed_count: 4, staged_count: 1, unstaged_count: 2, untracked_count: 1, conflict_count: 0 },
+            vault: { available: true, reason: null, is_git: true, shared_across_worktrees: true, inline_with_code: false, branch: 'maxa-vault', head_sha: 'def5678000000000000000000000000000000000', detached: false, upstream: null, ahead: 0, behind: 0, operation: null, changed_count: 2, staged_count: 0, unstaged_count: 2, untracked_count: 0, plane_a_changed_count: 1, conflict_count: 0 },
             badge: { total_count: 6, has_conflicts: false },
           })
         }
@@ -584,8 +605,8 @@ describe('ActivityBar badges, WorktreeSwitcher dual-plane summary & ProjectDiffT
             is_primary: false,
             vault_mode: 'mounted',
             drift: { drift_state: 'aligned', current_code_sha: 'abc1234', last_checkpoint: null },
-            code: { available: isGit, is_git: isGit, branch: isGit ? 'feat/git-panel' : null, detached: false, ahead: 0, behind: 0, changed_count: 0, conflict_count: 0 },
-            vault: { available: true, is_git: true, shared_across_worktrees: true, inline_with_code: false, branch: 'maxa-vault', ahead: 0, behind: 0, changed_count: 0, plane_a_changed_count: 0, conflict_count: 0 },
+            code: { available: isGit, reason: isGit ? null : 'not_git_repo', is_git: isGit, branch: isGit ? 'feat/git-panel' : null, head_sha: isGit ? 'abc1234000000000000000000000000000000000' : null, detached: false, upstream: null, ahead: 0, behind: 0, operation: null, changed_count: 0, staged_count: 0, unstaged_count: 0, untracked_count: 0, conflict_count: 0 },
+            vault: { available: true, reason: null, is_git: true, shared_across_worktrees: true, inline_with_code: false, branch: 'maxa-vault', head_sha: 'def5678000000000000000000000000000000000', detached: false, upstream: null, ahead: 0, behind: 0, operation: null, changed_count: 0, staged_count: 0, unstaged_count: 0, untracked_count: 0, plane_a_changed_count: 0, conflict_count: 0 },
             badge: { total_count: 0, has_conflicts: false },
           })
         }
@@ -626,8 +647,8 @@ describe('ActivityBar badges, WorktreeSwitcher dual-plane summary & ProjectDiffT
           is_primary: false,
           vault_mode: 'mounted',
           drift: { drift_state: 'aligned', current_code_sha: null, last_checkpoint: null },
-          code: { available: false, is_git: false, branch: null, detached: false, ahead: 0, behind: 0, changed_count: 0, conflict_count: 0 },
-          vault: { available: true, is_git: true, shared_across_worktrees: true, inline_with_code: false, branch: 'maxa-vault', ahead: 0, behind: 0, changed_count: 0, plane_a_changed_count: 0, conflict_count: 0 },
+          code: { available: false, reason: 'not_git_repo', is_git: false, branch: null, head_sha: null, detached: false, upstream: null, ahead: 0, behind: 0, operation: null, changed_count: 0, staged_count: 0, unstaged_count: 0, untracked_count: 0, conflict_count: 0 },
+          vault: { available: true, reason: null, is_git: true, shared_across_worktrees: true, inline_with_code: false, branch: 'maxa-vault', head_sha: 'def5678000000000000000000000000000000000', detached: false, upstream: null, ahead: 0, behind: 0, operation: null, changed_count: 0, staged_count: 0, unstaged_count: 0, untracked_count: 0, plane_a_changed_count: 0, conflict_count: 0 },
           badge: { total_count: 0, has_conflicts: false },
         },
       })
@@ -985,5 +1006,567 @@ describe('ActivityBar badges, WorktreeSwitcher dual-plane summary & ProjectDiffT
 
     localStorage.setItem('zen:sidebar-state:proj-1', JSON.stringify({ sidebarPanel: 'bad', sidebarOpen: true }))
     expect(loadPersistedSidebarState()).toBeNull()
+  })
+})
+
+describe('Global status bar, globalHostStatus, tooltip & legacy guard', () => {
+  let host: HTMLDivElement
+  let root: Root
+
+  const makeGlobalSummary = (vaultOverrides: Partial<GitSummary['vault']> = {}): GitSummary => {
+    const vault: GitSummary['vault'] = {
+      available: true,
+      reason: null,
+      is_git: true,
+      shared_across_worktrees: false,
+      inline_with_code: false,
+      branch: 'master',
+      head_sha: '0123456789abcdef0123456789abcdef01234567',
+      detached: false,
+      upstream: 'origin/master',
+      ahead: 0,
+      behind: 0,
+      operation: null,
+      changed_count: 0,
+      staged_count: 0,
+      unstaged_count: 0,
+      untracked_count: 0,
+      plane_a_changed_count: 0,
+      conflict_count: 0,
+      ...vaultOverrides,
+    }
+    return {
+      checkout: '/home/u/.maxa',
+      primary_root: '/home/u/.maxa',
+      is_primary: true,
+      vault_mode: 'global',
+      drift: { drift_state: 'aligned', current_code_sha: null, last_checkpoint: null },
+      code: {
+        available: false,
+        reason: 'global_vault_only',
+        is_git: false,
+        branch: null,
+        head_sha: null,
+        detached: false,
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+        operation: null,
+        changed_count: 0,
+        staged_count: 0,
+        unstaged_count: 0,
+        untracked_count: 0,
+        conflict_count: 0,
+      },
+      vault,
+      badge: {
+        total_count: vault.changed_count,
+        has_conflicts: vault.conflict_count > 0,
+      },
+    }
+  }
+
+  const switchToGlobal = (
+    hostPatch: Partial<NonNullable<SupervisorOverview['global_host']>> | null = null,
+    omitOverview = false,
+  ) => {
+    Object.assign(webWorkspaceMock, {
+      mode: 'multi-project',
+      scope: 'global',
+      projectId: null,
+      key: '/host:global',
+      workspaceBase: '/host',
+      apiBase: '/host/api',
+    })
+    supState.global = true
+    supState.base = '/host/api/supervisor/v1'
+    supState.overview = omitOverview
+      ? undefined
+      : {
+          ...makeOverview(),
+          fleet: [],
+          global_host:
+            hostPatch === null
+              ? { host_state: 'ready', occupancy: null, occupying_sessions: [] }
+              : { host_state: 'ready', occupancy: null, occupying_sessions: [], ...hostPatch },
+        }
+    for (const cb of supState.listeners) cb()
+  }
+
+  const flush = async () => {
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+  }
+
+  beforeEach(() => {
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    root = createRoot(host)
+  })
+
+  afterEach(() => {
+    act(() => root.unmount())
+    host.remove()
+    setPendingChatDispatch(null)
+    act(() => panel(undefined))
+  })
+
+  it('formats globalHostStatus and global formatGitSummaryTooltip correctly', () => {
+    expect(globalHostStatus(undefined)).toBe('空闲')
+    expect(globalHostStatus({ host_state: 'sleeping', occupancy: null })).toBe('空闲')
+    expect(globalHostStatus({ host_state: 'starting', occupancy: null })).toBe('启动中')
+    expect(globalHostStatus({ host_state: 'degraded', occupancy: null })).toBe('宿主异常')
+    expect(
+      globalHostStatus({
+        host_state: 'ready',
+        occupancy: { session_key: 's1', origin_kind: 'manual', title: '全局梳理', execution_state: 'running' },
+        occupying_sessions: [
+          { session_key: 's1', origin_kind: 'manual', title: '全局梳理', execution_state: 'running' },
+          { session_key: 's2', origin_kind: 'manual', title: '其他任务', execution_state: 'queued' },
+        ],
+      }),
+    ).toBe('正在运行 · 全局梳理 (+1)')
+    expect(
+      globalHostStatus({
+        host_state: 'ready',
+        occupancy: { session_key: 's3', origin_kind: 'manual', title: '审批门', execution_state: 'waiting_ask' },
+      }),
+    ).toBe('等待拍板 · 审批门')
+
+    expect(formatGitSummaryTooltip(makeGlobalSummary({ available: false, is_git: false, reason: 'vault_not_git' }))).toBe(
+      '知识库未启用 Git',
+    )
+    expect(formatGitSummaryTooltip(makeGlobalSummary({ changed_count: 3 }))).toBe('知识库 3')
+    expect(formatGitSummaryTooltip(makeGlobalSummary({ changed_count: 2, conflict_count: 1 }))).toBe('知识库 2 · 存在冲突')
+  })
+
+  it('renders clean global bar with upstream, popover details and no worktree controls', async () => {
+    switchToGlobal()
+    const summary = makeGlobalSummary({ ahead: 1, behind: 0, upstream: 'origin/master' })
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(summary)))
+
+    await act(async () => {
+      root.render(createElement(WorktreeSwitcher))
+    })
+    await flush()
+
+    expect(host.querySelector('[data-global-status-bar]')).not.toBeNull()
+    expect(host.querySelector('button[aria-label="切换工作树"]')).toBeNull()
+    expect(host.querySelector('[data-global-host-status]')?.textContent).toBe('空闲')
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="查看全局工作区与 Git 状态"]')!
+    expect(trigger.textContent).toContain('全局')
+    expect(trigger.textContent).toContain('master')
+    const summaryBtn = host.querySelector<HTMLButtonElement>('[data-worktree-git-summary]')!
+    expect(summaryBtn.textContent).toContain('干净')
+    expect(summaryBtn.textContent).toContain('↑1 ↓0')
+    expect(host.querySelector('[data-worktree-bar-collapse]')?.getAttribute('aria-label')).toBe('隐藏全局状态栏')
+
+    await act(async () => {
+      trigger.click()
+    })
+    expect(host.querySelector('[data-worktree-create]')).toBeNull()
+    expect(host.textContent).toContain('/home/u/.maxa')
+    expect(host.textContent).toContain('上游：origin/master（↑1 ↓0）')
+    expect(host.textContent).toContain('已暂存 0 · 未暂存 0 · 未追踪 0')
+    expect(host.querySelector('[data-worktree-vault-footer]')?.textContent).toContain('独立于各项目工作树')
+  })
+
+  it('renders dirty counts, opens git sidebar on click, and prioritizes conflicts with active operation', async () => {
+    switchToGlobal({
+      occupancy: { session_key: 's1', origin_kind: 'manual', title: '整理规则', execution_state: 'running' },
+    })
+    const dirtySummary = makeGlobalSummary({
+      changed_count: 4,
+      staged_count: 1,
+      unstaged_count: 2,
+      untracked_count: 1,
+      plane_a_changed_count: 2,
+    })
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(dirtySummary)))
+
+    await act(async () => {
+      root.render(createElement(WorktreeSwitcher))
+    })
+    await flush()
+
+    expect(host.querySelector('[data-global-host-status]')?.textContent).toContain('正在运行 · 整理规则')
+    const summaryBtn = host.querySelector<HTMLButtonElement>('[data-worktree-git-summary]')!
+    expect(summaryBtn.textContent).toContain('4 项改动')
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('button[aria-label="查看全局工作区与 Git 状态"]')!.click()
+    })
+    expect(host.textContent).toContain('已暂存 1 · 未暂存 2 · 未追踪 1')
+    expect(host.textContent).toContain('治理面 2')
+
+    await act(async () => {
+      summaryBtn.click()
+    })
+    expect(useStore.getState().sidebarPanel).toBe(PROJECT_ADMIN_GIT_PANEL)
+    expect(useStore.getState().sidebarOpen).toBe(true)
+
+    const conflictSummary = makeGlobalSummary({
+      operation: 'rebase',
+      changed_count: 5,
+      conflict_count: 2,
+      unstaged_count: 5,
+    })
+    act(() => {
+      useGitSummaryStore.setState({ summary: conflictSummary, checkout: '/home/u/.maxa', error: null, loading: false, updatedAt: Date.now() })
+    })
+    expect(host.querySelector('[data-git-operation]')?.textContent).toBe('rebase 中')
+    expect(host.querySelector('[data-worktree-git-summary]')?.textContent).toContain('2 项冲突')
+    expect(host.querySelector('[data-worktree-git-summary]')?.textContent).not.toContain('项改动')
+  })
+
+  it('handles detached HEAD, unborn branch, vault_not_git init dispatch and unavailable service', async () => {
+    const { GLOBAL_VAULT_INIT_GIT_PROMPT } = await import('../components/WorktreeSwitcher')
+    switchToGlobal()
+    const detachedSummary = makeGlobalSummary({
+      branch: null,
+      detached: true,
+      upstream: null,
+      head_sha: 'abcdef0123456789abcdef0123456789abcdef01',
+    })
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(detachedSummary)))
+
+    await act(async () => {
+      root.render(createElement(WorktreeSwitcher))
+    })
+    await flush()
+
+    expect(host.querySelector('button[aria-label="查看全局工作区与 Git 状态"]')?.textContent).toContain('HEAD@abcdef0')
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('button[aria-label="查看全局工作区与 Git 状态"]')!.click()
+    })
+    expect(host.textContent).toContain('分离头指针 · abcdef0')
+    expect(host.textContent).toContain('未配置远端上游')
+    act(() => panel(undefined))
+
+    // Unborn branch
+    act(() => {
+      useGitSummaryStore.setState({
+        summary: makeGlobalSummary({ branch: 'main', head_sha: null, upstream: null }),
+        error: null,
+        loading: false,
+      })
+    })
+    expect(host.querySelector('[data-worktree-git-summary]')?.textContent).toContain('尚无提交')
+
+    // Non-git global vault -> init dispatch
+    const hadShowModal = Object.hasOwn(HTMLDialogElement.prototype, 'showModal')
+    const hadClose = Object.hasOwn(HTMLDialogElement.prototype, 'close')
+    const origShowModal = HTMLDialogElement.prototype.showModal
+    const origClose = HTMLDialogElement.prototype.close
+    Object.assign(HTMLDialogElement.prototype, {
+      showModal(this: HTMLDialogElement) {
+        this.open = true
+      },
+      close(this: HTMLDialogElement) {
+        this.open = false
+      },
+    })
+    try {
+      act(() => {
+        useGitSummaryStore.setState({
+          summary: makeGlobalSummary({ available: false, is_git: false, reason: 'vault_not_git', branch: null, head_sha: null }),
+          error: null,
+          loading: false,
+        })
+      })
+      expect(host.querySelector('button[aria-label="查看全局工作区与 Git 状态"]')?.textContent).toContain('未启用 Git')
+      const initBtn = host.querySelector<HTMLButtonElement>('[data-worktree-git-summary]')!
+      expect(initBtn.textContent).toBe('初始化 Git')
+      await act(async () => {
+        initBtn.click()
+      })
+      expect(usePendingChatDispatch.getState().pending?.prompt).toBe(GLOBAL_VAULT_INIT_GIT_PROMPT)
+      expect(useWorkbench.getState().panel).toBe('chat')
+      act(() => {
+        panel(undefined)
+      })
+    } finally {
+      if (hadShowModal) HTMLDialogElement.prototype.showModal = origShowModal
+      else Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
+      if (hadClose) HTMLDialogElement.prototype.close = origClose
+      else Reflect.deleteProperty(HTMLDialogElement.prototype, 'close')
+    }
+
+    // Service unavailable (DirectoryWorkspace / project-admin absent) keeps global bar visible.
+    act(() => {
+      useExtensions.setState({ loaded: true, extensions: [], globalExtensions: [], notice: '' })
+    })
+    expect(host.querySelector('[data-global-status-bar]')).not.toBeNull()
+    expect(host.querySelector('[data-worktree-git-summary]')).toBeNull()
+    expect(host.querySelector('[data-global-host-status]')?.textContent).toBe('空闲')
+  })
+
+  it('persists global collapse state, updates command title, and avoids rendering global bar in legacy mode', async () => {
+    const { setWorktreeBarCollapsed, WORKTREE_BAR_COLLAPSED_KEY } = await import('../components/WorktreeSwitcher')
+    const { buildCommands } = await import('./commands')
+
+    vi.stubGlobal('zen', {
+      getAppInfo: () => ({ runtime: 'web' }),
+      getCapabilities: () => ({}),
+      getAppUpdateState: async () => null,
+      onAppUpdateState: () => () => {},
+      onVaultChange: () => () => {},
+    })
+    switchToGlobal(null, true)
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})))
+    try {
+      await act(async () => {
+        root.render(createElement(WorktreeSwitcher))
+      })
+      // Avoid fake idle flash before overview arrives.
+      expect(host.querySelector('[data-global-host-status]')).toBeNull()
+      expect(buildCommands().find((c) => c.id === 'app.worktreeBar')?.title).toBe('显示/隐藏全局状态栏')
+
+      const collapseBtn = host.querySelector<HTMLButtonElement>('[data-worktree-bar-collapse]')!
+      await act(async () => {
+        collapseBtn.click()
+      })
+      expect(localStorage.getItem(WORKTREE_BAR_COLLAPSED_KEY)).toBe('true')
+      expect(host.querySelector('[data-global-status-bar]')).toBeNull()
+    } finally {
+      setWorktreeBarCollapsed(false)
+    }
+
+    // Legacy mode (sup.global=true, webWorkspace.scope='project', no project/retained/section) stays null.
+    Object.assign(webWorkspaceMock, { mode: 'legacy', scope: 'project', projectId: null })
+    supState.global = true
+    supState.overview = { ...makeOverview(), fleet: [] }
+    for (const cb of supState.listeners) cb()
+    await act(async () => {
+      root.render(createElement(WorktreeSwitcher))
+    })
+    expect(host.querySelector('[data-global-status-bar]')).toBeNull()
+    expect(host.firstChild).toBeNull()
+  })
+
+  it('toggles git sidebar consistently in project and global modes while keeping popover action explicit open', async () => {
+    const { useProjectTerminal } = await import('./project-terminal-state')
+
+    // 1. Project mode toggle cycle
+    const projSummary: GitSummary = {
+      checkout: '/repo/feat',
+      primary_root: '/repo/main',
+      is_primary: false,
+      vault_mode: 'mounted',
+      drift: { drift_state: 'aligned', current_code_sha: 'abc1234', last_checkpoint: null },
+      code: { available: true, reason: null, is_git: true, branch: 'feat/git-panel', head_sha: 'abc1234000000000000000000000000000000000', detached: false, upstream: null, ahead: 0, behind: 0, operation: null, changed_count: 2, staged_count: 0, unstaged_count: 2, untracked_count: 0, conflict_count: 0 },
+      vault: { available: true, reason: null, is_git: true, shared_across_worktrees: true, inline_with_code: false, branch: 'maxa-vault', head_sha: 'def5678000000000000000000000000000000000', detached: false, upstream: null, ahead: 0, behind: 0, operation: null, changed_count: 1, staged_count: 0, unstaged_count: 1, untracked_count: 0, plane_a_changed_count: 0, conflict_count: 0 },
+      badge: { total_count: 3, has_conflicts: false },
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(projSummary)))
+    act(() => {
+      useStore.setState({ sidebarOpen: false, sidebarPanel: 'knowledge' })
+      useProjectTerminal.getState().setOpen(true)
+    })
+    await act(async () => {
+      root.render(createElement(WorktreeSwitcher))
+    })
+    await flush()
+
+    const projBtn = host.querySelector<HTMLButtonElement>('[data-worktree-git-summary]')!
+    expect(projBtn.getAttribute('aria-pressed')).toBe('false')
+    expect(projBtn.title).toContain('点击打开版本控制')
+
+    // Closed -> opens git sidebar and closes terminal popover
+    await act(async () => { projBtn.click() })
+    expect(useStore.getState().sidebarOpen).toBe(true)
+    expect(useStore.getState().sidebarPanel).toBe(PROJECT_ADMIN_GIT_PANEL)
+    expect(useProjectTerminal.getState().open).toBe(false)
+    expect(projBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(projBtn.title).toContain('点击收起版本控制')
+
+    // Open on git -> hides sidebar without reopening terminal popover
+    act(() => { useProjectTerminal.getState().setOpen(true) })
+    await act(async () => { projBtn.click() })
+    expect(useStore.getState().sidebarOpen).toBe(false)
+    expect(useProjectTerminal.getState().open).toBe(true)
+    expect(projBtn.getAttribute('aria-pressed')).toBe('false')
+    expect(projBtn.title).toContain('点击打开版本控制')
+
+    // Open on another sidebar view -> switches to git, second click hides
+    act(() => { useStore.setState({ sidebarOpen: true, sidebarPanel: 'knowledge' }) })
+    await act(async () => { projBtn.click() })
+    expect(useStore.getState().sidebarOpen).toBe(true)
+    expect(useStore.getState().sidebarPanel).toBe(PROJECT_ADMIN_GIT_PANEL)
+    expect(useProjectTerminal.getState().open).toBe(false)
+    await act(async () => { projBtn.click() })
+    expect(useStore.getState().sidebarOpen).toBe(false)
+
+    // 2. Global mode toggle cycle (plus hash cleanup and explicit popover open)
+    switchToGlobal()
+    const gSummary = makeGlobalSummary({ changed_count: 1, untracked_count: 1 })
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(gSummary)))
+    act(() => {
+      useGitSummaryStore.setState({ summary: gSummary, checkout: '/home/u/.maxa', error: null, loading: false, updatedAt: Date.now() })
+      useStore.setState({ sidebarOpen: true, sidebarPanel: 'knowledge' })
+      useProjectTerminal.getState().setOpen(true)
+    })
+    await flush()
+
+    const globalBtn = host.querySelector<HTMLButtonElement>('[data-worktree-git-summary]')!
+    expect(globalBtn.getAttribute('aria-pressed')).toBe('false')
+    expect(globalBtn.title).toContain('点击打开版本控制')
+
+    // Open on knowledge -> switches to git and closes terminal
+    await act(async () => { globalBtn.click() })
+    expect(useStore.getState().sidebarOpen).toBe(true)
+    expect(useStore.getState().sidebarPanel).toBe(PROJECT_ADMIN_GIT_PANEL)
+    expect(useProjectTerminal.getState().open).toBe(false)
+    expect(globalBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(globalBtn.title).toContain('点击收起版本控制')
+
+    // Popover "打开版本控制" stays explicit open even when git sidebar is already open
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('button[aria-label="查看全局工作区与 Git 状态"]')!.click()
+    })
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-global-open-git]')!.click()
+    })
+    expect(useStore.getState().sidebarOpen).toBe(true)
+    expect(useStore.getState().sidebarPanel).toBe(PROJECT_ADMIN_GIT_PANEL)
+
+    // Open on git with matching hash -> hides sidebar and clears hash
+    history.replaceState(history.state, '', '#ext/project-admin/git')
+    await act(async () => { globalBtn.click() })
+    expect(useStore.getState().sidebarOpen).toBe(false)
+    expect(location.hash).toBe('')
+    expect(globalBtn.getAttribute('aria-pressed')).toBe('false')
+    expect(globalBtn.title).toContain('点击打开版本控制')
+
+    // Re-click from closed -> opens git sidebar again
+    await act(async () => { globalBtn.click() })
+    expect(useStore.getState().sidebarOpen).toBe(true)
+    expect(useStore.getState().sidebarPanel).toBe(PROJECT_ADMIN_GIT_PANEL)
+
+    useProjectTerminal.getState().setOpen(false)
+  })
+
+  it('aligns project git summary styling (clean, per-plane dirty, conflict, operation, pressed) with global bar', async () => {
+    const makeProjSummary = (
+      codePatch: Partial<GitSummary['code']> = {},
+      vaultPatch: Partial<GitSummary['vault']> = {},
+    ): GitSummary => {
+      const code: GitSummary['code'] = {
+        available: true,
+        reason: null,
+        is_git: true,
+        branch: 'master',
+        head_sha: 'abc1234000000000000000000000000000000000',
+        detached: false,
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+        operation: null,
+        changed_count: 0,
+        staged_count: 0,
+        unstaged_count: 0,
+        untracked_count: 0,
+        conflict_count: 0,
+        ...codePatch,
+      }
+      const vault: GitSummary['vault'] = {
+        available: true,
+        reason: null,
+        is_git: true,
+        shared_across_worktrees: true,
+        inline_with_code: false,
+        branch: 'maxa-vault',
+        head_sha: 'def5678000000000000000000000000000000000',
+        detached: false,
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+        operation: null,
+        changed_count: 0,
+        staged_count: 0,
+        unstaged_count: 0,
+        untracked_count: 0,
+        plane_a_changed_count: 0,
+        conflict_count: 0,
+        ...vaultPatch,
+      }
+      return {
+        checkout: '/repo/feat',
+        primary_root: '/repo/main',
+        is_primary: false,
+        vault_mode: 'mounted',
+        drift: { drift_state: 'aligned', current_code_sha: null, last_checkpoint: null },
+        code,
+        vault,
+        badge: {
+          total_count: code.changed_count + vault.changed_count,
+          has_conflicts: code.conflict_count + vault.conflict_count > 0,
+        },
+      }
+    }
+
+    const clean = makeProjSummary()
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(clean)))
+    act(() => {
+      useStore.setState({ sidebarOpen: false, sidebarPanel: 'knowledge' })
+    })
+    await act(async () => {
+      root.render(createElement(WorktreeSwitcher))
+    })
+    await flush()
+
+    const btn = () => host.querySelector<HTMLButtonElement>('[data-worktree-git-summary]')!
+    const codeEl = () => btn().querySelector<HTMLElement>('[data-git-plane="code"]')!
+    const vaultEl = () => btn().querySelector<HTMLElement>('[data-git-plane="vault"]')!
+
+    // Clean state
+    expect(btn().className).toContain('inline-flex')
+    expect(btn().className).toContain('text-ink-500')
+    expect(btn().className).not.toContain('bg-paper-200/70')
+    expect(codeEl().dataset.gitState).toBe('clean')
+    expect(vaultEl().dataset.gitState).toBe('clean')
+    expect(btn().querySelector('[data-git-dirty-dot]')).toBeNull()
+    expect(btn().querySelector('[data-git-conflict-dot]')).toBeNull()
+    expect(btn().textContent).toBe('项目 0 · 知识库 0')
+
+    // Single-plane dirty (code dirty, vault clean)
+    act(() => {
+      useGitSummaryStore.setState({ summary: makeProjSummary({ changed_count: 3 }), checkout: '/repo/feat', error: null, loading: false, updatedAt: Date.now() })
+    })
+    expect(btn().className).toContain('text-ink-700')
+    expect(codeEl().dataset.gitState).toBe('dirty')
+    expect(codeEl().className).toContain('text-ink-700')
+    expect(codeEl().querySelector('[data-git-dirty-dot]')).not.toBeNull()
+    expect(vaultEl().dataset.gitState).toBe('clean')
+    expect(vaultEl().className).toContain('text-ink-500')
+    expect(vaultEl().querySelector('[data-git-dirty-dot]')).toBeNull()
+
+    // Conflict on code + dirty on vault + deduplicated active operation pill + pressed highlight
+    act(() => {
+      useStore.setState({ sidebarOpen: true, sidebarPanel: PROJECT_ADMIN_GIT_PANEL })
+      useGitSummaryStore.setState({
+        summary: makeProjSummary(
+          { changed_count: 2, conflict_count: 1, operation: 'rebase' },
+          { changed_count: 1, operation: 'rebase' },
+        ),
+        checkout: '/repo/feat',
+        error: null,
+        loading: false,
+        updatedAt: Date.now(),
+      })
+    })
+    expect(btn().className).toContain('font-medium')
+    expect(btn().className).toContain('text-red-600')
+    expect(btn().className).toContain('bg-paper-200/70')
+    expect(btn().querySelectorAll('[data-git-operation]')).toHaveLength(1)
+    expect(btn().querySelector('[data-git-operation]')?.textContent).toBe('rebase 中')
+    expect(codeEl().dataset.gitState).toBe('conflict')
+    expect(codeEl().className).toContain('text-red-600')
+    expect(codeEl().querySelector('[data-git-conflict-dot]')).not.toBeNull()
+    expect(vaultEl().dataset.gitState).toBe('dirty')
+    expect(vaultEl().className).toContain('text-ink-700')
+    expect(vaultEl().querySelector('[data-git-dirty-dot]')).not.toBeNull()
+    expect(btn().textContent).toContain('项目 2 · 知识库 1 · 冲突')
   })
 })

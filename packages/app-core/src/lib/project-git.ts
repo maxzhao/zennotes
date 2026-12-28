@@ -8,6 +8,7 @@ import {
   projectTab,
 } from '@shared/workbench'
 import { assetTabPath } from './asset-tabs'
+import { replaceExtensionHash } from './extension-path'
 import { closeKnowledgeDrawer } from './knowledge-panel'
 import { allLeaves, findLeaf } from './pane-layout'
 import { projectAdminServiceUrl, useProjectAdminServiceReady } from './project-files'
@@ -36,6 +37,21 @@ export function openProjectGitSidebar(): void {
     settingsOpen: false,
   })
 }
+
+export function toggleProjectGitSidebar(): void {
+  const state = useStore.getState()
+  if (state.sidebarOpen && state.sidebarPanel === PROJECT_ADMIN_GIT_PANEL) {
+    if (typeof location !== 'undefined' && location.hash.startsWith('#ext/')) {
+      const hashBase = location.hash.split('?')[0]
+      if (hashBase === `#ext/${PROJECT_ADMIN_GIT_PANEL.slice(4)}`) {
+        replaceExtensionHash('')
+      }
+    }
+    useStore.setState({ sidebarOpen: false })
+    return
+  }
+  openProjectGitSidebar()
+}
 import { chatKey } from '@shared/web-chat'
 import { currentSupervisor, query } from '../components/supervisor/feed'
 import { existingChannel, seedChatDraft } from '../components/sessions/channel'
@@ -59,34 +75,40 @@ export interface GitDrift {
   } | null
 }
 
+export type GitOperation = 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'bisect'
+
+export interface GitPlaneSummarySlice {
+  available: boolean
+  reason: string | null
+  is_git: boolean
+  branch: string | null
+  head_sha: string | null
+  detached: boolean
+  upstream: string | null
+  ahead: number
+  behind: number
+  operation: GitOperation | null
+  changed_count: number
+  staged_count: number
+  unstaged_count: number
+  untracked_count: number
+  conflict_count: number
+}
+
+export interface GitVaultSummarySlice extends GitPlaneSummarySlice {
+  shared_across_worktrees: boolean
+  inline_with_code: boolean
+  plane_a_changed_count: number
+}
+
 export interface GitSummary {
   checkout: string
   primary_root: string
   is_primary: boolean
   vault_mode: GitVaultMode
   drift: GitDrift
-  code: {
-    available: boolean
-    is_git: boolean
-    branch: string | null
-    detached: boolean
-    ahead: number
-    behind: number
-    changed_count: number
-    conflict_count: number
-  }
-  vault: {
-    available: boolean
-    is_git: boolean
-    shared_across_worktrees: boolean
-    inline_with_code: boolean
-    branch: string | null
-    ahead: number
-    behind: number
-    changed_count: number
-    plane_a_changed_count: number
-    conflict_count: number
-  }
+  code: GitPlaneSummarySlice
+  vault: GitVaultSummarySlice
   badge: {
     total_count: number
     has_conflicts: boolean
@@ -285,6 +307,9 @@ export async function refreshGitSummary(
 }
 
 export function formatGitSummaryTooltip(summary: GitSummary): string {
+  if (summary.vault_mode === 'global' && !summary.vault.is_git) {
+    return '知识库未启用 Git'
+  }
   const vaultCount = summary.vault.available ? summary.vault.changed_count : 0
   const base =
     summary.vault_mode === 'global'

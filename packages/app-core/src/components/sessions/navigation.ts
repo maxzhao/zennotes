@@ -239,11 +239,6 @@ export function openApprovals(id = '', all = false) {
   useApprovalSelection.setState({ id, all })
   focus(APPROVALS_TAB_PATH)
 }
-export const useCronSelection = create<{ id: string | null }>(() => ({ id: null }))
-export function openScheduleRule(_global: boolean, id: string) {
-  useCronSelection.setState({ id })
-}
-
 export async function forkSession(endpoint: string, upToCycle?: number) {
   const fork = await post<WebSession>(endpoint + '/fork', { up_to_cycle: upToCycle })
   sessionMembershipChanged()

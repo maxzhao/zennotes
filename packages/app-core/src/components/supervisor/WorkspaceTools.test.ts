@@ -24,13 +24,11 @@ import {
   openApprovals,
   setTreeSelection,
   useApprovalSelection,
-  useCronSelection,
   useTreeSelection,
 } from '../sessions/navigation'
 import {ServiceScope} from './ServiceScope'
 import {Approvals} from './Approvals'
 import {Channels,Storage,DecisionAudit,Access,ProjectRouting} from './Settings'
-import {Cron} from './Cron'
 import {MemoryPanel,MemoryStatus} from './MemoryPanel'
 import {RadarPanel} from './RadarPanel'
 import {Sources} from './Sources'
@@ -38,8 +36,7 @@ import {Fleet,Runs} from './Runs'
 import {usePlane} from './controls'
 import {Fragment} from 'react'
 import ApprovalsView from './ApprovalsView'
-import { validCron } from './Cron'
-type Surface='approvals'|'memory'|'radar'|'sources'|'runs'|'channels'|'cron'|'newCron'
+type Surface='approvals'|'memory'|'radar'|'sources'|'runs'|'channels'
 import { webWorkspace, navigateWorkspace } from '../../lib/web-workspace'
 import { appendNote, pipelineBase } from './pipelines'
 
@@ -402,7 +399,7 @@ function Domain({surface}:{surface:Surface}) {
  if(surface==='radar')return createElement(RadarPanel)
  if(surface==='sources')return createElement(Sources)
  if(surface==='channels')return createElement(Fragment,null,createElement(Channels),createElement(Storage),createElement(DecisionAudit))
- return createElement(Cron)
+ return createElement(Approvals)
 }
 const show = async (route: Surface, global = false) => {
   if (global)
@@ -413,7 +410,6 @@ const show = async (route: Surface, global = false) => {
       apiBase: '/zen/api',
     })
   base = webWorkspace.apiBase + '/maxa/supervisor/v1'
-  if(route==='newCron')useCronSelection.setState({id:''})
   await render(route)
 }
 const render = (surface: Surface='approvals') =>act(async()=>root.render(createElement(StrictMode,null,
@@ -451,7 +447,7 @@ beforeEach(() => {
   useProjectTerminal.setState(useProjectTerminal.getInitialState(), true)
   localStorage.removeItem('zen:worktree-selection:v1')
   useTreeSelection.setState({projectId:undefined,checkout:undefined})
-  useCronSelection.setState({id:null});useApprovalSelection.setState({id:'',all:false})
+  useApprovalSelection.setState({id:'',all:false})
   Object.assign(webWorkspace, initialWorkspace)
   history.replaceState(null, '', '/')
   base = webWorkspace.apiBase + '/maxa/supervisor/v1'
@@ -1034,7 +1030,7 @@ it('appends notes using baseVersion and leaves a 409 for explicit review', async
 })
 
 it.each([true,false])('mounts independent tools read-only (global %s)', async global=>{
-  for (const surface of ['approvals','cron','channels','memory','runs','sources'] as const) {
+  for (const surface of ['approvals','channels','memory','runs','sources'] as const) {
     await show(surface,global)
     expect(host.querySelector('h1,h2,section,article')).not.toBeNull()
     expect(host.querySelector('dialog[open]')).toBeNull()
@@ -1089,39 +1085,6 @@ it('keeps project memory scoped to the current Vault, not global preferences',as
   expect(open).toHaveBeenCalledWith(useStore.getState().activePaneId,'AGENTS.md')
   expect(writes).toHaveLength(0)
 })
-it('rejects invalid local cron fields and invalid time zones', () => {
-  for (const expr of [
-    '0 * * *',
-    '60 9 * * *',
-    '* 24 * * *',
-    '0 0 * 13 *',
-    '0 0 * * 5-1',
-    '*/0 * * * *',
-    '0 0 * * * UTC',
-  ])
-    expect(validCron(expr, 'Asia/Shanghai')).toBe(false)
-  expect(validCron('*/15 8-17 * * 1-5', 'Asia/Shanghai')).toBe(true)
-  expect(validCron('0 9 * * *', 'Bad/Zone')).toBe(false)
-})
-it('uses an explicitly saved silent project draft and trial:true', async () => {
-  await show('newCron')
-  await click('配方模板库')
-  await click('工作日晨报')
-  expect(writes).toHaveLength(0)
-  await click('保存草稿并后台试跑')
-  expect(writes[0].body).toMatchObject({
-    project_id: 'a',
-    checkout: '/alpha',
-    role: '@orchestrator',
-    is_draft: true,
-    enabled: false,
-    silent_ok: true,
-    timezone: 'Asia/Shanghai',
-    schedule_expr: '0 9 * * 1-5',
-  })
-  expect(writes[1]).toEqual({ url: base + '/cron/j/run', body: { trial: true } })
-})
-
 it('does not swallow host shortcuts or steal focus while writing guidance',async()=>{
  data.needs_you=[card];await show('approvals')
  const editor=host.querySelector('textarea')!;editor.focus()
@@ -1285,20 +1248,6 @@ it('filters home counts before slicing and uses decision summaries and quota hin
   await show('channels',true)
   expect(host.textContent).toContain('已核实')
   expect(host.textContent).not.toMatch(/dec_secret|quota_node_missing|__global__/)
-})
-
-it.each([true, false])('renders draft feedback inside the cron dialog (global %s)', async (global) => {
-  await show('newCron', global)
-  await click('一句话描述生成')
-  const dialog = host.querySelector('dialog')!
-  expect(dialog.querySelector('textarea')?.placeholder).toBeTruthy()
-  editProfile('每周五复盘')
-  await click('生成草稿')
-  expect(dialog.querySelector('[role=status]')?.textContent).toContain('已生成，尚未保存')
-  expect(Array.from(dialog.querySelectorAll('select')).every((s) => s.closest('label'))).toBe(true)
-  expect(
-    Array.from(dialog.querySelectorAll('select:last-of-type option'), (el) => el.getAttribute('value')),
-  ).toEqual(expect.arrayContaining(['web', 'telegram', 'wecom']))
 })
 
 function terminalEnvironment() {
@@ -1668,8 +1617,6 @@ it.each([
   ['runs', false, 'batch'],
   ['runs', true, 'single'],
   ['runs', true, 'batch'],
-  ['cron', false, 'single'],
-  ['cron', false, 'batch'],
 ] as const)('never requests removed run details on %s (global=%s, %s)', async (route, global, mode) => {
   const removed = {
     project_id: 'a',
@@ -1687,11 +1634,6 @@ it.each([
     )
   const staleReads: string[] = []
   fixture = ({ pathname }) => {
-    if (pathname.endsWith('/cron'))
-      return {
-        ...page([{ job_id: 'J', config: { project_id: 'a', name: '巡检规则' } }]),
-        inherited_global: [],
-      }
     if (pathname.endsWith('/runs')) return page(after() ? [survivor] : [removed, survivor])
     if (pathname.endsWith('/runs/gone')) {
       if (after()) staleReads.push(pathname)
@@ -1700,7 +1642,6 @@ it.each([
     if (pathname.endsWith('/runs/kept')) return { ...survivor, log_redacted: '保留日志' }
   }
   await show(route, global)
-  if (route === 'cron') await click('巡检规则')
   expect(host.textContent).toContain('原始日志')
   if (mode === 'single') {
     const runDelete = [...host.querySelectorAll<HTMLButtonElement>('button')].findLast(
@@ -1718,22 +1659,6 @@ it.each([
   expect(host.textContent).toContain('保留日志')
 })
 
-it('scopes cron report cleanup to the selected rule and separates disabled drafts', async () => {
-  fixture = ({ pathname }) =>
-    pathname.endsWith('/cron')
-      ? {
-          ...page([{ job_id: 'J', config: { project_id: 'a', name: '测试规则', is_draft: true } }]),
-          inherited_global: [],
-        }
-      : undefined
-  await show('cron')
-  await click('测试规则')
-  await click('清空当前规则历史报告')
-  expect(writes[0].body).toEqual({ project_id: 'a', cron_job_id: 'J', scope: 'all_terminal', dry_run: true })
-  await click('取消')
-  await click('清理未启用草稿')
-  expect(writes[1]).toEqual({ url: base + '/cron/cleanup-drafts', body: { project_id: 'a', dry_run: true } })
-})
 it('defaults to hidden noise, preserves archival feedback, and makes collector purging opt-in', async () => {
   await show('radar')
   expect(http.mock.calls.some(([url]) => url.includes('hide_noise=1'))).toBe(true)
@@ -1990,86 +1915,6 @@ it('pins tag and project metadata revisions, without changing permissions', asyn
   })
 })
 
-it('selects meeting before a project and allows unattended read-only meetings on observe', async () => {
-  await show('newCron', true)
-  await click('配方模板库')
-  await click('工作日晨报')
-  expect(host.querySelector<HTMLOptionElement>('dialog option[value="meeting"]')?.disabled).toBe(false)
-  await selectValue('会话模式', 'meeting')
-  expect(host.textContent).toContain('请先在上方选择目标项目')
-  expect(button('预检排期').disabled).toBe(true)
-  await selectValue('目标项目', 'a')
-  expect(data.fleet[0].automation_tier).toBe('observe')
-  await pickIconOption('会议包', pack.type)
-  await click('预检排期')
-  await click('保存并启用')
-  expect(writes.map((w) => w.url)).toEqual([base + '/cron/validate', base + '/cron'])
-  expect(writes[1].body).toMatchObject({
-    project_id: 'a',
-    target_spec: { session_kind: 'meeting', meeting_type: pack.type },
-  })
-})
-
-it('preflights and saves the same four-layer window schedule and only safe meeting packs', async () => {
-  data.fleet[0].automation_tier = 'supervised'
-  fixture = ({ pathname }) =>
-    pathname.endsWith('/meetings/catalog')
-      ? {
-          items: [
-            pack,
-            { ...pack, type: 'brainstorm', display_name: '头脑风暴', icon: 'sparkles' },
-            { ...pack, type: 'custom', display_name: '自定义协作', unattended_recommended: false, icon: 'users' },
-          ],
-        }
-      : undefined
-  await show('newCron')
-  await click('配方模板库')
-  await click('工作日晨报')
-  await selectValue('会话模式', 'meeting')
-  await act(async () => {
-    host.querySelector<HTMLButtonElement>('button[aria-label="会议包"]')!.click()
-  })
-  const meetingListbox = host.querySelector('[role="listbox"]')!
-  expect(meetingListbox.textContent).not.toContain(`· ${pack.type}`)
-  expect(meetingListbox.querySelector(`[role="option"][data-value="${pack.type}"] [data-meeting-icon]`)).toBeTruthy()
-  for (const id of ['brainstorm', 'custom'])
-    expect(host.querySelector<HTMLButtonElement>(`dialog [role="option"][data-value="${id}"]`)!.disabled).toBe(true)
-  await act(async () => {
-    host.querySelector<HTMLButtonElement>(`[role="option"][data-value="${pack.type}"]`)!.click()
-  })
-  const meetingTrigger = host.querySelector<HTMLButtonElement>('button[aria-label="会议包"]')!
-  expect(meetingTrigger.textContent).toContain(pack.display_name)
-  expect(meetingTrigger.textContent).not.toContain(pack.type)
-  expect(meetingTrigger.querySelector('[data-meeting-icon]')).toBeTruthy()
-  await selectValue('触发机制', 'window_quota')
-  await selectValue('日历过滤', 'cn_workday')
-  await selectValue('跨窗口补跑策略', 'fill_quota')
-  input('[aria-label="窗口次数"]', '2')
-  for (const toggle of host.querySelectorAll<HTMLInputElement>('dialog fieldset input[type=checkbox]'))
-    await act(async () => toggle.click())
-  await selectValue('采集源', 'repo')
-  await click('预检排期')
-  expect(writes).toHaveLength(1)
-  expect(writes[0]).toMatchObject({
-    url: base + '/cron/validate',
-    body: {
-      schedule_expr: '',
-      schedule_spec: {
-        trigger_kind: 'window_quota',
-        window_quota: 2,
-        calendar_filter: 'cn_workday',
-        catchup_policy: 'fill_quota',
-      },
-      idle_policy: { require_idle: true, idle_grace_sec: 60 },
-      source_gate: { enabled: true, selector: { source_ids: ['repo'] } },
-      target_spec: { session_kind: 'meeting', meeting_type: pack.type },
-    },
-  })
-  expect(host.textContent).toContain('等待 WSL 闲时')
-  await click('保存并启用')
-  expect(writes[1]).toEqual({ url: base + '/cron', body: writes[0].body })
-})
-
 // In the workbench the badge keeps the shared supervisor feed mounted when the sidebar closes.
 const renderSessions = (visible: boolean) => act(async () => {
   root.render(createElement(StrictMode, null,
@@ -2294,7 +2139,7 @@ it('requests only global sessions initially and identifies the owning project in
   expect(host.querySelector('.zn-session-row')?.textContent).toContain('Alpha')
 })
 
-it('groups all origins, keeps cron management separate and opens live channel sessions', async () => {
+it('groups all origins, keeps cron sessions visible without cron rule management, and opens live channel sessions', async () => {
   const open = vi.spyOn(useStore.getState(), 'openNoteInPane').mockResolvedValue(undefined)
   fixture = ({pathname}) => pathname.endsWith('/sessions') ? page([
     { ...session, session_key: 'r', title: '定时检查', origin_kind: 'cron', execution_state: 'running' },
@@ -2312,12 +2157,16 @@ it('groups all origins, keeps cron management separate and opens live channel se
   const exactTab = (label: string) =>
     Array.from(host.querySelectorAll('button')).find((el) => el.textContent === label)
   expect(exactTab('渠道')).toBeTruthy()
+  expect(exactTab('定时')).toBeTruthy()
   await click('全部工作树')
   expect(button('开发对话')).toBeTruthy()
   await act(async () => exactTab('渠道')!.click())
   expect(button('手动对话')).toBeUndefined()
   expect(button('渠道提问')).toBeTruthy()
-  expect(button('定时规则')).toBeTruthy()
+  expect(button('定时规则')).toBeUndefined()
+  await act(async () => exactTab('定时')!.click())
+  expect(button('定时检查')).toBeTruthy()
+  expect(button('手动对话')).toBeUndefined()
   act(() => {
     streams[0].onmessage!({data:JSON.stringify({type:'session_meta_updated', session_key:'q',title:'自动标题'})})
     streams[0].onmessage!({data:JSON.stringify({type:'session_runtime_changed', session_key:'q',project_id:'a',checkout:'/alpha',execution_state:'failed'})})
