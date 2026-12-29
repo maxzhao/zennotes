@@ -2,10 +2,7 @@ import { t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
 import { MeetingIcon } from '../sessions/SessionIndicator'
 import { AskForm } from '../sessions/AskForm'
-import { openChatSessionAt, stashPendingSessionJump } from '../sessions/navigation'
-import { isGlobalApprovalProjectId } from '../sessions/scope'
 import { askKey, settleAsk, useSettled } from '../sessions/summary'
-import { navigateWorkspace, webWorkspace } from '../../lib/web-workspace'
 import type { AskQuestion } from '@zennotes/bridge-contract/web-chat'
 import { usePages, LoadMoreBar, useHistoryFilters } from './LoadMoreBar'
 import { useCleanup } from './ConfirmCleanupDialog'
@@ -34,6 +31,13 @@ import { CopyButton } from '../CopyButton'
 import { MemoryChangePreview } from './MemoryPanel'
 import { UpgradePreview } from './RadarPanel'
 import { StepTrack } from './Governance'
+import {
+  extractPipelineSlug,
+  openNoticeTarget,
+  openSessionInWorkspace,
+  resolveApprovalSessionKey,
+  resolveWorkspaceDestination,
+} from './notice-target'
 export const kinds = {
   get risk_gate() { return tr('supervisor.highRiskGate') },
   get radar_upgrade() { return tr('supervisor.crawlerRepair') },
@@ -194,6 +198,97 @@ const fields: Record<string, string> = {
   get target_project() { return tr('supervisor.targetProject') },
   get candidates() { return tr('supervisor.candidateProject') },
   get actor_id() { return tr('supervisor.handler') },
+  cas_writeback: '文档状态回写',
+  before_sha256: '修改前校验值 (SHA256)',
+  after_sha256: '修改后校验值 (SHA256)',
+  pinned_sha256: '基线版本校验值 (SHA256)',
+  previous_status: '原状态',
+  updated: '是否已更新',
+  strikes: '连续失败次数',
+  exit_code: '退出码',
+  current_node: '当前阶段',
+  slug: '工作流标识',
+  pipeline_slug: '工作流标识',
+  pipeline_ref: '工作流引用',
+  blocked_reason: '阻塞原因代码',
+  last_external_wait: '暂停前外部等待',
+  expected_by: '最晚截止时间',
+  next_check_at: '下次复查时间',
+  trigger_label: '触发来源',
+  last_run_id: '最近运行 ID',
+  save_id: '会话存档 ID',
+  session_key: '会话键',
+  thread_key: '关联会话键',
+  mandate_id: '工单 ID',
+  request_id: '审批 ID',
+  decision_audit_id: '决策审计 ID',
+  source_id: '采集源 ID',
+  domain_changed: '域名是否变更',
+  parser_modified: '解析脚本是否修改',
+  tampered_files: '已恢复的受保护文件',
+  error_kind: '错误类别',
+  diff_summary: '变更差异摘要',
+  proposal_id: '提案 ID',
+  target_path: '目标文件',
+  target_kind: '对象类型',
+  target_id: '对象标识',
+  base_revision: '基线版本',
+  rationale: '提案理由',
+  submitted_by: '提交方',
+  payload: '配置内容',
+  capsules: '关键参数',
+}
+
+const BLOCKED_REASON_LABELS: Record<string, string> = {
+  node_runtime_3_strike: '连续 3 次执行失败',
+  node_no_progress_spin: '连续 3 轮无实质进展',
+  external_wait_timeout: '等待外部结果已超截止期',
+  IMMUTABLE_HISTORY_MODIFIED: '触发已完成记录防篡改保护',
+  total_hops_exceeded: '总流转次数达安全上限',
+  node_hops_exceeded: '阶段流转次数达安全上限',
+  hop_count: '自动唤醒次数达安全上限',
+}
+
+function blockedReasonLabel(raw: unknown): string {
+  const value = text(raw)
+  if (!value) return ''
+  const code = value.split(':', 1)[0]?.trim() ?? value
+  return Object.hasOwn(BLOCKED_REASON_LABELS, code) ? BLOCKED_REASON_LABELS[code] : value
+}
+
+function ConfigChangePreview({ prompt }: { prompt: ApprovalCard['prompt'] }) {
+  const diff = prompt.diff_summary
+  if (!diff || typeof diff !== 'object' || Array.isArray(diff)) return null
+  const rec = diff as Record<string, unknown>
+  const before =
+    rec.before && typeof rec.before === 'object' && !Array.isArray(rec.before)
+      ? (rec.before as Record<string, unknown>)
+      : null
+  const after =
+    rec.after && typeof rec.after === 'object' && !Array.isArray(rec.after)
+      ? (rec.after as Record<string, unknown>)
+      : null
+  if (!before && !after) return null
+  const keys = [...new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})])]
+  const changed = keys.filter((k) => JSON.stringify(before?.[k]) !== JSON.stringify(after?.[k]))
+  if (!changed.length) return null
+  return (
+    <div className="sv-preview space-y-1.5 rounded-md border border-paper-400 bg-paper-100 p-3 text-xs">
+      <strong className="block">配置变更预览（{changed.length} 项）</strong>
+      {changed.slice(0, 8).map((k) => (
+        <div key={k} className="space-y-0.5 font-mono">
+          <div className="text-ink-600">{k}</div>
+          {before && k in before && (
+            <div className="break-all text-danger">− {JSON.stringify(before[k])}</div>
+          )}
+          {after && k in after && (
+            <div className="break-all text-accent">+ {JSON.stringify(after[k])}</div>
+          )}
+        </div>
+      ))}
+      {changed.length > 8 && <small>其余 {changed.length - 8} 项见下方技术细节</small>}
+    </div>
+  )
 }
 function Fields({ value }: { value: unknown }) {
   useLiveLocale()
@@ -261,9 +356,10 @@ function Pills({ card, meetingType, count }: { card: ApprovalCard; meetingType?:
       break
     }
     case 'pipeline_blocked':
-      add(tr('nav.pipelines'), p.slug || p.pipeline_slug || p.pipeline_ref)
-      add(tr('supervisor.node'), p.current_node)
-      add(tr('supervisor.reason'), p.blocked_reason || p.reason)
+      add(tr('nav.pipelines'), p.pipeline_title || p.slug || p.pipeline_slug || p.pipeline_ref)
+      add(tr('supervisor.node'), [p.current_node, p.node_title].filter(Boolean).join(' '))
+      add('触发', p.trigger_label)
+      add(tr('supervisor.reason'), blockedReasonLabel(p.blocked_reason || p.reason))
       break
     case 'meeting_verdict':
       add(tr('sessions.meeting'), meetingType)
@@ -317,7 +413,8 @@ export function Detail({
     : []
   const choices = (Array.isArray(prompt.choices) ? prompt.choices.flat() : []).flatMap((choice) => {
     const id = text(choice?.id) || text(choice?.value) || text(choice)
-    return id ? [{ id, label: text(choice?.label) || text(choice?.text) || id }] : []
+    const rawLabel = text(choice?.label) || text(choice?.text)
+    return id ? [{ id, label: rawLabel || id, explicit: !!rawLabel }] : []
   })
   // Rollback is the only non-promoting choice on newer upgrade cards.
   const negative =
@@ -325,51 +422,63 @@ export function Detail({
     choices.find((x) => ['reject', 'decline', 'cancel', 'deny', 'rollback'].includes(x.id))
   const positive = choices.filter((x) => !['reject', 'decline', 'cancel', 'deny', 'rollback'].includes(x.id))
   const ask = c.kind === 'ask'
-  const linkedSessionKey =
-    text(prompt.session_key) || text(prompt.thread_key) || text(mandate?.thread_key)
+  const isPipeline = c.kind === 'pipeline_blocked'
+  const pipelineSlug = isPipeline ? extractPipelineSlug(prompt) : ''
+  const linkedSessionKey = resolveApprovalSessionKey(c, data)
   const linkedMessageId =
     text(prompt.message_id) ||
     text(prompt.source_message_id) ||
     text(prompt.turn_message_id) ||
     undefined
-  const isGlobalCard = isGlobalApprovalProjectId(c.project_id)
-  const targetProject = !isGlobalCard
-    ? data.fleet.find((p) => p.project_id === c.project_id)
-    : undefined
-  const sameWorkspace =
-    webWorkspace.mode === 'legacy'
-      ? true
-      : webWorkspace.scope === 'global'
-        ? isGlobalCard
-        : !isGlobalCard &&
-          !!c.project_id &&
-          (c.project_id === webWorkspace.projectId || c.project_id === project?.project_id)
-  const crossWorkspaceDestination = sameWorkspace
-    ? ''
-    : isGlobalCard
-      ? webWorkspace.globalURL
-      : targetProject?.zennotes_slug
-        ? `${webWorkspace.deploymentBase}/p/${encodeURIComponent(targetProject.zennotes_slug)}/`
-        : ''
+  const { sameWorkspace, crossWorkspaceDestination } = resolveWorkspaceDestination(
+    c.project_id,
+    data,
+    project,
+  )
   const handleOpenSession = () => {
     if (!linkedSessionKey) return
-    if (sameWorkspace) {
-      onOpenSession?.()
-      openChatSessionAt(linkedSessionKey, {
-        messageId: linkedMessageId,
-        requestId: c.request_id,
-      })
-      return
-    }
-    if (!crossWorkspaceDestination) return
-    stashPendingSessionJump(crossWorkspaceDestination, {
+    openSessionInWorkspace({
       sessionKey: linkedSessionKey,
+      projectId: c.project_id,
       messageId: linkedMessageId,
       requestId: c.request_id,
+      data,
+      currentProject: project,
+      onBeforeNavigate: onOpenSession,
     })
-    onOpenSession?.()
-    void navigateWorkspace(crossWorkspaceDestination)
   }
+  const handleOpenPipeline = () => {
+    openNoticeTarget(
+      {
+        kind: 'pipeline',
+        ref: c.project_id ?? '',
+        ...(pipelineSlug ? { query: { slug: pipelineSlug } } : {}),
+      },
+      { projectId: c.project_id, data, currentProject: project, onBeforeNavigate: onOpenSession },
+    )
+  }
+  const rawLastExternalWait =
+    prompt.last_external_wait ??
+    (prompt.details && typeof prompt.details === 'object'
+      ? (prompt.details as Record<string, unknown>).last_external_wait
+      : undefined)
+  const lastExternalWait =
+    rawLastExternalWait && typeof rawLastExternalWait === 'object' && !Array.isArray(rawLastExternalWait)
+      ? (rawLastExternalWait as Record<string, unknown>)
+      : null
+  const showNegativeButton =
+    c.kind === 'takeover' ? !!negative : !choices.length || !!negative
+  const hasSpecificNegativeLabel =
+    !!negative?.explicit &&
+    !['拒绝', 'reject', 'decline', 'deny'].includes(negative.label.trim().toLowerCase())
+  const negativeButtonLabel =
+    isPipeline
+      ? negative?.explicit && !['取消', '取消工单'].includes(negative.label)
+        ? negative.label
+        : '暂不重试'
+      : hasSpecificNegativeLabel
+        ? negative!.label
+        : tr('supervisor.rejectWithReason')
   const summary = text(prompt.summary) || text(prompt.text) || text(prompt.body)
   const context = meeting
     ? {
@@ -418,18 +527,16 @@ export function Detail({
         <small className="sv-grow" title={when(c.created_at)}>
           {meta(kinds[c.kind], projectName(data, c.project_id), relativeTime(c.created_at))}
         </small>
-        <CopyButton value={c.request_id} label="request_id" text="request_id" />
-        <CopyButton value={c.mandate_id} label="mandate_id" text="mandate_id" />
-        <CopyButton
-          value={text(prompt.session_key) || text(prompt.thread_key) || text(mandate?.thread_key)}
-          label="session_key"
-          text="session_key"
-        />
       </div>
       <h2>{(prompt.meeting_type || mandate?.meeting_type) && <MeetingIcon type={prompt.meeting_type || mandate?.meeting_type} />}{title(c)}</h2>
-      {(review || linkedSessionKey) && (
+      {(review || isPipeline || linkedSessionKey) && (
         <div className="sv-row flex-wrap gap-1.5">
           {review && <button onClick={review}>{tr('supervisor.reviewDetails')}</button>}
+          {isPipeline && (
+            <button type="button" data-open-approval-pipeline="" onClick={handleOpenPipeline}>
+              定位流水线
+            </button>
+          )}
           {linkedSessionKey && (
             <button
               type="button"
@@ -442,7 +549,7 @@ export function Detail({
               }
               onClick={handleOpenSession}
             >
-              {tr('supervisor.openSession')}
+              {isPipeline ? '打开报错会话' : tr('supervisor.openSession')}
             </button>
           )}
         </div>
@@ -452,6 +559,19 @@ export function Detail({
         <p className="sv-brief">{tr('supervisor.proposalReason')}{prompt.rationale}</p>
       )}
       <Pills card={c} meetingType={prompt.meeting_type || mandate?.meeting_type} count={verdicts.length} />
+      {isPipeline && lastExternalWait && (
+        <div
+          role="note"
+          className="space-y-1 rounded-md border border-paper-400 bg-paper-100 p-3 text-xs text-ink-800"
+        >
+          <strong className="block text-ink-900">暂停前正在等待的外部事项（进度完好）</strong>
+          {text(lastExternalWait.reason) && <p className="whitespace-pre-wrap">{text(lastExternalWait.reason)}</p>}
+          <div className="flex flex-wrap gap-3 text-ink-600">
+            {text(lastExternalWait.expected_by) && <span>截止时间：{text(lastExternalWait.expected_by)}</span>}
+            {text(lastExternalWait.next_check_at) && <span>原定复查：{text(lastExternalWait.next_check_at)}</span>}
+          </div>
+        </div>
+      )}
       {c.kind === 'risk_gate' && (
         <p className="sv-risk">{tr('supervisor.externalEffectsMayBeIrreversibleVerifyThe')}</p>
       )}
@@ -465,6 +585,7 @@ export function Detail({
           <UpgradePreview prompt={prompt} />
         </div>
       )}
+      {c.kind === 'config_change' && <ConfigChangePreview prompt={prompt} />}
       {c.kind === 'meeting_verdict' && text(prompt.minutes_path) && (
         <MinutesLink
           path={text(prompt.minutes_path)}
@@ -512,26 +633,40 @@ export function Detail({
                 </label>
               )}
               <div className="sv-row">
-                {(!choices.length || negative) && (
-                  <button disabled={busy} className="sv-warn" onClick={() => reject(true)}>
-                    {tr('supervisor.rejectWithReason')}
+                {showNegativeButton && (
+                  <button
+                    disabled={busy}
+                    className="sv-warn"
+                    onClick={() => {
+                      if (negative?.id === 'cancel') settle('cancel', note)
+                      else reject(true)
+                    }}
+                  >
+                    {negativeButtonLabel}
                   </button>
                 )}
-                {(choices.length ? positive : [{ id: 'approve', label: '' }]).map((x) => (
+                {(choices.length ? positive : [{ id: 'approve', label: '', explicit: false }]).map((x) => (
                   <button
                     disabled={busy}
                     className="sv-primary"
                     key={x.id}
                     onClick={() => settle(x.id, note)}
                   >
-                    {x.id === 'approve'
-                      ? c.kind === 'config_change'
-                        ? tr('supervisor.approveAndApply')
-                        : tr('supervisor.approveAndResumeNow')
-                      : x.label}
+                    {x.explicit
+                      ? x.label
+                      : x.id === 'approve'
+                        ? c.kind === 'config_change'
+                          ? tr('supervisor.approveAndApply')
+                          : tr('supervisor.approveAndResumeNow')
+                        : x.id}
                   </button>
                 ))}
               </div>
+              {isPipeline && (
+                <small>
+                  继续重试：清零本阶段失败计数并重新运行；{negativeButtonLabel}：仅结束本次后台唤醒，不影响工作流已有进度。
+                </small>
+              )}
             </>
           )}
           {inbox && (
@@ -549,7 +684,7 @@ export function Detail({
             </div>
           )}
           {rejecting && (
-            <Modal title={tr('supervisor.rejectWithReason')} close={() => reject(false)}>
+            <Modal title={negativeButtonLabel} close={() => reject(false)}>
               <label>
                 {tr('supervisor.rejectionReason')}
                 <textarea maxLength={4000} value={reason} onChange={(e) => setReason(e.target.value)} />
@@ -560,7 +695,7 @@ export function Detail({
                   settle(negative?.id ?? (c.kind === 'radar_upgrade' ? 'rollback' : 'reject'), reason)
                 }
               >
-                {tr('supervisor.confirmRejection')}
+                {hasSpecificNegativeLabel ? `确认${negative!.label}` : tr('supervisor.confirmRejection')}
               </button>
             </Modal>
           )}
@@ -569,6 +704,11 @@ export function Detail({
       {!review && (
         <details className="sv-technical">
           <summary>{tr('supervisor.technicalDetails')}{Object.keys(details).length} {tr('supervisor.items')}</summary>
+          <div className="sv-row mb-2 flex-wrap gap-1">
+            <CopyButton value={c.request_id} label="request_id" text="request_id" />
+            <CopyButton value={c.mandate_id} label="mandate_id" text="mandate_id" />
+            <CopyButton value={linkedSessionKey} label="session_key" text="session_key" />
+          </div>
           <Fields value={details} />
           <details onToggle={(event) => setShowRaw(event.currentTarget.open)}>
             <summary>{tr('supervisor.fullJSON')}</summary>

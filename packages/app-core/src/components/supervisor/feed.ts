@@ -72,6 +72,12 @@ function failure(status: number, code: string, title?: string) {
     vault_unmounted: tr('supervisor.projectVaultNotMounted'),
     deep_research_monthly_cap_exceeded: tr('supervisor.deepResearchMonthlyLimitReached'),
     preview_timeout: tr('supervisor.testTimedOut'),
+    child_session_forbidden: tr('supervisor.childSessionForbidden'),
+    target_not_owned: tr('supervisor.targetNotOwned'),
+    host_stream_unavailable: tr('supervisor.hostStreamUnavailable'),
+    session_not_loaded: tr('supervisor.sessionNotLoaded'),
+    session_locked_by_local_nvim: tr('supervisor.sessionLockedByLocalNvim'),
+    session_readonly: tr('supervisor.sessionReadOnly'),
   }
   if (Object.hasOwn(known, code)) return known[code]
   return status === 503

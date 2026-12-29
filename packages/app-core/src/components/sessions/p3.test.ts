@@ -364,6 +364,74 @@ it('keeps ephemeral tools with null saves and merges enter/return into one meeti
   expect(host.textContent).toContain('minutes.md')
   expect(host.querySelectorAll('[aria-haspopup="dialog"]')).toHaveLength(1)
 })
+
+it('treats queued/started nodes as active, syncs saveId on mode_transition, and shows active meeting seats in RunningActivity', async () => {
+  const { activeNode } = await import('./channel')
+  const { RunningActivity } = await import('./TurnActivity')
+  expect(activeNode({ nodeId: 'n1', kind: 'member', role: 'architect', status: 'queued' })).toBe(true)
+  expect(activeNode({ nodeId: 'n2', kind: 'manager', role: 'group-manager', status: 'started' })).toBe(true)
+  const c = new SessionChannel('web:project:p1:s1', '/v1')
+  c.state.setState({
+    session: {
+      session_key: 'web:project:p1:s1',
+      project_id: 'p1',
+      checkout: '/repo',
+      checkout_branch: 'main',
+      is_primary_checkout: true,
+      leaf_save_id: 'parent:1',
+      origin_kind: 'manual',
+      channel: 'web',
+      execution_state: 'running',
+      locked_by_local_nvim: false,
+      action_permissions: {
+        can_send: true,
+        can_cancel: true,
+        can_answer_ask: true,
+        read_only_reason: null,
+        external_reply_target: null,
+      },
+      loop_active: true,
+      session_mode: 'chat',
+      is_group: false,
+      title: 'Parent',
+      archived: false,
+    },
+  })
+  c.receive({
+    sessionKey: 'web:project:p1:s1',
+    seq: 2,
+    type: 'session.mode_transition',
+    direction: 'enter_meeting',
+    meetingType: 'solution-design',
+    meetingSaveId: 'meeting:2',
+    sourceSaveId: 'parent:1',
+  })
+  expect(c.state.getState().info.saveId).toBe('meeting:2')
+  expect(c.state.getState().session?.leaf_save_id).toBe('meeting:2')
+  const onOpenNode = vi.fn()
+  act(() =>
+    root.render(
+      h(RunningActivity, {
+        channel: c,
+        tools: [],
+        stream: '',
+        activeNodes: [
+          { nodeId: 'seat:mgr', kind: 'manager', role: 'group-manager', displayName: '群聊主持', status: 'running' },
+          { nodeId: 'seat:arch', kind: 'member', role: 'architect', displayName: '架构师', status: 'tool' },
+        ],
+        onOpenNode,
+      }),
+    ),
+  )
+  expect(host.textContent).toContain('群聊主持组织中')
+  const archBtn = [...host.querySelectorAll('[data-active-seats] button')].find((b) =>
+    b.textContent?.includes('架构师'),
+  ) as HTMLButtonElement
+  expect(archBtn).toBeTruthy()
+  act(() => archBtn.click())
+  expect(onOpenNode).toHaveBeenCalledWith('seat:arch')
+})
+
 it('uses absolute moves between independent Lucide subpaths', () => {
   for (const name of ['box', 'compass', 'trending-up', 'shield-check'])
     expect(rolePath(name)).not.toMatch(/ m/)

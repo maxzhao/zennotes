@@ -692,6 +692,25 @@ it('requires reason and honors advertised reject id', async () => {
   await click('确认拒绝')
   expect(writes[0].body).toMatchObject({ choice_id: 'reject', text: '取消本次' })
 })
+it('submits takeover cancel directly without opening reject modal', async () => {
+  data.needs_you = [
+    {
+      ...card,
+      kind: 'takeover',
+      prompt: {
+        title: '后台任务中断待确认',
+        choices: [
+          { id: 'approve', label: '重新排队执行' },
+          { id: 'cancel', label: '取消本次任务' },
+        ],
+      },
+    },
+  ]
+  await show('approvals')
+  await click('取消本次任务')
+  expect(host.querySelector('[role="dialog"]')).toBeNull()
+  expect(writes[0].body).toMatchObject({ choice_id: 'cancel' })
+})
 it('requires confirmation before registering observe candidates', async () => {
   data.unmanaged_candidates = [{ name: 'Beta', path: '/beta', exists: true }]
   await show('runs', true)

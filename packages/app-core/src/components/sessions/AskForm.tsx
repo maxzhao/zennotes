@@ -3,6 +3,7 @@ import { useI18n as useLiveLocale } from '../../lib/i18n'
 import { useState } from 'react'
 import type { AskQuestion, AskAnswer, AskResponse } from '@zennotes/bridge-contract/web-chat'
 import { askKey, useSettled } from './summary'
+import { verdictLabel } from '../supervisor/NoticeCard'
 
 interface Props {
   id: string
@@ -48,6 +49,7 @@ export function AskForm({ id, question, verdicts, disabled, onAnswer }: Props) {
                 type="button"
                 key={v}
                 disabled={busy}
+                title={verdictLabel(v)}
                 onClick={() => void send({ selected: v, guidance: guidance.trim() })}
               >
                 {v}

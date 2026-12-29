@@ -207,6 +207,8 @@ export function SessionTree({
   drawer,
   writable,
   meeting = true,
+  previewNodeId,
+  onSelectPreview,
 }: {
   channel: SessionChannel
   seats: MeetingSeat[]
@@ -214,6 +216,8 @@ export function SessionTree({
   drawer: boolean
   writable: boolean
   meeting?: boolean
+  previewNodeId?: string
+  onSelectPreview?: (nodeId: string | undefined) => void
 }) {
   useLiveLocale()
 
@@ -249,7 +253,9 @@ export function SessionTree({
   const [busy, setBusy] = useState(false)
   const [folded, fold] = useState(new Set<string>())
   const [pending, stop] = useState(new Set<string>())
-  const [preview, select] = useState<string>()
+  const [localPreview, setLocalPreview] = useState<string>()
+  const preview = onSelectPreview ? previewNodeId : localPreview
+  const select = onSelectPreview ?? setLocalPreview
   const [seatMenu, setSeatMenu] = useState<{ node: SessionTreeNode; x: number; y: number }>()
   const selected = nodes.find((n) => n.nodeId === preview)
   const remove =

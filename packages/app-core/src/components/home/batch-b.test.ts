@@ -576,6 +576,8 @@ describe('Batch B (#7 notifications & #1 home dashboard)', () => {
         status: 'pending',
         prompt: {
           title: '晨报发到哪里？',
+          summary: '选择投递渠道后生效',
+          session_key: 'web:global:1',
           choices: [
             { value: 'web', label: '仅网页' },
             { value: 'both', label: '两处都发' },
@@ -589,7 +591,11 @@ describe('Batch B (#7 notifications & #1 home dashboard)', () => {
         project_id: '__global__',
         kind: 'meeting_verdict',
         status: 'pending',
-        prompt: { title: '是否采用独立通知表？', verdicts: ['REVISE', 'APPROVE'] },
+        prompt: {
+          title: '是否采用独立通知表？',
+          minutes_path: 'meetings/demo.md',
+          verdicts: ['GO_PROMOTE', 'FIX_BLOCKERS', 'NO_GO'],
+        },
         created_at: '2026-12-28T01:00:00Z',
       },
       {
@@ -598,7 +604,36 @@ describe('Batch B (#7 notifications & #1 home dashboard)', () => {
         project_id: 'p1',
         kind: 'pipeline_blocked',
         status: 'pending',
-        prompt: { title: 'P5 渠道检查超时', summary: '接口超时' },
+        prompt: { title: 'P5 渠道检查超时', summary: '接口超时', slug: 'demo-pipe' },
+        created_at: '2026-12-28T01:00:00Z',
+      },
+      {
+        request_id: 'c_radar',
+        mandate_id: null,
+        project_id: '__global__',
+        kind: 'radar_upgrade',
+        status: 'pending',
+        prompt: {
+          title: '采集器晋级审批',
+          summary: '已完成 3 轮验证',
+          choices: [
+            { id: 'approve', label: '批准上线' },
+            { id: 'rollback', label: '回滚上一稳定版本' },
+          ],
+        },
+        created_at: '2026-12-28T01:00:00Z',
+      },
+      {
+        request_id: 'c_takeover',
+        mandate_id: null,
+        project_id: '__global__',
+        kind: 'takeover',
+        status: 'pending',
+        prompt: {
+          title: '采集器已隔离',
+          summary: '检测到验证页',
+          choices: [{ id: 'acknowledge', label: '已知晓并人工处理' }],
+        },
         created_at: '2026-12-28T01:00:00Z',
       },
     ]
@@ -615,20 +650,94 @@ describe('Batch B (#7 notifications & #1 home dashboard)', () => {
       )
     })
     for (const expected of [
+      '选择投递渠道后生效',
       '前往会话填写',
       '也可以在会话中输入其他回复。',
       '发送',
       '查看纪要',
-      '退回',
-      '通过',
+      '准予发版',
+      '修完阻塞项再审',
+      '暂缓发版',
       '定位流水线',
+      '暂不重试',
       '继续重试',
+      '回滚上一稳定版本',
+      '已知晓并人工处理',
       '查看汇报',
       '查看日志',
       '重新执行',
     ]) {
       expect(host.textContent).toContain(expected)
     }
+    const takeoverEl = host.querySelector('[data-request-id="c_takeover"]')!
+    expect(takeoverEl.textContent).not.toContain('驳回')
+  })
+
+  it('submits takeover cancel directly and prioritizes backend meeting verdict labels', async () => {
+    const takeoverMandateCard: ApprovalCard = {
+      request_id: 'c_takeover_mnd',
+      mandate_id: 'mnd_42',
+      project_id: 'p1',
+      kind: 'takeover',
+      status: 'pending',
+      prompt: {
+        title: '后台任务中断待处理',
+        summary: '请选择重新排队或取消本次任务',
+        choices: [
+          { id: 'approve', label: '重新排队执行' },
+          { id: 'cancel', label: '取消本次任务' },
+        ],
+      },
+      created_at: '2026-12-28T01:00:00Z',
+    }
+    const verdictCard: ApprovalCard = {
+      request_id: 'c_meet_labels',
+      mandate_id: null,
+      project_id: '__global__',
+      kind: 'meeting_verdict',
+      status: 'pending',
+      prompt: {
+        title: '发版与立项裁决',
+        verdicts: ['PUSH_STAGING_ONLY', 'HOLD_FIX_BLOCKERS', 'GREENLIGHT', 'DROP_PROPOSAL'],
+        choices: [
+          { id: 'PUSH_STAGING_ONLY', label: '先推内测服' },
+          { id: 'HOLD_FIX_BLOCKERS', label: 'HOLD_FIX_BLOCKERS' },
+        ],
+      },
+      created_at: '2026-12-28T01:00:00Z',
+    }
+    await act(async () => {
+      root.render(
+        createElement(ServiceScope, {
+          host: true,
+          children: [
+            createElement(ApprovalNoticeCard, { key: 't', card: takeoverMandateCard }),
+            createElement(ApprovalNoticeCard, { key: 'm', card: verdictCard }),
+          ],
+        }),
+      )
+    })
+    const verdictEl = host.querySelector('[data-request-id="c_meet_labels"]')!
+    expect(verdictEl.textContent).toContain('先推内测服')
+    expect(verdictEl.textContent).toContain('暂停修阻塞项')
+    expect(verdictEl.textContent).toContain('立项放行')
+    expect(verdictEl.textContent).toContain('放弃方案')
+    const holdBtn = [...verdictEl.querySelectorAll('button')].find((b) => b.textContent === '暂停修阻塞项')!
+    const dropBtn = [...verdictEl.querySelectorAll('button')].find((b) => b.textContent === '放弃方案')!
+    expect(holdBtn.className).toContain('border-paper-400')
+    expect(dropBtn.className).toContain('border-paper-400')
+
+    const cancelBtn = [...host.querySelectorAll('button')].find((b) => b.textContent === '取消本次任务')!
+    await act(async () => cancelBtn.click())
+    expect(host.querySelector('input[type="text"]')).toBeNull()
+    expect(
+      writes.some(
+        (w) =>
+          w.url.endsWith('/approvals/c_takeover_mnd/resolve') &&
+          (w.body as { choice_id?: string }).choice_id === 'cancel',
+      ),
+    ).toBe(true)
+    expect(host.textContent).toContain('已取消本次任务')
   })
 
   it('ApprovalsView mounts themed notifications panel and executes explicit preview + cleanup', async () => {

@@ -50,7 +50,7 @@ import { Glyph } from '../supervisor/Glyph'
 import { copySessionIdText, resolveSessionCopyPayload, sessionIdMenuItem } from './session-id'
 import { trackChatScroll } from './chat-scroll'
 import { confirmApp } from '../../lib/confirm-requests'
-import { acquire, canAnswerAsk, canSend, isMeeting, type SessionChannel, type TimelineMessage } from './channel'
+import { acquire, activeNode, canAnswerAsk, canSend, isMeeting, type SessionChannel, type TimelineMessage } from './channel'
 import type { ComposerHandle } from './Composer'
 import { AskCard, ClientForm } from './Interaction'
 import { ComposerDock } from './ComposerDock'
@@ -306,8 +306,22 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
   const composer = useRef<ComposerHandle>()
   const side = useChatLayout((s) => s.sides[c.key])
   const meeting = isMeeting(c.key, v)
-  const hasTree = meeting || treeNodes(v.seats, v.tree).length > 0
+  const allTreeNodes = treeNodes(v.seats, v.tree)
+  const hasTree = meeting || allTreeNodes.length > 0
   const { header, open: roster, drawer } = useTreePanel(c.key, hasTree)
+  const [previewNodeId, setPreviewNodeId] = useState<string>()
+  const openNodePreview = useCallback(
+    (nodeId: string) => {
+      if (!roster) toggleRoster(c.key)
+      setPreviewNodeId(nodeId)
+    },
+    [c.key, roster],
+  )
+  const activeSeatNodes = meeting
+    ? allTreeNodes
+        .filter((n) => n.kind !== 'departed' && activeNode(n))
+        .sort((a, b) => Number(b.kind === 'manager') - Number(a.kind === 'manager'))
+    : []
   const vimMode = useAppStore(s => s.vimMode)
   const [mode, setMode] = useState(tr('sessions.composerNORMAL'))
   const [delivery, setDelivery] = useState('queue')
@@ -777,12 +791,16 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
                       <p className="my-10 text-center text-sm text-ink-500">{tr('sessions.noMessages')}</p>
                     )}
                     <ThreadPrimitive.Messages components={parts} />
-                    {(transcript.running || transcript.children.some((ch) => activeChild(ch.status))) && (
+                    {(transcript.running ||
+                      transcript.children.some((ch) => activeChild(ch.status)) ||
+                      activeSeatNodes.length > 0) && (
                       <RunningActivity
                         channel={c}
                         tools={transcript.tools}
                         children={transcript.children}
                         stream={transcript.stream}
+                        activeNodes={activeSeatNodes}
+                        onOpenNode={hasTree ? openNodePreview : undefined}
                       />
                     )}
                     {v.preview && (
@@ -842,6 +860,8 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
                 drawer={drawer}
                 writable={canSend(v) && v.network === 'online'}
                 insert={(mention) => composer.current?.insert(mention)}
+                previewNodeId={previewNodeId}
+                onSelectPreview={setPreviewNodeId}
               />
             )}
           </div>

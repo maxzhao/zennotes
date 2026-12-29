@@ -1,12 +1,18 @@
 import { useState, type ReactNode } from 'react'
-import { t as tr } from '@shared/i18n'
-import type { ApprovalCard, ApprovalSettlement, NotificationItem } from '@zennotes/bridge-contract/supervisor'
+import { getLocale, t as tr } from '@shared/i18n'
+import type {
+  ApprovalCard,
+  ApprovalSettlement,
+  NotificationItem,
+  SupervisorOverview,
+} from '@zennotes/bridge-contract/supervisor'
 import { webWorkspace } from '../../lib/web-workspace'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
 import { askKey, settleAsk, useSettled } from '../sessions/summary'
 import { display, projectName, relativeTime, text, usePlane, when } from './controls'
 import { enc, post } from './feed'
 import {
+  extractPipelineSlug,
   notificationToTarget,
   openNoticeTarget,
   openSessionInWorkspace,
@@ -32,6 +38,11 @@ const NOTIFICATION_TYPE_META: Record<NotificationItem['kind'], { label: string; 
   run_notice: { label: '后台通知', colorVar: '--z-blue' },
 }
 
+function noticeOwnerLabel(data: SupervisorOverview, projectId?: string | null): string {
+  if (!projectId || projectId === '__global__') return getLocale() === 'en-US' ? 'Global' : '全局'
+  return projectName(data, projectId)
+}
+
 function NoticeIcon({ kind, colorVar }: { kind: string; colorVar: string }): JSX.Element {
   const style = { color: `rgb(var(${colorVar}))` }
   let path: ReactNode
@@ -47,6 +58,8 @@ function NoticeIcon({ kind, colorVar }: { kind: string; colorVar: string }): JSX
     path = <path d="M12 3 22 20H2L12 3ZM12 10v3.5M12 16.5h.01" />
   } else if (kind === 'memory_write' || kind === 'config_change') {
     path = <path d="M4 7l8-4 8 4-8 4-8-4ZM4 12l8 4 8-4M4 17l8 4 8-4" />
+  } else if (kind === 'takeover') {
+    path = <path d="M12 3l8 3v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-3ZM12 8v4M12 16h.01" />
   } else {
     path = <path d="M12 8v4M12 16h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
   }
@@ -82,16 +95,93 @@ function normalizeChoices(prompt: ApprovalCard['prompt']): { id: string; label: 
   })
 }
 
-function verdictLabel(verdict: string): string {
-  const upper = verdict.toUpperCase()
-  if (upper === 'APPROVE' || upper === 'APPROVE_SPEC' || upper === 'PASS' || upper === 'OK') return '通过'
-  if (upper === 'REVISE' || upper === 'REVISE_SPEC' || upper === 'CHANGES_REQUESTED') return '退回'
-  if (upper === 'REJECT' || upper === 'REJECT_SPEC' || upper === 'DENY') return '驳回'
-  return verdict
+const VERDICT_LABELS: Record<string, string> = {
+  APPROVE: '通过',
+  PASS: '通过',
+  OK: '通过',
+  APPROVE_SPEC: '通过规格',
+  REVISE_SPEC: '修订规格',
+  REJECT_SPEC: '驳回规格',
+  GO_PROMOTE: '准予发版',
+  GO: '准予发版',
+  SHIP: '准予发版',
+  RELEASE: '准予发版',
+  GO_WITH_CONDITIONS: '有条件放行',
+  CONDITIONAL_GO: '有条件放行',
+  PUSH_STAGING_ONLY: '仅推预发',
+  HOLD_FIX_BLOCKERS: '暂停修阻塞项',
+  NO_GO: '暂缓发版',
+  HOLD: '暂缓发版',
+  DEFER: '暂缓发版',
+  FIX_BLOCKERS: '修完阻塞项再审',
+  BLOCKED: '修完阻塞项再审',
+  REVISE: '退回',
+  CHANGES_REQUESTED: '退回',
+  REJECT: '驳回',
+  DENY: '驳回',
+  GO_BUILD: '立项开发',
+  WATCH_TEST_LANDING: '观察落地页',
+  APPROVE_PLAN: '通过排期',
+  CUT_SCOPE: '削减范围',
+  SHIP_READY: '可发布',
+  DEFER_NON_BLOCKERS: '延后非阻塞项',
+  PROCEED_WITH_GUARDRAILS: '加护栏推进',
+  REDESIGN_REQUIRED: '需重新设计',
+  ABORT: '中止',
+  GREENLIGHT: '立项放行',
+  REWORK_CONCEPT: '概念返工',
+  KILL_CONCEPT: '终止概念',
+  ITERATE_PROTOTYPE: '迭代原型',
+  PIVOT_MECHANIC: '调整核心机制',
+  LOCK_DESIGN: '锁定设计',
+  APPROVE_ASSETS: '通过资产',
+  REVISE_ASSETS: '修订资产',
+  REDO: '重做',
+  LOCK_PROPOSAL: '锁定方案',
+  ITERATE_PROPOSAL: '继续迭代方案',
+  DROP_PROPOSAL: '放弃方案',
 }
 
-function isRejectVerdict(verdict: string): boolean {
-  return /reject|revise|deny|cancel|rollback|退回|驳回|拒绝/i.test(verdict)
+export function verdictLabel(verdict: string): string {
+  const upper = verdict.trim().toUpperCase()
+  return Object.hasOwn(VERDICT_LABELS, upper) ? VERDICT_LABELS[upper] : verdict
+}
+
+export function isRejectVerdict(verdict: string): boolean {
+  return /reject|revise|rework|redo|deny|cancel|rollback|no_go|hold|defer|fix_blockers|blocked|redesign|abort|kill|drop|cut_scope|pivot|退回|驳回|拒绝|暂缓|暂停|阻塞|回滚|取消|重做|返工|中止|终止|放弃|削减|裁剪|延期|延后|调整/i.test(
+    verdict,
+  )
+}
+
+function formatReceipt(
+  kind: ApprovalCard['kind'],
+  choiceId: string | null,
+  choiceLabel?: string,
+): string {
+  if (kind === 'ask') return choiceLabel ? `已发送：${choiceLabel}` : '已发送回复'
+  if (kind === 'meeting_verdict') {
+    if (choiceId && isRejectVerdict(choiceId)) return '已退回讨论'
+    return '已通过裁决'
+  }
+  if (kind === 'pipeline_blocked') {
+    if (choiceId === 'cancel' || choiceId === 'reject') return '已暂不重试'
+    return '正在重新查询'
+  }
+  if (choiceId === 'rollback') return '已回滚上一版本'
+  if (choiceId === 'acknowledge') return '已知晓'
+  if (choiceId === 'approve') {
+    if (kind === 'memory_write') return '已批准提案'
+    if (kind === 'radar_upgrade') return '已批准上线'
+    if (kind === 'risk_gate') return '已批准执行'
+    if (kind === 'config_change') return '已批准并应用'
+    return '已批准'
+  }
+  if (choiceId === 'cancel') return kind === 'takeover' ? '已取消本次任务' : '已取消'
+  if (choiceId && ['reject', 'decline', 'deny'].includes(choiceId)) {
+    if (kind === 'memory_write') return '已驳回提案'
+    return '已驳回'
+  }
+  return choiceLabel ? `已处理：${choiceLabel}` : '已处理'
 }
 
 export function ApprovalNoticeCard({
@@ -109,6 +199,7 @@ export function ApprovalNoticeCard({
   const { base, data, project, run, busy } = usePlane()
   const settled = useSettled((ids) => ids.has(askKey(card.request_id)))
   const [resolved, setResolved] = useState(false)
+  const [receiptText, setReceiptText] = useState('已处理')
   const [rejecting, setRejecting] = useState(false)
   const [reason, setReason] = useState('')
   const prompt = card.prompt
@@ -120,26 +211,59 @@ export function ApprovalNoticeCard({
   const isMeeting = card.kind === 'meeting_verdict'
   const isPipeline = card.kind === 'pipeline_blocked'
   const isBatchAsk = isAsk && prompt.mode === 'batch'
+  const batchQuestions =
+    isBatchAsk && Array.isArray(prompt.questions)
+      ? (prompt.questions as { message?: unknown; question?: unknown }[])
+      : []
+  const firstBatchPrompt =
+    text(batchQuestions[0]?.message) || text(batchQuestions[0]?.question)
   const isDone = card.status === 'settled' || resolved || settled
 
   const [selectedChoice, setSelectedChoice] = useState(() => choices[0]?.id ?? '')
   const [inputReply, setInputReply] = useState('')
 
   const metaInfo = APPROVAL_TYPE_META[card.kind] ?? { label: card.kind, colorVar: '--z-yellow' }
-  const ownerLabel = projectName(data, card.project_id)
+  const ownerLabel = noticeOwnerLabel(data, card.project_id)
   const cardTitle = display(text(prompt.title) || text(prompt.question) || text(prompt.message) || metaInfo.label)
-  const cardBody = display(text(prompt.summary) || text(prompt.text) || text(prompt.body) || (isAsk ? text(prompt.message) || text(prompt.question) : '') || text(prompt.rationale))
+  const cardBody = display(
+    text(prompt.summary) ||
+      text(prompt.text) ||
+      text(prompt.body) ||
+      (isAsk ? text(prompt.message) || text(prompt.question) : '') ||
+      text(prompt.rationale),
+  )
   const linkedSessionKey = resolveApprovalSessionKey(card, data)
   const linkedMessageId =
     text(prompt.message_id) || text(prompt.source_message_id) || text(prompt.turn_message_id) || undefined
+  const pipelineSlug = isPipeline ? extractPipelineSlug(prompt) : ''
+  const tamperedFiles =
+    card.kind === 'risk_gate' && Array.isArray(prompt.tampered_files)
+      ? prompt.tampered_files.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+      : []
   const { sameWorkspace, crossWorkspaceDestination } = resolveWorkspaceDestination(card.project_id, data, project)
+  const canJumpSession = !!linkedSessionKey && (sameWorkspace || !!crossWorkspaceDestination)
 
   const negativeChoice =
     (card.kind === 'radar_upgrade' ? choices.find((x) => x.id === 'rollback') : undefined) ??
     choices.find((x) => ['reject', 'decline', 'cancel', 'deny', 'rollback'].includes(x.id))
   const positiveChoices = choices.filter((x) => !['reject', 'decline', 'cancel', 'deny', 'rollback'].includes(x.id))
+  const negativeLabel =
+    card.kind === 'radar_upgrade'
+      ? negativeChoice?.label || '回滚'
+      : isPipeline
+        ? negativeChoice?.label && !['取消', '取消工单'].includes(negativeChoice.label)
+          ? negativeChoice.label
+          : '暂不重试'
+        : negativeChoice?.label || '驳回'
+  const showRejectButton =
+    card.kind === 'takeover' ? !!negativeChoice : !choices.length || !!negativeChoice
 
-  const settle = (choice_id: string | null, value: string, values: string[] | null = null) => {
+  const settle = (
+    choice_id: string | null,
+    value: string,
+    values: string[] | null = null,
+    choiceLabel?: string,
+  ) => {
     run(async () => {
       const result = await post<ApprovalSettlement>(`${base}/approvals/${enc(card.request_id)}/resolve`, {
         actor_id: 'zennotes-web',
@@ -150,6 +274,7 @@ export function ApprovalNoticeCard({
       })
       setRejecting(false)
       if (result.settled || result.already_settled) {
+        setReceiptText(formatReceipt(card.kind, choice_id, choiceLabel))
         setResolved(true)
         settleAsk(card.request_id)
       }
@@ -157,7 +282,7 @@ export function ApprovalNoticeCard({
         return tr('supervisor.handledBy0', { 0: result.settled_by_channel ?? tr('supervisor.otherChannel') })
       }
       if (!result.settled) throw Error(tr('supervisor.couldNotConfirmResult'))
-      return tr('supervisor.processed')
+      return formatReceipt(card.kind, choice_id, choiceLabel)
     })
   }
 
@@ -180,41 +305,56 @@ export function ApprovalNoticeCard({
   let sourceLabel = '查看详情'
   let onSourceClick: () => void = () => onReview?.()
   if (isAsk) {
-    sourceLabel = '前往会话填写'
-    onSourceClick = jumpToSession
+    if (canJumpSession) {
+      sourceLabel = '前往会话填写'
+      onSourceClick = jumpToSession
+    } else {
+      sourceLabel = '查看详情'
+      onSourceClick = () => onReview?.()
+    }
   } else if (isMeeting) {
-    sourceLabel = '查看纪要'
-    onSourceClick = () => {
-      const minutesPath = text(prompt.minutes_path)
-      if (minutesPath) {
+    const minutesPath = text(prompt.minutes_path)
+    if (minutesPath) {
+      sourceLabel = '查看纪要'
+      onSourceClick = () =>
         openNoticeTarget(
           { kind: 'minutes', ref: minutesPath },
           { projectId: card.project_id, data, currentProject: project, onBeforeNavigate: onOpenSession },
         )
-      } else if (linkedSessionKey) {
-        jumpToSession()
-      } else {
-        onReview?.()
-      }
+    } else if (canJumpSession) {
+      sourceLabel = '查看会话'
+      onSourceClick = jumpToSession
+    } else {
+      sourceLabel = '查看详情'
+      onSourceClick = () => onReview?.()
     }
   } else if (isPipeline) {
-    sourceLabel = '定位流水线'
-    onSourceClick = () =>
-      openNoticeTarget(
-        { kind: 'pipeline', ref: card.project_id ?? '' },
-        { projectId: card.project_id, data, currentProject: project, onBeforeNavigate: onOpenSession },
-      )
+    if (canJumpSession) {
+      sourceLabel = '查看报错会话'
+      onSourceClick = jumpToSession
+    } else {
+      sourceLabel = '定位流水线'
+      onSourceClick = () =>
+        openNoticeTarget(
+          {
+            kind: 'pipeline',
+            ref: card.project_id ?? '',
+            ...(pipelineSlug ? { query: { slug: pipelineSlug } } : {}),
+          },
+          { projectId: card.project_id, data, currentProject: project, onBeforeNavigate: onOpenSession },
+        )
+    }
   } else if (card.kind === 'memory_write' || card.kind === 'radar_upgrade' || card.kind === 'config_change') {
     sourceLabel = '查看 Diff'
     onSourceClick = () => onReview?.()
-  } else if (linkedSessionKey && (sameWorkspace || crossWorkspaceDestination)) {
+  } else if (canJumpSession) {
     sourceLabel = '查看会话'
     onSourceClick = jumpToSession
   }
 
   const surfaceClass = embedded
-    ? 'border-paper-300 bg-paper-50'
-    : 'border-paper-300 bg-paper-100'
+    ? 'border-paper-400 bg-paper-100'
+    : 'border-paper-400 bg-paper-200'
 
   return (
     <article
@@ -222,7 +362,7 @@ export function ApprovalNoticeCard({
       data-message="pending"
       data-kind={card.kind}
       data-request-id={card.request_id}
-      className={`flex flex-col gap-2 rounded-lg border p-3 text-ink-900 ${surfaceClass}`}
+      className={`flex flex-col gap-2 rounded-[10px] border p-3 text-ink-900 ${surfaceClass}`}
     >
       {/* Part 1: Meta header */}
       <div className="flex items-center justify-between gap-2 text-xs">
@@ -239,10 +379,26 @@ export function ApprovalNoticeCard({
 
       {/* Part 2: Title + concise clamped body / ask controls */}
       <div className="space-y-1.5">
-        <h3 className="text-[13.5px] font-semibold leading-snug text-ink-900 line-clamp-2">{cardTitle}</h3>
-        {isAsk && !isBatchAsk && choices.length > 0 ? (
+        <h3 className="line-clamp-1 text-[13.5px] font-semibold leading-snug text-ink-900" title={cardTitle}>
+          {cardTitle}
+        </h3>
+        {isBatchAsk ? (
+          <div className="space-y-1">
+            {batchQuestions.length > 0 && (
+              <p className="text-[11px] font-medium text-ink-500">共 {batchQuestions.length} 项问题待确认</p>
+            )}
+            {(firstBatchPrompt || (cardBody && cardBody !== cardTitle)) && (
+              <p className="line-clamp-2 text-[12.5px] leading-relaxed text-ink-700">
+                {firstBatchPrompt || cardBody}
+              </p>
+            )}
+          </div>
+        ) : isAsk && choices.length > 0 ? (
           <div className="space-y-1.5">
-            <div className="flex flex-wrap gap-1.5">
+            {cardBody && cardBody !== cardTitle && (
+              <p className="line-clamp-2 text-[12.5px] leading-relaxed text-ink-700">{cardBody}</p>
+            )}
+            <div className={choices.length <= 4 ? 'grid grid-cols-2 gap-1.5' : 'flex flex-wrap gap-1.5'}>
               {choices.map((opt) => {
                 const active = selectedChoice === opt.id
                 return (
@@ -252,20 +408,21 @@ export function ApprovalNoticeCard({
                     aria-pressed={active}
                     disabled={busy || isDone}
                     onClick={() => setSelectedChoice(opt.id)}
-                    className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    className={`truncate rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
                       active
                         ? 'border-accent bg-accent text-paper-100'
-                        : 'border-paper-400 bg-paper-200 text-ink-800 hover:bg-paper-300'
+                        : 'border-paper-400 bg-paper-100 text-ink-800 hover:bg-paper-300'
                     }`}
+                    title={opt.label}
                   >
                     {opt.label}
                   </button>
                 )
               })}
             </div>
-            <p className="text-[11px] text-ink-500">也可以在会话中输入其他回复。</p>
+            {canJumpSession && <p className="text-[11px] text-ink-500">也可以在会话中输入其他回复。</p>}
           </div>
-        ) : isAsk && !isBatchAsk ? (
+        ) : isAsk ? (
           <div className="space-y-1.5">
             {cardBody && cardBody !== cardTitle && (
               <p className="line-clamp-2 text-[12.5px] leading-relaxed text-ink-700">{cardBody}</p>
@@ -281,31 +438,37 @@ export function ApprovalNoticeCard({
             />
           </div>
         ) : (
-          cardBody &&
-          cardBody !== cardTitle && (
-            <p className="line-clamp-3 text-[12.5px] leading-relaxed text-ink-700">{cardBody}</p>
-          )
+          <>
+            {cardBody && cardBody !== cardTitle && (
+              <p className="line-clamp-2 text-[12.5px] leading-relaxed text-ink-700">{cardBody}</p>
+            )}
+            {tamperedFiles.length > 0 && (
+              <p className="line-clamp-1 text-[11.5px] text-ink-600" title={tamperedFiles.join(', ')}>
+                已自动恢复：{tamperedFiles.join('、')}
+              </p>
+            )}
+          </>
         )}
       </div>
 
       {/* Inline reject reason drawer */}
       {rejecting && !isDone && (
-        <div className="flex flex-col gap-1.5 rounded-md border border-paper-400 bg-paper-200/70 p-2">
+        <div className="flex flex-col gap-1.5 rounded-md border border-paper-400 bg-paper-100 p-2">
           <input
             type="text"
             aria-label={tr('supervisor.rejectionReason')}
-            placeholder="填写驳回原因…"
+            placeholder={`填写${negativeLabel}原因…`}
             maxLength={4000}
             value={reason}
             onChange={(e) => setReason(e.target.value)}
-            className="w-full rounded border border-paper-400 bg-paper-100 px-2 py-1 text-xs text-ink-900 placeholder:text-ink-500 focus:border-accent focus:outline-none"
+            className="w-full rounded border border-paper-400 bg-paper-50 px-2 py-1 text-xs text-ink-900 placeholder:text-ink-500 focus:border-accent focus:outline-none"
           />
           <div className="flex justify-end gap-1.5">
             <button
               type="button"
               disabled={busy}
               onClick={() => setRejecting(false)}
-              className="rounded border border-paper-400 bg-paper-100 px-2 py-1 text-xs text-ink-700 hover:bg-paper-300"
+              className="rounded border border-paper-400 bg-paper-200 px-2 py-1 text-xs text-ink-700 hover:bg-paper-300"
             >
               取消
             </button>
@@ -313,11 +476,16 @@ export function ApprovalNoticeCard({
               type="button"
               disabled={busy || !reason.trim()}
               onClick={() =>
-                settle(negativeChoice?.id ?? (card.kind === 'radar_upgrade' ? 'rollback' : 'reject'), reason)
+                settle(
+                  negativeChoice?.id ?? (card.kind === 'radar_upgrade' ? 'rollback' : 'reject'),
+                  reason,
+                  null,
+                  negativeLabel,
+                )
               }
               className="rounded bg-danger px-2 py-1 text-xs font-medium text-paper-100 disabled:opacity-50"
             >
-              确认驳回
+              确认{negativeLabel}
             </button>
           </div>
         </div>
@@ -327,14 +495,14 @@ export function ApprovalNoticeCard({
       {isDone ? (
         <div
           role="status"
-          className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-success"
+          className="flex items-center gap-1.5 rounded-[7px] px-2 py-1 text-xs font-medium text-success"
           style={{ backgroundColor: 'rgb(var(--z-green) / 0.14)' }}
         >
           <span>✓</span>
-          <span>已处理</span>
+          <span>{receiptText}</span>
         </div>
       ) : (
-        <div className="flex items-center justify-between gap-2 pt-0.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
           <button
             type="button"
             data-notice-source=""
@@ -344,14 +512,14 @@ export function ApprovalNoticeCard({
             <span className="truncate">{sourceLabel}</span>
             <span aria-hidden="true" className="shrink-0">↗</span>
           </button>
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex max-w-full flex-wrap items-center justify-end gap-1.5">
             {isAsk ? (
               isBatchAsk ? (
                 <button
                   type="button"
                   disabled={busy}
                   onClick={jumpToSession}
-                  className="rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-paper-100 hover:opacity-90 disabled:opacity-50"
+                  className="rounded-[7px] bg-accent px-2.5 py-1 text-xs font-medium text-paper-100 hover:opacity-90 disabled:opacity-50"
                 >
                   去填写
                 </button>
@@ -359,30 +527,40 @@ export function ApprovalNoticeCard({
                 <button
                   type="button"
                   disabled={busy || (choices.length > 0 ? !selectedChoice : !inputReply.trim())}
-                  onClick={() =>
-                    choices.length > 0 ? settle(selectedChoice, '') : settle(null, inputReply)
-                  }
-                  className="rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-paper-100 hover:opacity-90 disabled:opacity-50"
+                  onClick={() => {
+                    if (choices.length > 0) {
+                      const picked = choices.find((c) => c.id === selectedChoice)
+                      settle(selectedChoice, '', null, picked?.label)
+                    } else {
+                      settle(null, inputReply)
+                    }
+                  }}
+                  className="rounded-[7px] bg-accent px-2.5 py-1 text-xs font-medium text-paper-100 hover:opacity-90 disabled:opacity-50"
                 >
                   发送
                 </button>
               )
             ) : isMeeting && verdicts.length > 0 ? (
-              verdicts.slice(0, 2).map((v) => {
+              verdicts.map((v) => {
                 const neg = isRejectVerdict(v)
+                const choiceMatch = choices.find((c) => c.id === v)
+                const hasCustomLabel =
+                  !!choiceMatch?.label &&
+                  choiceMatch.label.trim().toUpperCase() !== v.trim().toUpperCase()
+                const label = hasCustomLabel ? choiceMatch!.label : verdictLabel(v)
                 return (
                   <button
                     key={v}
                     type="button"
                     disabled={busy}
-                    onClick={() => settle(v, '')}
-                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
+                    onClick={() => settle(v, '', null, label)}
+                    className={`rounded-[7px] px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
                       neg
-                        ? 'border border-paper-400 bg-paper-200 text-ink-800 hover:bg-paper-300'
+                        ? 'border border-paper-400 bg-paper-100 text-ink-800 hover:bg-paper-300'
                         : 'bg-accent text-paper-100 hover:opacity-90'
                     }`}
                   >
-                    {verdictLabel(v)}
+                    {label}
                   </button>
                 )
               })
@@ -391,30 +569,40 @@ export function ApprovalNoticeCard({
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => settle(negativeChoice?.id ?? 'cancel', '')}
-                  className="rounded-md border border-paper-400 bg-paper-200 px-2.5 py-1 text-xs font-medium text-ink-800 hover:bg-paper-300 disabled:opacity-50"
+                  onClick={() => settle(negativeChoice?.id ?? 'cancel', '', null, negativeLabel)}
+                  className="rounded-[7px] border border-paper-400 bg-paper-100 px-2.5 py-1 text-xs font-medium text-ink-800 hover:bg-paper-300 disabled:opacity-50"
                 >
-                  取消
+                  {negativeLabel}
                 </button>
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => settle(positiveChoices[0]?.id ?? 'approve', '')}
-                  className="rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-paper-100 hover:opacity-90 disabled:opacity-50"
+                  onClick={() =>
+                    settle(
+                      positiveChoices[0]?.id ?? 'retry',
+                      '',
+                      null,
+                      positiveChoices[0]?.label || '继续重试',
+                    )
+                  }
+                  className="rounded-[7px] bg-accent px-2.5 py-1 text-xs font-medium text-paper-100 hover:opacity-90 disabled:opacity-50"
                 >
-                  继续重试
+                  {positiveChoices[0]?.label || '继续重试'}
                 </button>
               </>
             ) : (
               <>
-                {(!choices.length || negativeChoice) && (
+                {showRejectButton && (
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => setRejecting(true)}
-                    className="rounded-md border border-paper-400 bg-paper-200 px-2.5 py-1 text-xs font-medium text-ink-800 hover:bg-paper-300 disabled:opacity-50"
+                    onClick={() => {
+                      if (negativeChoice?.id === 'cancel') settle('cancel', '', null, negativeLabel)
+                      else setRejecting(true)
+                    }}
+                    className="rounded-[7px] border border-paper-400 bg-paper-100 px-2.5 py-1 text-xs font-medium text-ink-800 hover:bg-paper-300 disabled:opacity-50"
                   >
-                    驳回
+                    {negativeLabel}
                   </button>
                 )}
                 {(choices.length ? positiveChoices : [{ id: 'approve', label: '批准' }])
@@ -424,8 +612,8 @@ export function ApprovalNoticeCard({
                       key={x.id}
                       type="button"
                       disabled={busy}
-                      onClick={() => settle(x.id, '')}
-                      className="rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-paper-100 hover:opacity-90 disabled:opacity-50"
+                      onClick={() => settle(x.id, '', null, x.label)}
+                      className="rounded-[7px] bg-accent px-2.5 py-1 text-xs font-medium text-paper-100 hover:opacity-90 disabled:opacity-50"
                     >
                       {x.id === 'approve' ? '批准' : x.label}
                     </button>
@@ -453,25 +641,38 @@ export function NotificationNoticeCard({
   useLiveLocale()
   const { base, data, project, run, busy } = usePlane()
   const [readDone, setReadDone] = useState(item.status === 'read')
+  const [receiptText, setReceiptText] = useState<string | null>(null)
   const metaInfo = NOTIFICATION_TYPE_META[item.kind] ?? { label: item.kind, colorVar: '--z-blue' }
-  const ownerLabel = projectName(data, item.project_id)
+  const ownerLabel = noticeOwnerLabel(data, item.project_id)
   const retryMandateId = text(item.action_spec?.retry_mandate_id)
   const hostBase = `${webWorkspace.hostApiBase}/maxa/supervisor/v1`
   const target = notificationToTarget(item)
 
+  const sref = item.source_ref ?? {}
+  const hasNotePath = !!text(sref.note_path)
+  const hasSessionKey = !!text(sref.session_key)
   const sourceLabel =
     item.kind === 'daily_report'
       ? '查看汇报'
       : item.kind === 'run_failed'
         ? '查看日志'
         : item.kind === 'minutes'
-          ? '查看纪要'
-          : '查看会话'
+          ? hasNotePath
+            ? '查看纪要'
+            : hasSessionKey
+              ? '查看会话'
+              : '查看详情'
+          : text(sref.target_kind) === 'cron_run'
+            ? '查看日志'
+            : hasSessionKey
+              ? '查看会话'
+              : '查看详情'
 
   const markRead = () => {
     run(async () => {
       await post(`${base}/notifications/${enc(item.notification_id)}/read`, {})
       setReadDone(true)
+      setReceiptText('已标为已读')
       onMarkedRead?.(item.notification_id)
       return '已标为已读'
     })
@@ -481,13 +682,14 @@ export function NotificationNoticeCard({
     if (!retryMandateId) return
     run(async () => {
       await post(`${base}/mandates/${enc(retryMandateId)}/retry`, {})
+      setReceiptText('已新建执行实例')
       return tr('supervisor.requeueRequested')
     })
   }
 
   const surfaceClass = embedded
-    ? 'border-paper-300 bg-paper-50'
-    : 'border-paper-300 bg-paper-100'
+    ? 'border-paper-400 bg-paper-100'
+    : 'border-paper-400 bg-paper-200'
 
   return (
     <article
@@ -495,7 +697,7 @@ export function NotificationNoticeCard({
       data-message={readDone ? 'read' : 'unread'}
       data-kind={item.kind}
       data-notification-id={item.notification_id}
-      className={`flex flex-col gap-2 rounded-lg border p-3 text-ink-900 ${surfaceClass}`}
+      className={`flex flex-col gap-2 rounded-[10px] border p-3 text-ink-900 ${surfaceClass}`}
     >
       {/* Part 1: Meta header */}
       <div className="flex items-center justify-between gap-2 text-xs">
@@ -512,69 +714,84 @@ export function NotificationNoticeCard({
 
       {/* Part 2: Title + clamped summary */}
       <div className="space-y-1">
-        <h3 className="text-[13.5px] font-semibold leading-snug text-ink-900 line-clamp-2">{item.title}</h3>
+        <h3 className="line-clamp-1 text-[13.5px] font-semibold leading-snug text-ink-900" title={item.title}>
+          {item.title}
+        </h3>
         {(item.summary || item.body) && (
-          <p className="line-clamp-3 text-[12.5px] leading-relaxed text-ink-700">
+          <p
+            className={`${item.kind === 'daily_report' ? 'line-clamp-3' : 'line-clamp-2'} text-[12.5px] leading-relaxed text-ink-700`}
+          >
             {item.summary || item.body}
           </p>
         )}
       </div>
 
       {/* Part 3: Always-visible action footer */}
-      <div className="flex items-center justify-between gap-2 pt-0.5">
-        <button
-          type="button"
-          data-notice-source=""
-          onClick={() =>
-            openNoticeTarget(target, {
-              projectId: item.project_id,
-              dedupKey: item.dedup_key,
-              data,
-              currentProject: project,
-              hostBase,
-              onBeforeNavigate: () => {
-                if (item.kind === 'daily_report') {
-                  setReadDone(true)
-                  onMarkedRead?.(item.notification_id)
-                }
-                onOpenTarget?.()
-              },
-            })
-          }
-          className="inline-flex min-w-0 items-center gap-1 truncate text-xs font-medium text-accent hover:underline"
+      {receiptText ? (
+        <div
+          role="status"
+          className="flex items-center gap-1.5 rounded-[7px] px-2 py-1 text-xs font-medium text-success"
+          style={{ backgroundColor: 'rgb(var(--z-green) / 0.14)' }}
         >
-          <span className="truncate">{sourceLabel}</span>
-          <span aria-hidden="true" className="shrink-0">↗</span>
-        </button>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {!readDone ? (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={markRead}
-              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
-                item.kind === 'run_failed' && retryMandateId
-                  ? 'border border-paper-400 bg-paper-200 text-ink-800 hover:bg-paper-300'
-                  : 'bg-accent text-paper-100 hover:opacity-90'
-              }`}
-            >
-              标为已读
-            </button>
-          ) : (
-            <span className="text-[11px] text-ink-500">已读</span>
-          )}
-          {item.kind === 'run_failed' && retryMandateId && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={retryRun}
-              className="rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-paper-100 hover:opacity-90 disabled:opacity-50"
-            >
-              重新执行
-            </button>
-          )}
+          <span>✓</span>
+          <span>{receiptText}</span>
         </div>
-      </div>
+      ) : (
+        <div className="flex items-center justify-between gap-2 pt-0.5">
+          <button
+            type="button"
+            data-notice-source=""
+            onClick={() =>
+              openNoticeTarget(target, {
+                projectId: item.project_id,
+                dedupKey: item.dedup_key,
+                data,
+                currentProject: project,
+                hostBase,
+                onBeforeNavigate: () => {
+                  if (item.kind === 'daily_report') {
+                    setReadDone(true)
+                    onMarkedRead?.(item.notification_id)
+                  }
+                  onOpenTarget?.()
+                },
+              })
+            }
+            className="inline-flex min-w-0 items-center gap-1 truncate text-xs font-medium text-accent hover:underline"
+          >
+            <span className="truncate">{sourceLabel}</span>
+            <span aria-hidden="true" className="shrink-0">↗</span>
+          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {!readDone ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={markRead}
+                className={`rounded-[7px] px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
+                  item.kind === 'run_failed' && retryMandateId
+                    ? 'border border-paper-400 bg-paper-100 text-ink-800 hover:bg-paper-300'
+                    : 'bg-accent text-paper-100 hover:opacity-90'
+                }`}
+              >
+                标为已读
+              </button>
+            ) : (
+              <span className="text-[11px] text-ink-500">已读</span>
+            )}
+            {item.kind === 'run_failed' && retryMandateId && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={retryRun}
+                className="rounded-[7px] bg-accent px-2.5 py-1 text-xs font-medium text-paper-100 hover:opacity-90 disabled:opacity-50"
+              >
+                重新执行
+              </button>
+            )}
+          </div>
+        </div>
+      )}
     </article>
   )
 }

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { t as tr } from '@shared/i18n'
 import type { NotificationItem, NotificationPage } from '@zennotes/bridge-contract/supervisor'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
+import { webWorkspace } from '../../lib/web-workspace'
 import { GLOBAL_PROJECT_ID, isGlobalApprovalProjectId } from '../sessions/scope'
 import { askKey, useSettled } from '../sessions/summary'
 import { post, query, request, useSupervisor, refreshOverview } from './feed'
@@ -86,10 +87,14 @@ export default function QuickApprovals({
   const otherUnread = overview?.other_unread_notifications_count ?? 0
   const otherCount = otherPending + otherUnread
 
+  const unreadRefreshKey = (overview?.unread_notifications ?? [])
+    .map((n) => `${n.notification_id}:${n.updated_at}`)
+    .join(',')
+
   useEffect(() => {
     if (tab !== 'unread' || !overview) return
     let active = true
-    const projectId = !global ? overview.fleet[0]?.project_id : undefined
+    const projectId = !global ? (overview.fleet[0]?.project_id ?? webWorkspace.projectId) : undefined
     void request<NotificationPage>(
       query(base + '/notifications', {
         ...(global ? { scope: 'global' } : { project_id: projectId }),
@@ -106,10 +111,12 @@ export default function QuickApprovals({
     return () => {
       active = false
     }
-  }, [tab, base, global, overview?.unread_notifications_count])
+  }, [tab, base, global, overview?.unread_notifications_count, unreadRefreshKey])
 
   const markAllRead = () => {
-    const targetProjectId = global ? GLOBAL_PROJECT_ID : overview?.fleet[0]?.project_id
+    const targetProjectId = global
+      ? GLOBAL_PROJECT_ID
+      : (overview?.fleet[0]?.project_id ?? webWorkspace.projectId)
     if (!targetProjectId) return
     void post(base + '/notifications/read', {
       mark_all: true,

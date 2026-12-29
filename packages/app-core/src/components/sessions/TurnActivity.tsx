@@ -1,7 +1,7 @@
 import { t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
-import { activeChild, publicSteps } from '@shared/session-activity'
-import type { ChildActivity, ChildTrace, TurnTraceStep } from '@zennotes/bridge-contract/web-chat'
+import { activeChild, publicSteps, seatStatus } from '@shared/session-activity'
+import type { ChildActivity, ChildTrace, SessionTreeNode, TurnTraceStep } from '@zennotes/bridge-contract/web-chat'
 import { RoleIcon } from './SessionIndicator'
 import { useEffect, useRef, useState } from 'react'
 import type { LiveToolNode, SettledMessage, WebSession } from '@zennotes/bridge-contract/web-chat'
@@ -76,16 +76,48 @@ function childMatchesTool(child: ChildActivity, tool: LiveToolNode): boolean {
   return false
 }
 
+function seatNodeLabel(node: SessionTreeNode): string {
+  return (
+    node.alias?.trim() ||
+    node.displayName?.trim() ||
+    node.title?.trim() ||
+    node.role.trim().replace(/^@/, '')
+  )
+}
+
+function summarizeActiveSeats(nodes: SessionTreeNode[]): string {
+  if (!nodes.length) return ''
+  const manager = nodes.find((n) => n.kind === 'manager')
+  const members = nodes.filter((n) => n.kind !== 'manager')
+  if (manager && !members.length) {
+    return `${seatNodeLabel(manager)}正在处理 · ${seatStatus({ ...manager, seatKind: 'manager' })}`
+  }
+  if (!manager && members.length === 1) {
+    return `${seatNodeLabel(members[0])}正在处理 · ${seatStatus({ ...members[0], seatKind: members[0].kind === 'subagent' ? 'member' : members[0].kind })}`
+  }
+  if (members.length > 0) {
+    const first = seatNodeLabel(members[0])
+    return manager
+      ? `${seatNodeLabel(manager)}组织中 · ${first} 等 ${members.length} 位成员正在处理`
+      : `${first} 等 ${members.length} 位成员正在并发处理`
+  }
+  return `${seatNodeLabel(nodes[0])}正在处理`
+}
+
 export function RunningActivity({
   channel,
   tools,
   children = [],
   stream,
+  activeNodes = [],
+  onOpenNode,
 }: {
   channel: SessionChannel
   tools: LiveToolNode[]
   children?: ChildActivity[]
   stream: string
+  activeNodes?: SessionTreeNode[]
+  onOpenNode?: (nodeId: string) => void
 }) {
   useLiveLocale()
 
@@ -113,13 +145,13 @@ export function RunningActivity({
     .slice()
     .sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0))
   const activeChildSummary = children.find((c) => activeChild(c.status))
+  const activeSeatSummary = summarizeActiveSeats(activeNodes)
+  const mainLabel = node?.view?.summary || node?.summary || node?.name || ''
+  const childLabel = activeChildSummary?.title || activeChildSummary?.role || ''
   const collapsedLabel =
-    node?.view?.summary ||
-    node?.summary ||
-    node?.name ||
-    activeChildSummary?.title ||
-    activeChildSummary?.role ||
-    tr('sessions.running2')
+    mainLabel && childLabel
+      ? `${mainLabel} · ${childLabel}`
+      : mainLabel || activeSeatSummary || childLabel || tr('sessions.running2')
   return (
     <section className="zn-session-card text-xs" aria-label={tr('sessions.activity')}>
       <button
@@ -133,6 +165,30 @@ export function RunningActivity({
         </span>
         <span className="shrink-0 text-ink-500">{expanded ? tr('sessions.hideActivity') : tr('sessions.showActivity')}</span>
       </button>
+      {activeNodes.length > 0 && !stream && !tools.length && (
+        <div className="mt-2 flex flex-wrap gap-1.5" data-active-seats="">
+          {activeNodes.map((seat) => {
+            const label = seatNodeLabel(seat)
+            const status = seatStatus({
+              ...seat,
+              seatKind: seat.kind === 'subagent' ? 'member' : seat.kind,
+            })
+            return (
+              <button
+                key={seat.nodeId}
+                type="button"
+                disabled={!onOpenNode}
+                onClick={() => onOpenNode?.(seat.nodeId)}
+                className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-paper-400 bg-paper-100 px-2 py-1 text-xs text-ink-800 hover:bg-paper-300 disabled:cursor-default disabled:hover:bg-paper-100"
+              >
+                <RoleIcon role={seat.role} icon={seat.icon} size={13} />
+                <span className="truncate font-medium">{label}</span>
+                <span className="shrink-0 text-ink-500">{status}</span>
+              </button>
+            )
+          })}
+        </div>
+      )}
       {expanded && (
         <div className="mt-2 max-h-[42vh] space-y-2 overflow-auto overscroll-contain">
           {toolSlots.map(({ tool, matched }, i) => (
@@ -147,7 +203,7 @@ export function RunningActivity({
               <RichText channel={channel} text={closeStream(stripSuggestionsTail(stream, true))} streaming />
             </div>
           )}
-          {!tools.length && !unmatchedChildren.length && !stream && (
+          {!tools.length && !unmatchedChildren.length && !stream && !activeNodes.length && (
             <span className="text-ink-500">{tr('sessions.waitingForNextStep')}</span>
           )}
         </div>

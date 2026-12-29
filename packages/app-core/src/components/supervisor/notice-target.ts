@@ -40,10 +40,27 @@ export function resolveWorkspaceDestination(
   return { isGlobal, sameWorkspace, crossWorkspaceDestination, targetProject }
 }
 
+export function extractPipelineSlug(prompt: ApprovalCard['prompt']): string {
+  const direct = text(prompt.slug) || text(prompt.pipeline_slug)
+  if (direct && /^[a-z0-9-]+$/.test(direct)) return direct
+  const ref = text(prompt.pipeline_ref)
+  if (ref) {
+    const slug = ref.split('#', 1)[0]?.trim() ?? ''
+    if (slug && /^[a-z0-9-]+$/.test(slug)) return slug
+  }
+  return ''
+}
+
 export function resolveApprovalSessionKey(card: ApprovalCard, data?: SupervisorOverview): string {
-  const mandate =
-    card.kind === 'meeting_verdict' ? data?.active_mandates.find((m) => m.id === card.mandate_id)?.value : undefined
-  return text(card.prompt.session_key) || text(card.prompt.thread_key) || text(mandate?.thread_key)
+  const mandate = card.mandate_id
+    ? (data?.active_mandates.find((m) => m.id === card.mandate_id)?.value as Record<string, unknown> | undefined)
+    : undefined
+  return (
+    text(card.prompt.session_key) ||
+    text(card.prompt.thread_key) ||
+    text(mandate?.thread_key) ||
+    text(mandate?.session_key)
+  )
 }
 
 export function openSessionInWorkspace(args: {
@@ -255,11 +272,15 @@ export function notificationToTarget(item: NotificationItem): EventFeedTarget {
   }
   if (tkind === 'cron_run' || item.kind === 'run_failed') {
     const query: Record<string, string> = {}
-    if (text(sref.cron_job_id)) query.job = text(sref.cron_job_id)
+    const jobId = text(sref.cron_job_id) || text(sref.job_id)
+    if (jobId) {
+      query.job = jobId
+      query.job_id = jobId
+    }
     if (text(sref.run_id)) query.run = text(sref.run_id)
     return {
       kind: 'cron',
-      ref: text(sref.cron_job_id) || text(sref.run_id),
+      ref: jobId || text(sref.run_id),
       ...(Object.keys(query).length ? { query } : {}),
     }
   }

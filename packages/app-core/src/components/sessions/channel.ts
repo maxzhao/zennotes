@@ -272,7 +272,12 @@ export function isMeeting(key: string, view?: View) {
 }
 export function activeNode(node: SessionTreeNode | MeetingSeat) {
   const kind = 'kind' in node ? node.kind : node.seatKind
-  return kind !== 'departed' && ['thinking', 'running', 'running_tool', 'speaking', 'tool', 'waiting_ask'].includes(node.status ?? '')
+  return (
+    kind !== 'departed' &&
+    ['queued', 'started', 'thinking', 'running', 'running_tool', 'speaking', 'tool', 'waiting_ask'].includes(
+      node.status ?? '',
+    )
+  )
 }
 
 // Permissions on the history snapshot describe that instant. Don't store inferred
@@ -525,9 +530,27 @@ export function projectEvent(view: View, e: ChatEvent): Partial<View> {
       if (e.type === 'session.mode_transition') {
         const mode =
           e.direction === 'enter_meeting' ? 'meeting' : e.direction === 'return_chat' ? 'chat' : e.mode
-        if (view.session && (mode === 'meeting' || mode === 'chat'))
-          patch.session = { ...view.session, session_mode: mode, is_group: mode === 'meeting' }
-        if (mode === 'chat') patch.seats = []
+        const nextSaveId =
+          mode === 'meeting'
+            ? (e.meetingSaveId || undefined)
+            : mode === 'chat'
+              ? (e.sourceSaveId || undefined)
+              : undefined
+        if (view.session && (mode === 'meeting' || mode === 'chat')) {
+          patch.session = {
+            ...view.session,
+            session_mode: mode,
+            is_group: mode === 'meeting',
+            ...(nextSaveId ? { leaf_save_id: nextSaveId } : {}),
+          }
+        }
+        if (nextSaveId) {
+          patch.info = { ...view.info, saveId: nextSaveId }
+        }
+        if (mode === 'chat') {
+          patch.seats = []
+          patch.tree = view.tree.filter((n) => n.kind === 'subagent')
+        }
       }
       return patch
     }

@@ -1,4 +1,4 @@
-import { t as tr } from '@shared/i18n'
+import { getLocale, t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
 import { RoleIcon } from '../sessions/SessionIndicator'
 import { useRoleCatalog, type RoleCatalogEntry } from '../sessions/summary'
@@ -142,12 +142,29 @@ export function when(value?: string | number | null) {
   return value != null ? new Date(value).toLocaleString('zh-CN') : '—'
 }
 export function relativeTime(value: string | number) {
-  const seconds = (Date.now() - new Date(value).getTime()) / 1000
+  const target = new Date(value)
+  const targetMs = target.getTime()
+  const now = new Date()
+  const seconds = (now.getTime() - targetMs) / 1000
   if (!Number.isFinite(seconds)) return '—'
   if (seconds < 60) return tr('supervisor.justNow')
   if (seconds < 3600) return tr('supervisor.0MinAgo', {0: Math.floor(seconds / 60)})
+  const sameDay =
+    target.getFullYear() === now.getFullYear() &&
+    target.getMonth() === now.getMonth() &&
+    target.getDate() === now.getDate()
+  if (sameDay || seconds < 3600 * 6) return tr('supervisor.0HrAgo', {0: Math.max(1, Math.floor(seconds / 3600))})
+  const yesterday = new Date(now)
+  yesterday.setDate(now.getDate() - 1)
+  if (
+    target.getFullYear() === yesterday.getFullYear() &&
+    target.getMonth() === yesterday.getMonth() &&
+    target.getDate() === yesterday.getDate()
+  ) {
+    return getLocale() === 'en-US' ? 'Yesterday' : '昨天'
+  }
   if (seconds < 86400) return tr('supervisor.0HrAgo', {0: Math.floor(seconds / 3600)})
-  return tr('supervisor.0DaysAgo', {0: Math.floor(seconds / 86400)})
+  return tr('supervisor.0DaysAgo', {0: Math.max(1, Math.floor(seconds / 86400))})
 }
 export function Empty({
   error,
