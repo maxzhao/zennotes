@@ -13,6 +13,8 @@ import { useProjectTerminal } from '../lib/project-terminal-state'
 import { useToastStore } from '../lib/toast'
 import { useStore } from '../store'
 import { useWorktree } from './sessions/workbench'
+import { Glyph, glyphPath, type GlyphName } from './supervisor/Glyph'
+import { HoverCard, HoverCardContent } from './ui/HoverCard'
 import {
   addReviewComment,
   dispatchToChatFromWorkspace,
@@ -228,11 +230,31 @@ class HunkWidget extends WidgetType {
     const actions = document.createElement('span')
     actions.className = 'zen-diff-hunk-actions'
 
-    const makeBtn = (label: string, cls: string, onClick: () => void, disabled = false) => {
+    const makeIconSvg = (icon: GlyphName) => {
+      const NS = 'http://www.w3.org/2000/svg'
+      const el = document.createElementNS(NS, 'svg')
+      el.setAttribute('aria-hidden', 'true')
+      el.setAttribute('width', '13')
+      el.setAttribute('height', '13')
+      el.setAttribute('viewBox', '0 0 24 24')
+      el.setAttribute('fill', 'none')
+      el.setAttribute('stroke', 'currentColor')
+      el.setAttribute('stroke-width', '1.75')
+      el.setAttribute('stroke-linecap', 'round')
+      el.setAttribute('stroke-linejoin', 'round')
+      const path = document.createElementNS(NS, 'path')
+      path.setAttribute('d', glyphPath(icon))
+      el.appendChild(path)
+      return el
+    }
+
+    const makeBtn = (label: string, icon: GlyphName, cls: string, onClick: () => void, disabled = false) => {
       const btn = document.createElement('button')
       btn.type = 'button'
-      btn.className = `zen-diff-hunk-btn ${cls}`
-      btn.textContent = label
+      btn.className = `zen-diff-hunk-btn inline-flex items-center justify-center ${cls}`
+      btn.setAttribute('aria-label', label)
+      btn.title = label
+      btn.appendChild(makeIconSvg(icon))
       btn.disabled = disabled
       btn.addEventListener('mousedown', stopMouse)
       btn.addEventListener('click', (e) => {
@@ -244,20 +266,20 @@ class HunkWidget extends WidgetType {
 
     if (this.meta.canMutate && this.meta.scope === 'unstaged') {
       actions.appendChild(
-        makeBtn('暂存此块', '', () => this.meta.actionsRef.current.onMutate('stage', this.chunk), this.busy),
+        makeBtn('暂存此块', 'stage-hunk', '', () => this.meta.actionsRef.current.onMutate('stage', this.chunk), this.busy),
       )
       if (!this.meta.protectedLedger) {
         actions.appendChild(
-          makeBtn('丢弃此块', 'is-danger', () => this.meta.actionsRef.current.onMutate('discard', this.chunk), this.busy),
+          makeBtn('丢弃此块', 'discard-hunk', 'is-danger', () => this.meta.actionsRef.current.onMutate('discard', this.chunk), this.busy),
         )
       }
     } else if (this.meta.canMutate && this.meta.scope === 'staged') {
       actions.appendChild(
-        makeBtn('取消暂存', '', () => this.meta.actionsRef.current.onMutate('unstage', this.chunk), this.busy),
+        makeBtn('取消暂存', 'unstage-hunk', '', () => this.meta.actionsRef.current.onMutate('unstage', this.chunk), this.busy),
       )
     }
     actions.appendChild(
-      makeBtn('批注', 'is-accent', () => this.meta.actionsRef.current.onComment(this.chunk), false),
+      makeBtn('批注', 'comment-add', 'is-accent', () => this.meta.actionsRef.current.onComment(this.chunk), false),
     )
 
     bar.appendChild(actions)
@@ -1177,27 +1199,41 @@ export default function ProjectDiffTab({ target }: { target: ProjectDiffTarget }
             </button>
           </div>
           {!error && (
+            <HoverCard content={<HoverCardContent title="批注" icon={<Glyph name="comment-add" size={12} />} />}>
+              <button
+                type="button"
+                className={`${btnClass} inline-flex h-6 w-6 items-center justify-center !p-0`}
+                aria-label="批注"
+                onClick={() => {
+                  setCommentTarget({ mode: 'file' })
+                  setCommentDraft('')
+                }}
+              >
+                <Glyph name="comment-add" size={13} />
+              </button>
+            </HoverCard>
+          )}
+          <HoverCard content={<HoverCardContent title="刷新" icon={<Glyph name="refresh" size={12} />} />}>
             <button
               type="button"
-              className={btnClass}
-              onClick={() => {
-                setCommentTarget({ mode: 'file' })
-                setCommentDraft('')
-              }}
+              className={`${btnClass} inline-flex h-6 w-6 items-center justify-center !p-0`}
+              aria-label="刷新"
+              onClick={() => setReloadTick((n) => n + 1)}
             >
-              批注
+              <Glyph name="refresh" size={13} />
             </button>
-          )}
-          <button type="button" className={btnClass} onClick={() => setReloadTick((n) => n + 1)}>
-            刷新
-          </button>
-          <button
-            type="button"
-            className="rounded border border-paper-300 px-2 py-1 text-xs font-medium text-ink-800 hover:bg-paper-200"
-            onClick={() => openGitSourceFile(target)}
-          >
-            {isVault ? '在知识库打开' : '打开源文件'}
-          </button>
+          </HoverCard>
+          <HoverCard content={<HoverCardContent title={isVault ? '在知识库打开' : '打开源文件'} />}>
+            <button
+              type="button"
+              className="inline-flex h-6 items-center gap-1 rounded border border-paper-300 px-2 text-xs font-medium text-ink-800 hover:bg-paper-200"
+              aria-label={isVault ? '在知识库打开' : '打开源文件'}
+              onClick={() => openGitSourceFile(target)}
+            >
+              <Glyph name="git-branch" size={12} />
+              <span>{isVault ? '打开' : '源文件'}</span>
+            </button>
+          </HoverCard>
         </div>
       </header>
 
@@ -1326,25 +1362,43 @@ export default function ProjectDiffTab({ target }: { target: ProjectDiffTarget }
           className="shrink-0 border-t border-paper-300 bg-paper-50 px-3 py-2 text-xs"
         >
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              className="font-medium text-ink-900 hover:text-accent"
-              onClick={() => setQueueExpanded((v) => !v)}
+            <HoverCard
+              content={
+                <HoverCardContent
+                  title={`${planeComments.length} 条待发审阅批注`}
+                  rows={[
+                    ['当前文件', `${fileComments.length}`],
+                    ['作用域', isVault ? (isGlobalVault ? '全局知识库' : 'maxa-vault') : checkoutBranch],
+                  ]}
+                  actionHint={queueExpanded ? '点击收起' : '点击展开'}
+                />
+              }
             >
-              {planeComments.length} 条待发审阅批注
-              {fileComments.length > 0 ? `（当前文件 ${fileComments.length} 条）` : ''}
-              {queueExpanded ? ' ▾' : ' ▸'}
-            </button>
-            <span className="text-[11px] text-ink-500">
-              {isVault ? (isGlobalVault ? '作用域：全局知识库' : '作用域：知识库 maxa-vault') : `作用域：${checkoutBranch}`} · 仅填入会话草稿，确认后发送
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 font-medium text-ink-900 hover:text-accent"
+                onClick={() => setQueueExpanded((v) => !v)}
+              >
+                <Glyph name="comment-add" size={13} />
+                <span className="font-mono tabular-nums">{planeComments.length}</span>
+                <Glyph name={queueExpanded ? 'chevron-down' : 'chevron-right'} size={11} />
+              </button>
+            </HoverCard>
+            <span className="inline-flex items-center gap-1 font-mono text-[11px] text-ink-500">
+              <Glyph name="git-branch" size={11} />
+              <span>{isVault ? (isGlobalVault ? 'global' : 'maxa-vault') : checkoutBranch}</span>
             </span>
-            <button
-              type="button"
-              className="ml-auto rounded-md bg-accent px-3 py-1 text-xs font-medium text-paper-50 hover:opacity-90"
-              onClick={handleDispatchQueue}
-            >
-              发给会话 Agent ↗
-            </button>
+            <HoverCard content={<HoverCardContent title="发给会话 Agent" icon={<Glyph name="send" size={12} />} />}>
+              <button
+                type="button"
+                aria-label="发给会话 Agent"
+                className="ml-auto inline-flex h-6 items-center gap-1 rounded-md bg-accent px-2.5 text-xs font-medium text-paper-50 hover:opacity-90"
+                onClick={handleDispatchQueue}
+              >
+                <Glyph name="send" size={12} />
+                <span>发送</span>
+              </button>
+            </HoverCard>
           </div>
           {queueExpanded && (
             <ul className="mt-2 max-h-36 space-y-1 overflow-y-auto">

@@ -2,7 +2,7 @@ import { t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../lib/i18n'
 import {createContext, useContext} from 'react'
 import { normalizePrefs } from '../store'
-import { parseSize, parseStyle } from '../lib/activity-bar-prefs'
+import { parseHidden, parsePosition, parseSize, parseStyle } from '../lib/activity-bar-prefs'
 import { normalizeChatDisplayPrefs, DEFAULT_CHAT_DISPLAY_PREFS } from './sessions/chat-display-prefs'
 import { localePreference } from '@shared/i18n'
 import { useI18n } from '../lib/i18n'
@@ -23,6 +23,7 @@ import {
   type ChatWidthPreset,
 } from './sessions/chat-display-prefs';
 import {
+  ACTIVITY_BAR_POSITION_OPTIONS,
   ACTIVITY_BAR_SIZE_OPTIONS,
   ACTIVITY_BAR_STYLE_OPTIONS,
   useActivityBarPrefs,
@@ -337,6 +338,8 @@ const preferenceKeys: Record<string,string> = {
   "theme-variant": "themeId",
   "activity-bar-style": "activityBarStyle",
   "activity-bar-size": "activityBarSize",
+  "activity-bar-position": "activityBarPosition",
+  "activity-bar-hidden": "activityBarHidden",
   "project-files-exclude-patterns": "projectFilesExcludePatterns"
 }
 
@@ -1961,6 +1964,14 @@ export function SettingsModal(): JSX.Element {
   const activityBarSize = globalEdit ? parseSize(globalPrefs.activityBarSize) : liveSize;
   const liveSetSize = useActivityBarPrefs(s=>s.setSize);
   const setActivityBarSize: typeof liveSetSize = globalEdit ? size=>editPreferences({activityBarSize:size},'global') : liveSetSize;
+  const livePosition = useActivityBarPrefs((s)=>s.position);
+  const activityBarPosition = globalEdit ? parsePosition(globalPrefs.activityBarPosition) : livePosition;
+  const liveSetPosition = useActivityBarPrefs(s=>s.setPosition);
+  const setActivityBarPosition: typeof liveSetPosition = globalEdit ? position=>editPreferences({activityBarPosition:position},'global') : liveSetPosition;
+  const liveHidden = useActivityBarPrefs((s)=>s.hidden);
+  const activityBarHidden = globalEdit ? parseHidden(globalPrefs.activityBarHidden) : liveHidden;
+  const liveSetHidden = useActivityBarPrefs(s=>s.setHidden);
+  const setActivityBarHidden: typeof liveSetHidden = globalEdit ? hidden=>editPreferences({activityBarHidden:hidden},'global') : liveSetHidden;
   const chatPreviewProps = chatDisplayRootProps(chatPrefs);
   const categories: SettingsCategory[] = [
     {
@@ -2292,6 +2303,18 @@ export function SettingsModal(): JSX.Element {
           title: tr('settings.activityBarSize'),
           description: tr('settings.scaleActivityBarIconsAndLabels'),
           keywords: ["activity bar", "sidebar", "size", "scale", "small", "medium", "large", "边栏", "大小", "尺寸", "缩放", "小", "中", "大"],
+        },
+        {
+          id: "activity-bar-position",
+          title: tr('settings.activityBarPosition'),
+          description: tr('settings.activityBarPositionDesc'),
+          keywords: ["activity bar", "position", "dock", "left", "right", "bottom", "菜单栏", "停靠", "左侧", "右侧", "底部"],
+        },
+        {
+          id: "activity-bar-hidden",
+          title: tr('settings.activityBarHidden'),
+          description: tr('settings.activityBarHiddenDesc'),
+          keywords: ["activity bar", "hide", "collapse", "auto hide", "peek", "菜单栏", "隐藏", "收起", "弹出"],
         },
         {
           id: "dark-sidebar",
@@ -2811,6 +2834,43 @@ export function SettingsModal(): JSX.Element {
                 ))}
               </div>
             </div></PreferenceRow>
+            <PreferenceRow settingId="activity-bar-position"><div
+              {...settingsSearchTargetProps("activity-bar-position")}
+              className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="min-w-0 pr-4">
+                <div className="text-sm font-medium text-ink-900">{tr('settings.activityBarPosition')}</div>
+                <p className="mt-0.5 text-xs leading-5 text-ink-500">
+                  {tr('settings.activityBarPositionDesc')}
+                </p>
+              </div>
+              <div className="inline-flex shrink-0 rounded-xl border border-paper-300/70 bg-paper-100/75 p-1">
+                {ACTIVITY_BAR_POSITION_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    data-activity-bar-position-option={opt.value}
+                    aria-pressed={activityBarPosition === opt.value}
+                    onClick={() => setActivityBarPosition(opt.value)}
+                    className={[
+                      "rounded-lg px-3 py-1.5 text-xs transition-colors",
+                      activityBarPosition === opt.value
+                        ? "bg-paper-50 font-medium text-ink-900 shadow-sm"
+                        : "text-ink-600 hover:text-ink-900",
+                    ].join(" ")}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div></PreferenceRow>
+            <PreferenceRow settingId="activity-bar-hidden"><ToggleRow
+              label={tr('settings.activityBarHidden')}
+              description={tr('settings.activityBarHiddenDesc')}
+              value={activityBarHidden}
+              settingId="activity-bar-hidden"
+              onChange={setActivityBarHidden}
+            /></PreferenceRow>
             <PreferenceRow settingId="dark-sidebar"><ToggleRow
               label={tr('settings.darkSidebar')}
               description={tr('settings.tintTheSidebarOneStepDarkerThan')}

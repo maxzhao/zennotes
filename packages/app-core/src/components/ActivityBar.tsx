@@ -4,7 +4,8 @@ import { localizedTitle } from '@shared/i18n'
 import { useI18n } from '../lib/i18n'
 import { usePreferences, editPreferences } from '../lib/server-preferences'
 import { readPins, rankActivities, movePin } from '../lib/activity-order'
-import { useActivityController } from './useActivityController'
+import { useActivityController, type Activity } from './useActivityController'
+import { focusEditorNormalMode } from '../lib/editor-focus'
 import { useStore } from '../store'
 import { Glyph } from './supervisor/Glyph'
 import { closeKnowledgeForExternalNavigation } from '../lib/knowledge-panel'
@@ -22,7 +23,7 @@ import {
 } from 'react'
 import { updateLeaf } from '../lib/pane-layout'
 import { useActivityDrag } from '../lib/use-activity-drag'
-import { openApprovals } from './sessions/navigation'
+import { openApprovals, type ApprovalsCenterTab } from './sessions/navigation'
 import { createPortal } from 'react-dom'
 import './supervisor/supervisor.css'
 import { useSupervisor } from './supervisor/feed'
@@ -33,7 +34,15 @@ import { SCHEDULE_TAB_PATH } from '@shared/schedule'
 import { VaultBadge } from './VaultBadge'
 import { DocumentIcon, SettingsIcon } from './icons'
 import { appUpdateBadgeLabel, useAppUpdateState } from '../lib/app-update-state'
-import { useActivityBarPrefs, type ActivityBarSize, type ActivityBarStyle } from '../lib/activity-bar-prefs'
+import {
+  activityBarThickness,
+  useActivityBarBadges,
+  useActivityBarPeek,
+  useActivityBarPrefs,
+  type ActivityBarPosition,
+  type ActivityBarSize,
+  type ActivityBarStyle,
+} from '../lib/activity-bar-prefs'
 import { ContextMenu } from './ContextMenu'
 import { toggleWorktreeBar, useWorktreeBarCollapsed } from './WorktreeSwitcher'
 
@@ -72,10 +81,34 @@ const FALLBACK_ITEM_HEIGHT: Record<ActivityBarSize, Record<ActivityBarStyle, num
 const ICON_PIXEL_SIZE: Record<ActivityBarSize, number> = { small: 18, medium: 24, large: 28 }
 const BELL_FONT_SIZE: Record<ActivityBarSize, number> = { small: 20, medium: 26, large: 30 }
 const BADGE_PIXEL_SIZE: Record<ActivityBarSize, number> = { small: 22, medium: 28, large: 34 }
-const POPOVER_LEFT_CLASSES: Record<ActivityBarSize, Record<ActivityBarStyle, string>> = {
-  small: { 'icon-text': 'left-[min(64px,calc(100vw-388px))]', compact: 'left-[min(56px,calc(100vw-388px))]', 'icon-only': 'left-[min(48px,calc(100vw-388px))]' },
-  medium: { 'icon-text': 'left-[min(76px,calc(100vw-388px))]', compact: 'left-[min(64px,calc(100vw-388px))]', 'icon-only': 'left-[min(56px,calc(100vw-388px))]' },
-  large: { 'icon-text': 'left-[min(92px,calc(100vw-388px))]', compact: 'left-[min(78px,calc(100vw-388px))]', 'icon-only': 'left-[min(68px,calc(100vw-388px))]' },
+
+function computeFloatingPopoverStyle(
+  trigger: HTMLElement | null,
+  position: ActivityBarPosition,
+  size: ActivityBarSize,
+  style: ActivityBarStyle,
+  panelWidth: number,
+): React.CSSProperties {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800
+  const thick = activityBarThickness(size, style, position)
+  const clampedW = Math.min(panelWidth, Math.max(180, vw - 16))
+  const rect = trigger?.getBoundingClientRect()
+  if (position === 'right') {
+    const rightAnchor = rect ? rect.left - 6 : vw - thick - 6
+    const left = Math.max(8, Math.min(vw - clampedW - 8, rightAnchor - clampedW))
+    const top = Math.max(8, Math.min(vh - 160, rect ? rect.top : 64))
+    return { left, top }
+  }
+  if (position === 'bottom') {
+    const left = Math.max(8, Math.min(vw - clampedW - 8, rect ? rect.left : 10))
+    const bottom = Math.max(8, rect ? vh - rect.top + 6 : thick + 8)
+    return { left, bottom, top: 'auto' }
+  }
+  const leftAnchor = rect ? rect.right + 6 : thick + 6
+  const left = Math.max(8, Math.min(vw - clampedW - 8, leftAnchor))
+  const top = Math.max(8, Math.min(vh - 160, rect ? rect.top : 64))
+  return { left, top }
 }
 import { useWebFullscreen } from '../lib/web-fullscreen'
 import { isProjectTerminalSupported, useProjectTerminal } from '../lib/project-terminal-state'
@@ -138,7 +171,7 @@ export function ActivityItem({
         ITEM_CLASSES[barSize][barStyle]
       } ${active ? 'bg-paper-300/70 text-ink-900' : 'text-ink-600 [@media(hover:hover)]:hover:bg-paper-200/70'}`}
     >
-      {active && <span aria-hidden="true" className="absolute inset-y-2 left-0 w-1 rounded bg-accent" />}
+      {active && <span aria-hidden="true" className="zn-activity-active-bar absolute inset-y-2 left-0 w-1 rounded bg-accent" />}
       <span
         aria-hidden="true"
         className={`zn-activity-icon flex shrink-0 items-center justify-center leading-none ${compact ? ICON_SLOT_CLASSES[barSize].compact : ICON_SLOT_CLASSES[barSize].normal}`}
@@ -273,6 +306,7 @@ function SessionsCountTracker({ onCount }: { onCount: (count: number) => void })
   })
   useEffect(() => {
     onCount(count)
+    useActivityBarBadges.setState({ runningSessions: count })
   }, [count, onCount])
   return null
 }
@@ -280,6 +314,14 @@ function SessionsCountTracker({ onCount }: { onCount: (count: number) => void })
 function GitSummaryTracker() {
   const { project, tree } = useWorktree()
   useGitSummarySync(project ? tree?.path : undefined)
+  const gitSummary = useGitSummaryStore((s) => s.summary)
+  useEffect(() => {
+    useActivityBarBadges.setState({
+      gitTotalCount: gitSummary?.badge.total_count ?? 0,
+      gitHasConflicts: !!gitSummary?.badge.has_conflicts,
+      gitTooltip: gitSummary ? formatGitSummaryTooltip(gitSummary) : undefined,
+    })
+  }, [gitSummary])
   return null
 }
 
@@ -317,10 +359,11 @@ export function Notifications({
   const { notifications: expanded, setNotifications: setExpanded } = controller
   const barStyle = useActivityBarPrefs((s) => s.style)
   const barSize = useActivityBarPrefs((s) => s.size)
+  const barPosition = useActivityBarPrefs((s) => s.position)
   useWorkspaceNotices()
   const { overview, global } = useSupervisor()
   const settled = useSettled()
-  const count = global
+  const pendingCount = global
     ? (overview?.needs_you ?? []).filter(
         (c) =>
           c.status === 'pending' &&
@@ -332,7 +375,26 @@ export function Notifications({
         (overview?.needs_you_count ?? 0) -
           (overview?.needs_you.filter((c) => settled.has(askKey(c.request_id))).length ?? 0),
       )
-  const other = !global && !!overview?.other_pending_count
+  const unreadCount = Math.max(0, overview?.unread_notifications_count ?? 0)
+  const count = pendingCount + unreadCount
+  const otherPending = global
+    ? (overview?.needs_you ?? []).some(
+        (c) =>
+          c.status === 'pending' &&
+          !isGlobalApprovalProjectId(c.project_id) &&
+          !settled.has(askKey(c.request_id)),
+      )
+    : !!overview?.other_pending_count
+  const otherUnread = (overview?.other_unread_notifications_count ?? 0) > 0
+  const other = otherPending || otherUnread
+  useEffect(() => {
+    useActivityBarBadges.setState({
+      pendingCount,
+      unreadCount,
+      otherPending,
+      otherUnread,
+    })
+  }, [pendingCount, unreadCount, otherPending, otherUnread])
   const popover = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement | null>(null)
   const prevCountRef = useRef<number | null>(null)
@@ -399,11 +461,11 @@ export function Notifications({
     }
     setExpanded(false)
   }
-  function show(requestId = '', all = false) {
+  function show(requestId = '', all = false, tab?: ApprovalsCenterTab) {
     closePopoverOnly()
     if (location.hash.startsWith('#ext/'))
       history.replaceState(history.state, '', location.pathname + location.search)
-    openApprovals(requestId, all)
+    openApprovals(requestId, all, tab)
     closeKnowledgeForExternalNavigation()
     onOpen?.()
   }
@@ -415,9 +477,15 @@ export function Notifications({
         popup={{ id, expanded }}
         accessibleName={
           count
-            ? '' + tr('nav.notifications2') + ' ' + count + (' ' + tr('nav.waitingForApproval') + '')
+            ? pendingCount > 0 && unreadCount > 0
+              ? `${tr('nav.notifications')} · ${pendingCount} 项待拍板，${unreadCount} 条未读通知`
+              : pendingCount > 0
+                ? '' + tr('nav.notifications2') + ' ' + pendingCount + (' ' + tr('nav.waitingForApproval') + '')
+                : `${tr('nav.notifications')} · ${unreadCount} 条未读通知`
             : other
-              ? tr('nav.notificationsOtherProjectsNeedApproval')
+              ? otherPending
+                ? tr('nav.notificationsOtherProjectsNeedApproval')
+                : `${tr('nav.notifications')} · 其他项目有未读通知`
               : tr('nav.notifications')
         }
         onClick={(e) => {
@@ -441,13 +509,15 @@ export function Notifications({
           id={id}
           tabIndex={-1}
           role="dialog"
+          data-activity-popover=""
           aria-label={tr('nav.quickApprovals')}
-          className={`fixed inset-auto ${POPOVER_LEFT_CLASSES[barSize][barStyle]} top-16 z-[100] m-0 w-[380px] max-w-[calc(100vw-16px)] overflow-hidden rounded-xl border border-paper-300 bg-paper-100 text-ink-900 shadow-xl outline-none max-[464px]:left-2`}
-          style={
-            !expanded && typeof HTMLElement.prototype.showPopover !== 'function'
+          className="fixed inset-auto z-[100] m-0 w-[380px] max-w-[calc(100vw-16px)] overflow-hidden rounded-xl border border-paper-300 bg-paper-100 text-ink-900 shadow-xl outline-none"
+          style={{
+            ...computeFloatingPopoverStyle(trigger.current, barPosition, barSize, barStyle, 380),
+            ...(!expanded && typeof HTMLElement.prototype.showPopover !== 'function'
               ? { display: 'none' }
-              : undefined
-          }
+              : {}),
+          }}
         >
           {expanded && (
             <Suspense fallback={<p role="status">{tr('nav.loadingNotifications')}</p>}>
@@ -470,6 +540,7 @@ function TerminalPopover({
   const expanded = controller.terminalOpen
   const barStyle = useActivityBarPrefs((s) => s.style)
   const barSize = useActivityBarPrefs((s) => s.size)
+  const barPosition = useActivityBarPrefs((s) => s.position)
   const popover = useRef<HTMLDivElement>(null)
   const id = useId()
 
@@ -525,12 +596,14 @@ function TerminalPopover({
       role="dialog"
       aria-label={tr('nav.neovimInstances')}
       data-terminal-popover=""
-      className={`fixed inset-auto ${POPOVER_LEFT_CLASSES[barSize][barStyle]} top-16 z-[100] m-0 w-[min(780px,calc(100vw-88px))] max-w-[calc(100vw-16px)] overflow-hidden rounded-xl border border-paper-300 bg-paper-100 text-ink-900 shadow-xl outline-none max-[464px]:left-2`}
-      style={
-        !expanded && typeof HTMLElement.prototype.showPopover !== 'function'
+      data-activity-popover=""
+      className="fixed inset-auto z-[100] m-0 w-[min(780px,calc(100vw-88px))] max-w-[calc(100vw-16px)] overflow-hidden rounded-xl border border-paper-300 bg-paper-100 text-ink-900 shadow-xl outline-none"
+      style={{
+        ...computeFloatingPopoverStyle(triggerRef.current, barPosition, barSize, barStyle, 780),
+        ...(!expanded && typeof HTMLElement.prototype.showPopover !== 'function'
           ? { display: 'none' }
-          : undefined
-      }
+          : {}),
+      }}
     >
       {expanded && (
         <Suspense fallback={<p role="status" className="p-4 text-xs text-ink-500">{tr('supervisor.loading')}</p>}>
@@ -580,12 +653,31 @@ export function ActivityBar({
   const gitSummary = useGitSummaryStore((s) => s.summary)
   const barStyle = useActivityBarPrefs((s) => s.style)
   const barSize = useActivityBarPrefs((s) => s.size)
+  const barPosition = useActivityBarPrefs((s) => s.position)
+  const barHidden = useActivityBarPrefs((s) => s.hidden)
+  const setBarPosition = useActivityBarPrefs((s) => s.setPosition)
+  const setBarHidden = useActivityBarPrefs((s) => s.setHidden)
+  const isPeeking = useActivityBarPeek((s) => s.peeking)
+  const setPeeking = useActivityBarPeek((s) => s.setPeeking)
+  const badgeSnapshot = useActivityBarBadges()
+  const isBottom = barPosition === 'bottom'
+  const isRight = barPosition === 'right'
+  const barThickness = activityBarThickness(barSize, barStyle, barPosition)
   const iconPx = ICON_PIXEL_SIZE[barSize]
   const webFullscreen = useWebFullscreen()
   const update = useAppUpdateState()
   const badge = appUpdateBadgeLabel(update)
   const worktreeBarCollapsed = useWorktreeBarCollapsed((s) => s.collapsed)
   const [projectCtxMenu, setProjectCtxMenu] = useState<{ x: number; y: number } | null>(null)
+  const navRef = useRef<HTMLElement>(null)
+  const edgeRef = useRef<HTMLDivElement>(null)
+  const edgeArmedRef = useRef(true)
+  const focusRafRef = useRef<number>()
+  const openTimerRef = useRef<ReturnType<typeof setTimeout>>()
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout>>()
+  useEffect(() => {
+    useActivityBarBadges.setState({ updateBadge: badge ?? undefined })
+  }, [badge])
   const all: {
     canonicalId: string
     action: string
@@ -797,35 +889,46 @@ export function ActivityBar({
     setMenu(null)
     editPreferences({ pinnedActivityIds }, 'global')
   }
-  const drag = useActivityDrag(pins, save)
+  const drag = useActivityDrag(pins, save, isBottom ? 'horizontal' : 'vertical')
   const middle = useRef<HTMLDivElement>(null)
   const [more, setMore] = useState(false)
   const [above, setAbove] = useState(false)
   const [below, setBelow] = useState(false)
   const updateOverflow = useCallback(() => {
-    const { scrollTop, clientHeight, scrollHeight } = middle.current!
-    setAbove(scrollTop > 1)
-    setBelow(scrollTop + clientHeight < scrollHeight - 1)
-  }, [])
+    const el = middle.current
+    if (!el) return
+    if (isBottom) {
+      setAbove(el.scrollLeft > 1)
+      setBelow(el.scrollLeft + el.clientWidth < el.scrollWidth - 1)
+    } else {
+      setAbove(el.scrollTop > 1)
+      setBelow(el.scrollTop + el.clientHeight < el.scrollHeight - 1)
+    }
+  }, [isBottom])
   useLayoutEffect(() => {
-    const el = middle.current!
-    const measure = (middleHeight: number) => {
-      // Both modes use the same row wrapper, including its trailing spacing.
-      const itemHeight = el.firstElementChild?.getBoundingClientRect().height ||
-        FALLBACK_ITEM_HEIGHT[barSize][barStyle]
-      const slots = Math.floor(middleHeight / itemHeight)
+    const el = middle.current
+    if (!el) return
+    const measure = (extent: number) => {
+      const firstRect = el.firstElementChild?.getBoundingClientRect()
+      const itemExtent = isBottom
+        ? firstRect?.width || 56
+        : firstRect?.height || FALLBACK_ITEM_HEIGHT[barSize][barStyle]
+      const slots = Math.floor(extent / itemExtent)
       setMore(slots <= 3)
       updateOverflow()
     }
-    if (el.clientHeight) measure(el.clientHeight)
+    const extent = isBottom ? el.clientWidth : el.clientHeight
+    if (extent) measure(extent)
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) if (entry.target === el) measure(entry.contentRect.height)
+      for (const entry of entries) {
+        if (entry.target === el) measure(isBottom ? entry.contentRect.width : entry.contentRect.height)
+      }
     })
     observer.observe(el)
     return () => observer.disconnect()
-  }, [barStyle, barSize, locale, updateOverflow])
-  useLayoutEffect(updateOverflow, [more, unpinned.length, updateOverflow])
+  }, [barStyle, barSize, barPosition, isBottom, locale, updateOverflow])
+  useLayoutEffect(updateOverflow, [more, unpinned.length, isBottom, updateOverflow])
   const panel = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLElement | null>(null)
   const popupId = useId()
@@ -833,12 +936,152 @@ export function ActivityBar({
     e.preventDefault()
     trigger.current = e.currentTarget
     const r = e.currentTarget.getBoundingClientRect()
-    setMenu(
-      menu && menu.id === id
-        ? null
-        : { id, left: r.right + 6, bottom: Math.max(8, Math.min(innerHeight - 260, innerHeight - r.bottom)) },
-    )
+    const menuWidth = id ? 140 : 288
+    const left =
+      barPosition === 'right'
+        ? Math.max(8, r.left - menuWidth - 6)
+        : barPosition === 'bottom'
+          ? Math.max(8, Math.min(innerWidth - menuWidth - 8, r.left))
+          : Math.max(8, Math.min(innerWidth - menuWidth - 8, r.right + 6))
+    const bottom =
+      barPosition === 'bottom'
+        ? Math.max(8, innerHeight - r.top + 6)
+        : Math.max(8, Math.min(innerHeight - 260, innerHeight - r.bottom))
+    setMenu(menu && menu.id === id ? null : { id, left, bottom })
   }
+  const isPointerBeyondThreshold = useCallback(
+    (e: { clientX: number; clientY: number }) => {
+      const threshold = 24
+      const rect = edgeRef.current?.getBoundingClientRect()
+      const hasRect = !!rect && (rect.width > 0 || rect.height > 0)
+      if (barPosition === 'left') {
+        return (hasRect ? e.clientX - rect.left : e.clientX) > threshold
+      }
+      if (barPosition === 'right') {
+        const edgeRight = hasRect ? rect.right : window.innerWidth
+        return edgeRight - e.clientX > threshold
+      }
+      const edgeBottom = hasRect ? rect.bottom : window.innerHeight
+      return edgeBottom - e.clientY > threshold
+    },
+    [barPosition],
+  )
+  const isLocked = useCallback(() => {
+    if (controller.notifications || controller.terminalOpen || menu || projectCtxMenu || drag.active)
+      return true
+    try {
+      if (navRef.current?.querySelector?.(':focus-visible')) return true
+    } catch {
+      // Older DOM implementations without :focus-visible support stay unlocked.
+    }
+    if (typeof document !== 'undefined') {
+      if (document.querySelector('dialog[open]')) return true
+      if (document.querySelector('[data-anchored-popover]')) return true
+    }
+    return false
+  }, [controller.notifications, controller.terminalOpen, menu, projectCtxMenu, drag.active])
+  const dismissPeek = useCallback(
+    (kind: Activity['kind'], opened: boolean) => {
+      clearTimeout(openTimerRef.current)
+      clearTimeout(closeTimerRef.current)
+      edgeArmedRef.current = false
+      setPeeking(false)
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null
+      if (
+        activeEl instanceof HTMLElement &&
+        (navRef.current?.contains(activeEl) || panel.current?.contains(activeEl))
+      ) {
+        activeEl.blur()
+      }
+      if (kind === 'sidebar') {
+        if (opened) {
+          if (focusRafRef.current != null) cancelAnimationFrame(focusRafRef.current)
+          focusRafRef.current = requestAnimationFrame(() => {
+            focusRafRef.current = undefined
+            document.querySelector<HTMLElement>('[data-zen-sidebar]')?.focus({ preventScroll: true })
+          })
+        } else {
+          focusEditorNormalMode()
+        }
+      }
+    },
+    [setPeeking],
+  )
+  const schedulePeekOpen = useCallback(() => {
+    if (!barHidden || !edgeArmedRef.current) return
+    clearTimeout(closeTimerRef.current)
+    clearTimeout(openTimerRef.current)
+    openTimerRef.current = setTimeout(() => setPeeking(true), 120)
+  }, [barHidden, setPeeking])
+  const schedulePeekClose = useCallback(() => {
+    if (!barHidden) return
+    clearTimeout(openTimerRef.current)
+    clearTimeout(closeTimerRef.current)
+    closeTimerRef.current = setTimeout(() => {
+      if (!isLocked()) setPeeking(false)
+    }, 220)
+  }, [barHidden, isLocked, setPeeking])
+  useEffect(() => {
+    edgeArmedRef.current = true
+    if (!barHidden) {
+      clearTimeout(openTimerRef.current)
+      clearTimeout(closeTimerRef.current)
+      setPeeking(false)
+    }
+  }, [barHidden, barPosition, setPeeking])
+  useEffect(() => {
+    if (!barHidden) return
+    const reArm = (e: { clientX: number; clientY: number }) => {
+      if (!edgeArmedRef.current && isPointerBeyondThreshold(e)) {
+        edgeArmedRef.current = true
+      }
+    }
+    document.addEventListener('pointermove', reArm)
+    document.addEventListener('mousemove', reArm)
+    return () => {
+      document.removeEventListener('pointermove', reArm)
+      document.removeEventListener('mousemove', reArm)
+    }
+  }, [barHidden, isPointerBeyondThreshold])
+  useEffect(() => {
+    if (barHidden && (controller.notifications || controller.terminalOpen || menu || projectCtxMenu || drag.active)) {
+      clearTimeout(closeTimerRef.current)
+      setPeeking(true)
+    }
+  }, [barHidden, controller.notifications, controller.terminalOpen, menu, projectCtxMenu, drag.active, setPeeking])
+  useEffect(() => {
+    const el = navRef.current
+    if (!el) return
+    if (barHidden && !isPeeking) el.setAttribute('inert', '')
+    else el.removeAttribute('inert')
+  }, [barHidden, isPeeking])
+  useEffect(() => {
+    if (!barHidden || !isPeeking) return
+    const onPointerDown = (e: Event) => {
+      const target = e.target as Node | null
+      if (!target) return
+      if (navRef.current?.contains(target)) return
+      if (target instanceof Element && target.closest('[data-activity-popover],[data-activity-bar-restore],[data-anchored-popover],dialog[open]'))
+        return
+      if (!isLocked()) setPeeking(false)
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isLocked()) setPeeking(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [barHidden, isPeeking, isLocked, setPeeking])
+  useEffect(() => {
+    return () => {
+      clearTimeout(openTimerRef.current)
+      clearTimeout(closeTimerRef.current)
+      if (focusRafRef.current != null) cancelAnimationFrame(focusRafRef.current)
+    }
+  }, [])
   useEffect(() => {
     if (!menu) return
     if (!menu.id && !more) {
@@ -866,10 +1109,15 @@ export function ActivityBar({
   const gridOpen = more && !!menu && !menu.id
   const hiddenActive = unpinned.some((item) => item.action === controller.activeActivityId)
   const contextItem = menu?.id ? all.find((item) => item.canonicalId === menu.id) : null
-  const choose = (item: (typeof all)[number]) => {
-    if (menu) trigger.current?.focus()
+  const runActivityAction = (action: string, canonicalId?: string, fromOverflowMenu = false) => {
+    const result = controller.toggleActivity(action, canonicalId)
+    const shouldDismiss = barHidden && isPeeking && !!result && result.kind !== 'popover'
+    if (fromOverflowMenu && !shouldDismiss) trigger.current?.focus()
     setMenu(null)
-    controller.toggleActivity(item.action, item.canonicalId)
+    if (shouldDismiss && result) dismissPeek(result.kind, result.opened)
+  }
+  const choose = (item: (typeof all)[number]) => {
+    runActivityAction(item.action, item.canonicalId, !!menu)
   }
   const row = (item: (typeof all)[number]) => {
     const id = item.canonicalId
@@ -880,11 +1128,19 @@ export function ActivityBar({
       <div
         key={id}
         data-activity-id={id}
-        className="relative touch-none select-none pb-1"
+        className={`relative shrink-0 touch-none select-none ${isBottom ? 'pr-1' : 'pb-1'}`}
         data-unpin={unpinning || undefined}
         style={{ opacity: unpinning ? 0.35 : 1 }}
       >
-        {before && <div className="absolute inset-x-1 top-0 h-0.5 bg-accent" />}
+        {before && (
+          <div
+            className={
+              isBottom
+                ? 'absolute inset-y-1 left-0 w-0.5 bg-accent'
+                : 'absolute inset-x-1 top-0 h-0.5 bg-accent'
+            }
+          />
+        )}
         <ActivityItem
           label={item.label}
           title={item.title}
@@ -906,141 +1162,268 @@ export function ActivityBar({
       </div>
     )
   }
-  const widthClass = RAIL_WIDTH_CLASSES[barSize][barStyle]
+  const widthClass = isBottom ? 'w-full' : RAIL_WIDTH_CLASSES[barSize][barStyle]
+  const borderClass = isBottom
+    ? 'border-t border-paper-300'
+    : isRight
+      ? 'border-l border-paper-300'
+      : 'border-r border-paper-300'
+  const hiddenTransform = isBottom
+    ? 'translate-y-full'
+    : isRight
+      ? 'translate-x-full'
+      : '-translate-x-full'
+  const peekShadow = isBottom
+    ? '0 -12px 30px -12px rgba(0,0,0,0.65)'
+    : isRight
+      ? '-12px 0 30px -12px rgba(0,0,0,0.65)'
+      : '12px 0 30px -12px rgba(0,0,0,0.65)'
+  const hiddenAnchorClass = isBottom
+    ? 'inset-x-0 bottom-0'
+    : isRight
+      ? 'inset-y-0 right-0'
+      : 'inset-y-0 left-0'
+  const collapseIcon = barHidden
+    ? 'pin'
+    : isRight
+      ? 'panel-right-collapse'
+      : isBottom
+        ? 'panel-bottom-close'
+        : 'panel-left-close'
+  const collapseLabel = barHidden ? '固定菜单栏' : '收起菜单栏'
+  const edgeGlow = badgeSnapshot.gitHasConflicts
+    ? 'danger'
+    : badgeSnapshot.pendingCount + badgeSnapshot.unreadCount > 0 ||
+        badgeSnapshot.otherPending ||
+        badgeSnapshot.otherUnread
+      ? 'accent'
+      : undefined
+  const navStyle: React.CSSProperties = {
+    ...(isBottom ? { height: barThickness } : { width: barThickness }),
+    ...(barHidden && isPeeking ? { boxShadow: peekShadow } : {}),
+  }
+
   return (
-    <nav
-      aria-label={global ? tr('nav.globalNavigation') : tr('nav.clientNavigation')}
-      data-activity-bar-style={barStyle}
-      data-size={barSize}
-      {...drag.handlers}
-      className={`zn-activity-bar glass-sidebar z-30 flex h-full ${widthClass} shrink-0 flex-col gap-2 border-r border-paper-300 px-1 py-2 transition-[width] duration-150 ${drag.active ? 'cursor-grabbing' : ''}`}
-    >
-      <ActivityItem
-        label={global ? tr('nav.global2') : projectName}
-        title={global ? tr('nav.globalWorkspace') : projectName}
-        directory={multiProject}
-        active={multiProject && controller.activeActivityId === 'directory'}
-        onClick={multiProject ? bind('directory').onClick : canOpenProjectMenu ? openProjectMenu : undefined}
+    <>
+      {barHidden && (
+        <div
+          ref={edgeRef}
+          aria-hidden="true"
+          data-activity-edge-zone=""
+          data-position={barPosition}
+          data-glow={edgeGlow}
+          className="zn-activity-edge-zone"
+          onMouseEnter={schedulePeekOpen}
+          onMouseLeave={(e) => {
+            clearTimeout(openTimerRef.current)
+            if (!edgeArmedRef.current && isPointerBeyondThreshold(e.nativeEvent)) {
+              edgeArmedRef.current = true
+            }
+          }}
+        />
+      )}
+      <nav
+        ref={navRef}
+        aria-label={global ? tr('nav.globalNavigation') : tr('nav.clientNavigation')}
+        aria-hidden={barHidden && !isPeeking ? true : undefined}
+        data-activity-bar-style={barStyle}
+        data-size={barSize}
+        data-position={barPosition}
+        data-hidden={barHidden ? 'true' : undefined}
+        data-peeking={barHidden && isPeeking ? 'true' : undefined}
+        style={navStyle}
+        onMouseEnter={() => clearTimeout(closeTimerRef.current)}
+        onMouseLeave={schedulePeekClose}
         onContextMenu={(e) => {
-          if (!multiProject && canOpenProjectMenu) {
-            openProjectMenu(e)
-            return
-          }
+          if (e.target !== e.currentTarget) return
           if (isWeb) {
             e.preventDefault()
             setProjectCtxMenu({ x: e.clientX, y: e.clientY })
           }
         }}
+        {...drag.handlers}
+        className={`zn-activity-bar glass-sidebar flex shrink-0 overflow-visible transition-transform duration-150 ${
+          barHidden ? `absolute ${hiddenAnchorClass} z-[45] ${isPeeking ? 'translate-x-0 translate-y-0 pointer-events-auto' : `${hiddenTransform} pointer-events-none`}` : 'relative z-[35]'
+        } ${isBottom ? 'flex-row items-center gap-1.5 px-2 py-1' : 'h-full flex-col gap-2 px-1 py-2'} ${widthClass} ${borderClass} ${drag.active ? 'cursor-grabbing' : ''}`}
       >
-        <VaultBadge
-          name={global ? tr('nav.global2') : projectName}
-          seedName={projectSeedName}
-          iconUrl={projectIconUrl}
-          size={BADGE_PIXEL_SIZE[barSize]}
-        />
-      </ActivityItem>
-      {projectCtxMenu && (
-        <ContextMenu
-          x={projectCtxMenu.x}
-          y={projectCtxMenu.y}
-          items={[
-            {
-              label: `${worktreeBarCollapsed ? '显示' : '隐藏'}${webWorkspace.scope === 'global' ? '全局状态栏' : '工作树栏'}`,
-              onSelect: () => toggleWorktreeBar(),
-            },
-          ]}
-          onClose={() => setProjectCtxMenu(null)}
-        />
-      )}
-      {isWeb && <SessionsCountTracker onCount={setRunningSessions} />}
-      {isWeb && !directorySessions && <GitSummaryTracker />}
-      {isWeb && <Notifications controller={controller} />}
-      {isProjectTerminalSupported() && (
-        <TerminalPopover controller={controller} triggerRef={terminalTriggerRef} />
-      )}
-      {pinned.length > 0 && <div aria-hidden="true" className="mx-2 h-px shrink-0 bg-paper-300" />}
-      <div data-zone="pinned" data-activity-scroll className="zn-activity-extensions relative min-h-0 overflow-y-auto">
-        {pinned.map(row)}
-        {!pinned.length && drag.active && (
-          <div className="h-8 rounded border border-dashed border-accent" />
-        )}
-        {drag.drop?.kind === 'pin' && drag.drop.before === null && (
-          <div className="absolute inset-x-1 bottom-0 h-0.5 bg-accent" />
-        )}
-      </div>
-      <hr className="mx-1 shrink-0 border-ink-900/20" />
-      <div className="relative min-h-16 flex-1">
-        <div
-          ref={middle}
-          data-zone="middle"
-          data-activity-scroll={!more || undefined}
-          onScroll={updateOverflow}
-          className={`zn-activity-extensions absolute inset-0 ${more ? 'overflow-hidden' : 'touch-none overflow-y-auto overscroll-contain'}`}
-        >
-          {more ? (
-            <div className="pb-1">
-              <ActivityItem
-                label={tr('nav.more')}
-                popup={{ id: popupId, expanded: gridOpen }}
-                active={hiddenActive && !gridOpen}
-                onClick={(e) => show(e)}
-              >
-                ···
-              </ActivityItem>
-            </div>
-          ) : unpinned.map(row)}
-        </div>
-        {!more && above && (
-          <div aria-hidden="true" data-overflow="top" className="pointer-events-none absolute inset-x-1 top-0 h-1 bg-gradient-to-b from-ink-900/25 to-transparent" />
-        )}
-        {!more && below && (
-          <div aria-hidden="true" data-overflow="bottom" className="pointer-events-none absolute inset-x-1 bottom-0 h-1 bg-gradient-to-t from-ink-900/25 to-transparent" />
-        )}
-      </div>
-      <hr className="mx-1 shrink-0 border-ink-900/20" />
-      {menu && (gridOpen || contextItem) &&
-        createPortal(
-          <div
-            id={popupId}
-            ref={panel}
-            role="dialog"
-            aria-label={contextItem?.label ?? t('nav.more')}
-            data-activity-scroll={gridOpen || undefined}
-            className={`fixed z-[120] max-w-[75vw] overflow-y-auto rounded-lg border border-paper-300 bg-paper-100 p-1 text-sm text-ink-900 shadow-xl ${gridOpen ? 'grid w-72 touch-none select-none grid-cols-3 gap-1 overscroll-contain' : ''}`}
-            style={{ left: menu.left, bottom: menu.bottom, maxHeight: innerHeight - menu.bottom - 8 }}
+        <div className={isBottom ? 'flex shrink-0 flex-row items-center gap-1' : 'contents'}>
+          <ActivityItem
+            label={global ? tr('nav.global2') : projectName}
+            title={global ? tr('nav.globalWorkspace') : projectName}
+            directory={multiProject}
+            active={multiProject && controller.activeActivityId === 'directory'}
+            onClick={multiProject ? () => runActivityAction('directory') : canOpenProjectMenu ? openProjectMenu : undefined}
+            onContextMenu={(e) => {
+              if (!multiProject && canOpenProjectMenu) {
+                openProjectMenu(e)
+                return
+              }
+              if (isWeb) {
+                e.preventDefault()
+                setProjectCtxMenu({ x: e.clientX, y: e.clientY })
+              }
+            }}
           >
-            {contextItem ? (
-              <button
-                type="button"
-                className="rounded p-2 hover:bg-paper-200"
-                onClick={() => save(movePin(pins, contextItem.canonicalId, pins.includes(contextItem.canonicalId) ? undefined : null))}
-              >
-                {pins.includes(contextItem.canonicalId) ? t('nav.unpin') : t('nav.pin')}
-              </button>
-            ) : recent.filter((item) => !pins.includes(item.canonicalId)).map((item) => (
-              <button
-                key={item.canonicalId}
-                data-activity-id={item.canonicalId}
-                data-dragging={drag.active === item.canonicalId || undefined}
-                type="button"
-                title={item.title ?? item.label}
-                aria-label={item.accessibleName ?? item.title ?? item.label}
-                aria-current={item.action === controller.activeActivityId ? 'page' : undefined}
-                onClick={() => choose(item)}
-                onContextMenu={(e) => e.preventDefault()}
-                className={`relative flex min-w-0 flex-col items-center gap-1 rounded-lg px-1 py-2 hover:bg-paper-200 aria-[current=page]:bg-paper-200 aria-[current=page]:text-accent ${drag.active === item.canonicalId ? pickup : ''}`}
-              >
-                <span aria-hidden="true" className="zn-activity-icon relative flex h-6 w-6 items-center justify-center">
-                  {item.icon}
-                </span>
-                {item.badge}
-                <span className="w-full truncate text-center text-xs">{item.label}</span>
-              </button>
-            ))}
-          </div>,
-          document.body,
+            <VaultBadge
+              name={global ? tr('nav.global2') : projectName}
+              seedName={projectSeedName}
+              iconUrl={projectIconUrl}
+              size={BADGE_PIXEL_SIZE[barSize]}
+            />
+          </ActivityItem>
+          {isWeb && <SessionsCountTracker onCount={setRunningSessions} />}
+          {isWeb && !directorySessions && <GitSummaryTracker />}
+          {isWeb && <Notifications controller={controller} />}
+          {isProjectTerminalSupported() && (
+            <TerminalPopover controller={controller} triggerRef={terminalTriggerRef} />
+          )}
+        </div>
+        {projectCtxMenu && (
+          <ContextMenu
+            x={projectCtxMenu.x}
+            y={projectCtxMenu.y}
+            items={[
+              {
+                label: `${barHidden ? '显示' : '隐藏'}菜单栏`,
+                onSelect: () => setBarHidden(!barHidden),
+              },
+              { kind: 'separator' },
+              ...(['left', 'right', 'bottom'] as const).map((pos) => ({
+                label: `${barPosition === pos ? '✓ ' : ''}停靠：${pos === 'left' ? '左侧' : pos === 'right' ? '右侧' : '底部'}`,
+                onSelect: () => setBarPosition(pos),
+              })),
+              { kind: 'separator' },
+              {
+                label: `${worktreeBarCollapsed ? '显示' : '隐藏'}${webWorkspace.scope === 'global' ? '全局状态栏' : '工作树栏'}`,
+                onSelect: () => toggleWorktreeBar(),
+              },
+            ]}
+            onClose={() => setProjectCtxMenu(null)}
+          />
         )}
-      <div data-zone="bottom" className="flex shrink-0 flex-col gap-1">
+        {pinned.length > 0 && (
+          <div
+            aria-hidden="true"
+            className={isBottom ? 'my-1 w-px self-stretch shrink-0 bg-paper-300' : 'mx-2 h-px shrink-0 bg-paper-300'}
+          />
+        )}
+        <div
+          data-zone="pinned"
+          data-activity-scroll
+          className={`zn-activity-extensions relative min-h-0 ${
+            isBottom ? 'flex shrink-0 flex-row items-center overflow-x-auto overflow-y-hidden' : 'overflow-y-auto'
+          }`}
+        >
+          {pinned.map(row)}
+          {!pinned.length && drag.active && (
+            <div className={isBottom ? 'w-8 h-8 rounded border border-dashed border-accent' : 'h-8 rounded border border-dashed border-accent'} />
+          )}
+          {drag.drop?.kind === 'pin' && drag.drop.before === null && (
+            <div className={isBottom ? 'absolute inset-y-1 right-0 w-0.5 bg-accent' : 'absolute inset-x-1 bottom-0 h-0.5 bg-accent'} />
+          )}
+        </div>
+        {isBottom ? (
+          <div aria-hidden="true" className="my-1 w-px self-stretch shrink-0 bg-ink-900/20" />
+        ) : (
+          <hr className="mx-1 shrink-0 border-ink-900/20" />
+        )}
+        <div className={`relative flex-1 ${isBottom ? 'min-w-16 h-full' : 'min-h-16'}`}>
+          <div
+            ref={middle}
+            data-zone="middle"
+            data-activity-scroll={!more || undefined}
+            onScroll={updateOverflow}
+            className={`zn-activity-extensions absolute inset-0 ${
+              isBottom
+                ? `flex flex-row items-center ${more ? 'overflow-hidden' : 'touch-none overflow-x-auto overflow-y-hidden overscroll-contain'}`
+                : `${more ? 'overflow-hidden' : 'touch-none overflow-y-auto overscroll-contain'}`
+            }`}
+          >
+            {more ? (
+              <div className={isBottom ? 'pr-1' : 'pb-1'}>
+                <ActivityItem
+                  label={tr('nav.more')}
+                  popup={{ id: popupId, expanded: gridOpen }}
+                  active={hiddenActive && !gridOpen}
+                  onClick={(e) => show(e)}
+                >
+                  ···
+                </ActivityItem>
+              </div>
+            ) : unpinned.map(row)}
+          </div>
+          {!more && above && (
+            <div
+              aria-hidden="true"
+              data-overflow="top"
+              className={
+                isBottom
+                  ? 'pointer-events-none absolute inset-y-1 left-0 w-2 bg-gradient-to-r from-ink-900/25 to-transparent'
+                  : 'pointer-events-none absolute inset-x-1 top-0 h-1 bg-gradient-to-b from-ink-900/25 to-transparent'
+              }
+            />
+          )}
+          {!more && below && (
+            <div
+              aria-hidden="true"
+              data-overflow="bottom"
+              className={
+                isBottom
+                  ? 'pointer-events-none absolute inset-y-1 right-0 w-2 bg-gradient-to-l from-ink-900/25 to-transparent'
+                  : 'pointer-events-none absolute inset-x-1 bottom-0 h-1 bg-gradient-to-t from-ink-900/25 to-transparent'
+              }
+            />
+          )}
+        </div>
+        {isBottom ? (
+          <div aria-hidden="true" className="my-1 w-px self-stretch shrink-0 bg-ink-900/20" />
+        ) : (
+          <hr className="mx-1 shrink-0 border-ink-900/20" />
+        )}
+        {menu && (gridOpen || contextItem) &&
+          createPortal(
+            <div
+              id={popupId}
+              ref={panel}
+              role="dialog"
+              data-activity-popover=""
+              aria-label={contextItem?.label ?? t('nav.more')}
+              data-activity-scroll={gridOpen || undefined}
+              className={`fixed z-[120] max-w-[75vw] overflow-y-auto rounded-lg border border-paper-300 bg-paper-100 p-1 text-sm text-ink-900 shadow-xl ${gridOpen ? 'grid w-72 touch-none select-none grid-cols-3 gap-1 overscroll-contain' : ''}`}
+              style={{ left: menu.left, bottom: menu.bottom, maxHeight: innerHeight - menu.bottom - 8 }}
+            >
+              {contextItem ? (
+                <button
+                  type="button"
+                  className="rounded p-2 hover:bg-paper-200"
+                  onClick={() => save(movePin(pins, contextItem.canonicalId, pins.includes(contextItem.canonicalId) ? undefined : null))}
+                >
+                  {pins.includes(contextItem.canonicalId) ? t('nav.unpin') : t('nav.pin')}
+                </button>
+              ) : recent.filter((item) => !pins.includes(item.canonicalId)).map((item) => (
+                <button
+                  key={item.canonicalId}
+                  data-activity-id={item.canonicalId}
+                  data-dragging={drag.active === item.canonicalId || undefined}
+                  type="button"
+                  title={item.title ?? item.label}
+                  aria-label={item.accessibleName ?? item.title ?? item.label}
+                  aria-current={item.action === controller.activeActivityId ? 'page' : undefined}
+                  onClick={() => choose(item)}
+                  onContextMenu={(e) => e.preventDefault()}
+                  className={`relative flex min-w-0 flex-col items-center gap-1 rounded-lg px-1 py-2 hover:bg-paper-200 aria-[current=page]:bg-paper-200 aria-[current=page]:text-accent ${drag.active === item.canonicalId ? pickup : ''}`}
+                >
+                  <span aria-hidden="true" className="zn-activity-icon relative flex h-6 w-6 items-center justify-center">
+                    {item.icon}
+                  </span>
+                  {item.badge}
+                  <span className="w-full truncate text-center text-xs">{item.label}</span>
+                </button>
+              ))}
+            </div>,
+            document.body,
+          )}
+        <div data-zone="bottom" className={`flex shrink-0 gap-1 ${isBottom ? 'flex-row items-center' : 'flex-col'}`}>
         {window.zen?.getAppInfo().runtime === 'web' && (
           <ActivityItem
             label={webFullscreen.isFullscreen ? tr('nav.exit') : tr('nav.fullScreen')}
@@ -1092,12 +1475,40 @@ export function ActivityBar({
         <ActivityItem
           label={tr('nav.settings')}
           title={badge ? tr('nav.settings0', { 0: badge }) : tr('nav.settings')}
-          {...bind('settings')}
+          active={bind('settings').active}
+          onClick={() => runActivityAction('settings')}
         >
           <SettingsIcon />
           {badge && <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-accent" />}
         </ActivityItem>
       </div>
+      <button
+        type="button"
+        data-activity-bar-collapse=""
+        data-activity-bar-pinned={!barHidden ? 'true' : undefined}
+        aria-label={collapseLabel}
+        title={collapseLabel}
+        onClick={() => {
+          if (barHidden) {
+            setBarHidden(false)
+            setPeeking(false)
+          } else {
+            setBarHidden(true)
+            setPeeking(false)
+            controller.setNotifications(false)
+            useProjectTerminal.getState().setOpen(false)
+            setMenu(null)
+          }
+        }}
+        className={`zn-activity-corner-pill inline-flex items-center justify-center rounded-full border shadow-md ${
+          barHidden
+            ? 'border-accent/60 bg-paper-100 text-accent'
+            : 'border-paper-300 bg-paper-50 text-ink-700 hover:border-accent/60 hover:text-accent'
+        }`}
+      >
+        <Glyph name={collapseIcon} size={12} />
+      </button>
     </nav>
+    </>
   )
 }

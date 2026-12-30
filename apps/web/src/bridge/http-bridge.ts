@@ -1237,7 +1237,18 @@ function ensureWatchSocket(): void {
   ws.addEventListener('message', e => {
     try {
       const message = JSON.parse(String(e.data))
-      if (message.type !== 'preferences_updated') dispatchVaultChange(message as VaultChangeEvent)
+      if (message.type === 'preferences_updated') return
+      if (message.type === 'git_changed') {
+        dispatchVaultChange({
+          kind: 'change',
+          path: typeof message.path === 'string' ? message.path : '',
+          folder: 'inbox',
+          scope: 'git_changed',
+          type: 'git_changed',
+        })
+        return
+      }
+      dispatchVaultChange(message as VaultChangeEvent)
     } catch {
       // ignore malformed frames
     }

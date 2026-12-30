@@ -1,5 +1,6 @@
 import type { ReactNode, Ref } from 'react'
 import { SearchIcon } from './icons'
+import { HoverCard, HoverCardContent } from './ui/HoverCard'
 
 export function CollectionViewHeader({
   badge,
@@ -37,9 +38,11 @@ export function CollectionViewHeader({
               <h1 className="text-[1.65rem] font-semibold tracking-tight text-ink-900 sm:text-[1.85rem]">
                 {title}
               </h1>
-              <span className="inline-flex items-center rounded-full border border-paper-300/70 bg-paper-100/70 px-2.5 py-1 text-xs font-medium text-ink-500">
-                {count} note{count === 1 ? '' : 's'}
-              </span>
+              <HoverCard content={<HoverCardContent title={`${count} note${count === 1 ? '' : 's'}`} readOnly />}>
+                <span className="inline-flex items-center rounded-full border border-paper-300/70 bg-paper-100/70 px-2 py-0.5 font-mono text-xs font-medium tabular-nums text-ink-500">
+                  {count}
+                </span>
+              </HoverCard>
             </div>
             <p className="mt-2 max-w-3xl text-sm leading-6 text-ink-500">{description}</p>
           </div>

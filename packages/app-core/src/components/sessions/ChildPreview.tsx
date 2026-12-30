@@ -12,6 +12,8 @@ import type {
 } from '@zennotes/bridge-contract/web-chat'
 import { ContextMenu } from '../ContextMenu'
 import { CopyIcon } from '../icons'
+import { Glyph } from '../supervisor/Glyph'
+import { HoverCard, HoverCardContent } from '../ui/HoverCard'
 import { request, enc } from '../supervisor/feed'
 import { activeNode, type SessionChannel } from './channel'
 import { Generation, RoleIcon } from './SessionIndicator'
@@ -423,37 +425,52 @@ export function ChildPreview({
             </span>
           )}
           {copyPayload && (
+            <HoverCard
+              content={
+                <HoverCardContent
+                  title={tr('sessions.copySessionId')}
+                  rows={[['ID', copyPayload]]}
+                />
+              }
+            >
+              <button
+                type="button"
+                onClick={() => void copySessionIdText(copyPayload)}
+                aria-label={tr('sessions.copySessionId')}
+                className="zn-preview-copy-btn inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-ink-500 hover:bg-paper-200 hover:text-ink-900"
+              >
+                <CopyIcon width={13} height={13} aria-hidden="true" />
+              </button>
+            </HoverCard>
+          )}
+          <HoverCard content={<HoverCardContent title={tr('sessions.closePreview')} rows={[['Key', 'Esc']]} />}>
             <button
               type="button"
-              onClick={() => void copySessionIdText(copyPayload)}
-              aria-label={tr('sessions.copySessionId')}
-              title={`${tr('sessions.copySessionId')}: ${copyPayload}`}
-              className="zn-preview-copy-btn shrink-0 rounded p-1 text-ink-500 hover:bg-paper-200 hover:text-ink-900"
+              onClick={close}
+              aria-label={tr('sessions.closePreview')}
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-ink-500 hover:bg-paper-200 hover:text-ink-900"
             >
-              <CopyIcon width={13} height={13} aria-hidden="true" />
+              <Glyph name="close" size={13} />
             </button>
-          )}
-          <button
-            type="button"
-            onClick={close}
-            aria-label={tr('sessions.closePreview')}
-            title={tr('sessions.closePreview')}
-            className="shrink-0 rounded px-1.5 py-0.5 text-sm leading-none text-ink-500 hover:bg-paper-200 hover:text-ink-900"
-          >
-            ×
-          </button>
+          </HoverCard>
         </div>
         {(backendLabel || contextLabel || hasGeneration) && (
           <div className="flex min-w-0 items-center gap-2 text-[11px] text-ink-500">
             {backendLabel && (
-              <span data-child-backend className="min-w-0 truncate" title={backendLabel}>
-                {backendLabel}
-              </span>
+              <HoverCard content={<HoverCardContent title={backendLabel} icon={<Glyph name="cpu" size={12} />} readOnly />}>
+                <span data-child-backend className="inline-flex min-w-0 items-center gap-1 truncate">
+                  <Glyph name="cpu" size={11} />
+                  <span className="truncate">{backendLabel}</span>
+                </span>
+              </HoverCard>
             )}
             {contextLabel && (
-              <span data-child-context className="shrink-0 tabular-nums">
-                {contextLabel}
-              </span>
+              <HoverCard content={<HoverCardContent title={contextLabel} icon={<Glyph name="gauge" size={12} />} readOnly />}>
+                <span data-child-context className="inline-flex shrink-0 items-center gap-1 tabular-nums">
+                  <Glyph name="gauge" size={11} />
+                  <span>{`${Math.round(Math.max(0, Math.min(100, contextPercent as number)))}%`}</span>
+                </span>
+              </HoverCard>
             )}
             {hasGeneration && <Generation value={generation} />}
           </div>

@@ -137,15 +137,18 @@ export function useActivityController(
         }
       },
     })
-  function toggleActivity(id: string, canonicalId = 'builtin:' + id) {
+  function toggleActivity(
+    id: string,
+    canonicalId = 'builtin:' + id,
+  ): { kind: Activity['kind']; opened: boolean } | null {
     const previous = usePreferences.getState().global.activityMruTimestamps as Record<string,number> | undefined
     editPreferences({activityMruTimestamps:{...previous,[canonicalId]:Date.now()}}, 'global')
     const next = items.get(id)
-    if (!next) return
+    if (!next) return null
     if (id === activeActivityId) {
       next.close()
       if (next.kind !== 'view') setDismissed(path ?? null)
-      return
+      return { kind: next.kind, opened: false }
     }
     if (overlay) {
       if (panel && overlay === panel && next.kind === 'view' && !directorySessions)
@@ -164,6 +167,7 @@ export function useActivityController(
     }
     setDismissed(null)
     next.open()
+    return { kind: next.kind, opened: true }
   }
   const bind = (id: string) => ({ active: id === activeActivityId, onClick: () => toggleActivity(id) })
   return { activeActivityId, toggleActivity, bind, notifications, setNotifications, terminalOpen: terminal }

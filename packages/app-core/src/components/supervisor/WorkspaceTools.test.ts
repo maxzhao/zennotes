@@ -7,6 +7,8 @@ import { chatTabPath } from '@shared/web-chat'
 import { SessionChannel } from '../sessions/channel'
 import { currentOverview } from './feed'
 import {SessionsPanel, lockedSession} from '../sessions/SessionsPanel'
+import {GenerationHeaderMenu} from '../sessions/GenerationControls'
+import {SourceBadge} from '../sessions/SourceControls'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { ApprovalCard, SupervisorOverview } from '@zennotes/bridge-contract/supervisor'
@@ -1923,7 +1925,7 @@ it('reads immediately in StrictMode, publishes a page in one summary update and 
     expect(host.querySelectorAll('.zn-session-row')).toHaveLength(2)
     expect(updates).toHaveBeenCalledTimes(1)
     expect(Object.keys(updates.mock.calls[0][0])).toEqual(['a', 'b'])
-    await click('手动')
+    await selectValue('来源筛选', 'manual')
     expect(sessionReads()).toHaveLength(2)
     input('[aria-label="搜索会话"]', 'a')
     input('[aria-label="搜索会话"]', 'ab')
@@ -2144,17 +2146,18 @@ it('groups all origins, keeps cron sessions visible without cron rule management
   expect(button('开发对话')).toBeUndefined()
   await click('渠道提问')
   expect(open).toHaveBeenCalledWith(expect.any(String), 'zen://chat/q')
-  const exactTab = (label: string) =>
-    Array.from(host.querySelectorAll('button')).find((el) => el.textContent === label)
-  expect(exactTab('渠道')).toBeTruthy()
-  expect(exactTab('定时')).toBeTruthy()
+  const originSelect = host.querySelector<HTMLSelectElement>('select[aria-label="来源筛选"]')!
+  expect(originSelect).toBeTruthy()
+  expect(Array.from(originSelect.options).map((o) => o.value)).toEqual([
+    'all', 'manual', 'cron', 'channel', 'pipeline', 'derived',
+  ])
   await click('全部工作树')
   expect(button('开发对话')).toBeTruthy()
-  await act(async () => exactTab('渠道')!.click())
+  await selectValue('来源筛选', 'channel')
   expect(button('手动对话')).toBeUndefined()
   expect(button('渠道提问')).toBeTruthy()
   expect(button('定时规则')).toBeUndefined()
-  await act(async () => exactTab('定时')!.click())
+  await selectValue('来源筛选', 'cron')
   expect(button('定时检查')).toBeTruthy()
   expect(button('手动对话')).toBeUndefined()
   act(() => {
@@ -2170,16 +2173,239 @@ it('shows the channel origin filter in both project and global scopes', async ()
     { ...session, session_key: 'q', title: 'TG 消息', origin_kind: 'channel', channel: 'telegram', execution_state: 'idle' },
     { ...session, session_key: 'm', title: '手动对话' },
   ]) : undefined
-  const exactTab = (label: string) =>
-    Array.from(host.querySelectorAll('button')).find((el) => el.textContent === label)
   for (const global of [false, true]) {
     act(() => root.unmount())
     root = createRoot(host)
     await showPanel(global)
-    expect(exactTab('渠道')).toBeTruthy()
-    await act(async () => exactTab('渠道')!.click())
+    expect(host.querySelector<HTMLSelectElement>('select[aria-label="来源筛选"]')).toBeTruthy()
+    await selectValue('来源筛选', 'channel')
     expect(button('手动对话')).toBeUndefined()
     expect(button('TG 消息')).toBeTruthy()
+  }
+})
+
+it('shows generation badge by default even with stale summary=1, expands without opening, survives downgrade, and collapses cleanly', async () => {
+  const open = vi.spyOn(useStore.getState(), 'openNoteInPane').mockResolvedValue(undefined)
+  useSummaries.setState({
+    mg: { handoff_generation: 1 },
+  })
+  fixture = ({ pathname }) => {
+    if (pathname.endsWith('/sessions')) {
+      return page([
+        {
+          ...session,
+          session_key: 'mg',
+          leaf_save_id: 'save-g2',
+          title: '6 项新需求方案对齐与分期实施',
+          session_mode: 'meeting',
+          is_group: true,
+          meeting_type: 'default',
+          group_member_count: 5,
+          handoff_generation: 2,
+        },
+      ])
+    }
+    if (pathname.endsWith('/sessions/mg/generations')) {
+      return {
+        session_key: 'mg',
+        total: 2,
+        generations: [
+          {
+            save_id: 'save-g2',
+            generation: 2,
+            title: '6 项新需求方案对齐与分期实施',
+            turn_count: 6,
+            is_latest: true,
+            read_only: false,
+          },
+          {
+            save_id: 'save-g1',
+            generation: 1,
+            title: 'maxa 功能修复验证、实测与规格提升',
+            turn_count: 4,
+            is_latest: false,
+            read_only: true,
+          },
+        ],
+      }
+    }
+    return undefined
+  }
+  await showPanel()
+
+  const toggle = () => host.querySelector<HTMLButtonElement>('button[data-generation-toggle]')
+  expect(toggle()).not.toBeNull()
+  expect(toggle()!.querySelector('svg')).not.toBeNull()
+  expect(toggle()!.textContent).toContain('G2')
+  expect(toggle()!.getAttribute('aria-expanded')).toBe('false')
+  expect(host.querySelector('[data-generation-children="mg"]')).toBeNull()
+
+  // Expand without opening the session tab.
+  await act(async () => toggle()!.click())
+  expect(open).not.toHaveBeenCalled()
+  expect(toggle()!.getAttribute('aria-expanded')).toBe('true')
+  expect(toggle()!.querySelector('svg')).not.toBeNull()
+  expect(toggle()!.textContent).toContain('G2')
+  const children = host.querySelector('[data-generation-children="mg"]')
+  expect(children).not.toBeNull()
+  expect(children!.textContent).toContain('G1')
+  expect(children!.textContent).toContain('只读')
+
+  // A stale downgrade (handoff_generation: 1) must not drop the toggle or trap the list open.
+  act(() => {
+    streams[0].onmessage!({
+      data: JSON.stringify({
+        type: 'session_meta_updated',
+        session_key: 'mg',
+        handoff_generation: 1,
+      }),
+    })
+  })
+  expect(useSummaries.getState().mg.handoff_generation).toBe(2)
+  expect(toggle()).not.toBeNull()
+  expect(toggle()!.getAttribute('aria-expanded')).toBe('true')
+  expect(toggle()!.querySelector('svg')).not.toBeNull()
+  expect(toggle()!.textContent).toContain('G2')
+
+  // Collapse back cleanly without opening the session tab.
+  await act(async () => toggle()!.click())
+  expect(open).not.toHaveBeenCalled()
+  expect(toggle()!.getAttribute('aria-expanded')).toBe('false')
+  expect(toggle()!.querySelector('svg')).not.toBeNull()
+  expect(host.querySelector('[data-generation-children="mg"]')).toBeNull()
+})
+
+it('renders GenerationHeaderMenu and SourceBadge popovers in document.body portal with explicit zIndex/bg, syncs gen label, and switches historical generation', async () => {
+  const onSelect = vi.fn()
+  const writeText = vi.fn(async () => {})
+  vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+  const endpoint = `${base}/maxa/supervisor/v1/sessions/mg-portal`
+  fixture = ({ pathname }) => {
+    if (pathname.endsWith('/sessions/mg-portal/generations')) {
+      return {
+        session_key: 'mg-portal',
+        total: 2,
+        generations: [
+          {
+            save_id: 'save-p2',
+            generation: 2,
+            title: '6 项新需求方案对齐与分期实施',
+            turn_count: 20,
+            is_latest: true,
+            read_only: false,
+          },
+          {
+            save_id: 'save-p1',
+            generation: 1,
+            title: 'maxa 功能修复验证、实测与规格提升',
+            turn_count: 4,
+            is_latest: false,
+            read_only: true,
+          },
+        ],
+      }
+    }
+    return undefined
+  }
+  const sourceSession = {
+    ...session,
+    session_key: 'mg-portal',
+    origin_kind: 'pipeline' as const,
+    origin: {
+      kind: 'pipeline' as const,
+      pipeline_slug: 'skybreak-zero-product-launch',
+      pipeline_ref: 'skybreak-zero-product-launch#P1',
+    },
+  }
+  const scrollAncestor = document.createElement('div')
+  const unrelatedScroll = document.createElement('div')
+  const mount = document.createElement('div')
+  scrollAncestor.appendChild(mount)
+  host.append(scrollAncestor, unrelatedScroll)
+  const localRoot = createRoot(mount)
+  try {
+    await act(async () => {
+      localRoot.render(
+        createElement(
+          Fragment,
+          null,
+          createElement(GenerationHeaderMenu, {
+            endpoint,
+            leafSaveId: 'save-p2',
+            currentGeneration: 1,
+            totalGenerations: 2,
+            onSelect,
+          }),
+          createElement(SourceBadge, { session: sourceSession, header: true }),
+        ),
+      )
+    })
+
+    const trigger = mount.querySelector<HTMLButtonElement>('[data-generation-trigger]')!
+    expect(trigger.textContent).toContain('第 1 代')
+
+    await act(async () => {
+      trigger.click()
+      await Promise.resolve()
+    })
+
+    const popover = document.body.querySelector<HTMLElement>('[data-anchored-popover]')
+    expect(popover).not.toBeNull()
+    expect(popover!.parentElement).toBe(document.body)
+    expect(mount.querySelector('[data-anchored-popover]')).toBeNull()
+    expect(popover!.style.zIndex).toBe('200')
+    expect(popover!.style.backgroundColor).toBe('rgb(var(--z-bg))')
+    expect(trigger.textContent).toContain('第 2 代')
+    expect(popover!.textContent).toContain('会话代级 · 共 2 代')
+
+    // Scrolling an unrelated container must not close the popover before click.
+    act(() => {
+      unrelatedScroll.dispatchEvent(new Event('scroll', { bubbles: false }))
+    })
+    expect(document.body.querySelector('[data-anchored-popover]')).not.toBeNull()
+
+    // Clicking the historical G1 entry switches to G1 and closes the popover.
+    const g1Btn = popover!.querySelector<HTMLButtonElement>('[data-gen-option="save-p1"]')!
+    await act(async () => {
+      g1Btn.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+      g1Btn.click()
+    })
+    expect(onSelect).toHaveBeenCalledTimes(1)
+    expect(onSelect.mock.calls[0][0]).toBe('save-p1')
+    expect(onSelect.mock.calls[0][1]).toMatchObject({ save_id: 'save-p1', generation: 1, is_latest: false })
+    expect(document.body.querySelector('[data-anchored-popover]')).toBeNull()
+
+    // Scrolling the trigger's own ancestor closes an open popover.
+    await act(async () => {
+      trigger.click()
+      await Promise.resolve()
+    })
+    expect(document.body.querySelector('[data-anchored-popover]')).not.toBeNull()
+    act(() => {
+      scrollAncestor.dispatchEvent(new Event('scroll', { bubbles: false }))
+    })
+    expect(document.body.querySelector('[data-anchored-popover]')).toBeNull()
+
+    // SourceBadge popover also portals to body with zIndex=200 and opaque bg, and its button click fires.
+    const sourceTrigger = mount.querySelector<HTMLButtonElement>('[data-source-badge="pipeline"]')!
+    await act(async () => {
+      sourceTrigger.click()
+    })
+    const sourcePopover = document.body.querySelector<HTMLElement>('[data-anchored-popover]')
+    expect(sourcePopover).not.toBeNull()
+    expect(sourcePopover!.parentElement).toBe(document.body)
+    expect(sourcePopover!.style.zIndex).toBe('200')
+    expect(sourcePopover!.style.backgroundColor).toBe('rgb(var(--z-bg))')
+    const copyBtn = Array.from(sourcePopover!.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.includes('复制 ID'),
+    )!
+    expect(copyBtn).toBeTruthy()
+    await act(async () => {
+      copyBtn.click()
+    })
+    expect(writeText).toHaveBeenCalledWith('skybreak-zero-product-launch#P1')
+  } finally {
+    await act(async () => localRoot.unmount())
   }
 })
 
@@ -2256,8 +2482,8 @@ it('refreshes the handled tab and counts only global approvals on the global bel
   settledMeeting = { ...globalCard, prompt: { title: '新处理的提问' } }
   await act(async () => settleAsk(globalCard.request_id))
   expect(host.querySelector('.sv-approvals')?.textContent).toContain('新处理的提问')
-  // Once the global card is settled, global bell becomes completely silent despite projectCard still pending.
-  expect(button('通知').getAttribute('aria-label')).toBe('通知')
+  // Plan A: once the global card is settled, global bell drops count to 0 and shows the cross-project dot.
+  expect(button('通知').getAttribute('aria-label')).toBe('通知 · 其他项目有待拍板')
 
   // Business project SSE turn_done / approval_created must not fire desktop notices in global workspace.
   const { observeNotices } = await import('../sessions/summary')

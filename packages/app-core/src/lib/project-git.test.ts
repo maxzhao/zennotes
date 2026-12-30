@@ -23,10 +23,13 @@ import {
   getReviewComments,
   openGitSourceFile,
   PROJECT_ADMIN_GIT_PANEL,
+  refreshGitSummary,
   removeReviewComment,
   useExtensionViewBadges,
   useGitReviewComments,
   useGitSummaryStore,
+  useGitSummarySync,
+  ZEN_GIT_MUTATED_EVENT,
   type GitSummary,
 } from './project-git'
 import { makeExtensionAPI, useExtensions, type Extension } from '../components/ExtensionHost'
@@ -749,7 +752,7 @@ describe('ActivityBar badges, WorktreeSwitcher dual-plane summary & ProjectDiffT
     await act(async () => {
       await new Promise((r) => setTimeout(r, 10))
     })
-    const discardBtn = [...host.querySelectorAll('button')].find((b) => b.textContent === '丢弃此块')!
+    const discardBtn = [...host.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === '丢弃此块')!
     expect(discardBtn).toBeTruthy()
     await act(async () => {
       discardBtn.click()
@@ -1568,5 +1571,157 @@ describe('Global status bar, globalHostStatus, tooltip & legacy guard', () => {
     expect(vaultEl().className).toContain('text-ink-700')
     expect(vaultEl().querySelector('[data-git-dirty-dot]')).not.toBeNull()
     expect(btn().textContent).toContain('项目 2 · 知识库 1 · 冲突')
+  })
+
+  it('appends refresh=1 on force refresh, reacts to visibilitychange/git_changed/400ms vault debounce, and bridges notifyGitMutated/onGitChanged without self-loop', async () => {
+    vi.useFakeTimers()
+    const prevExtensions = useExtensions.getState().extensions
+    const prevVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    const prevOnVaultChange = window.zen.onVaultChange
+    const vaultCbs = new Set<(ev: import('@shared/ipc').VaultChangeEvent) => void>()
+    const emitVault = (ev: import('@shared/ipc').VaultChangeEvent) => {
+      for (const cb of vaultCbs) cb(ev)
+    }
+    window.zen.onVaultChange = (cb) => {
+      vaultCbs.add(cb)
+      return () => {
+        vaultCbs.delete(cb)
+      }
+    }
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+
+    const fetchUrls: string[] = []
+    const makeSummary = (count: number): GitSummary => ({
+      checkout: '/repo/main',
+      primary_root: '/repo/main',
+      is_primary: true,
+      vault_mode: 'mounted',
+      drift: { drift_state: 'aligned', current_code_sha: null, last_checkpoint: null },
+      code: { available: true, reason: null, is_git: true, branch: 'master', head_sha: 'abc1234', detached: false, upstream: null, changed_count: count, staged_count: 0, unstaged_count: count, untracked_count: 0, conflict_count: 0, ahead: 0, behind: 0, operation: null },
+      vault: { available: true, reason: null, is_git: true, shared_across_worktrees: true, inline_with_code: false, branch: 'maxa-vault', head_sha: 'def5678', detached: false, upstream: null, changed_count: 0, staged_count: 0, unstaged_count: 0, untracked_count: 0, plane_a_changed_count: 0, conflict_count: 0, ahead: 0, behind: 0, operation: null },
+      badge: { total_count: count, has_conflicts: false },
+    })
+    let seq = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      fetchUrls.push(String(input))
+      return Response.json(makeSummary(++seq))
+    }))
+
+    const projectAdminExt: Extension = {
+      name: 'project-admin',
+      source: 'project',
+      error: null,
+      service: true,
+      views: [{ id: 'git', title: 'Git', slot: 'sidebar' }],
+    }
+    const otherExt: Extension = {
+      name: 'other-ext',
+      source: 'project',
+      error: null,
+      views: [],
+    }
+
+    function SyncHarness({ checkout }: { checkout: string }) {
+      useGitSummarySync(checkout)
+      return null
+    }
+
+    try {
+      act(() => {
+        useExtensions.setState({ extensions: [projectAdminExt, otherExt], loaded: true })
+        useGitSummaryStore.setState({ summary: null, checkout: null, error: null, loading: false, updatedAt: 0 })
+      })
+
+      // 1. Direct refreshGitSummary query param contract: force adds refresh=1, non-force omits it.
+      await act(async () => {
+        await refreshGitSummary('/repo/main', { force: false })
+      })
+      expect(fetchUrls.at(-1)).toContain('checkout=%2Frepo%2Fmain')
+      expect(fetchUrls.at(-1)).not.toContain('refresh=1')
+      await act(async () => {
+        await refreshGitSummary('/repo/main', { force: true })
+      })
+      expect(fetchUrls.at(-1)).toContain('checkout=%2Frepo%2Fmain')
+      expect(fetchUrls.at(-1)).toContain('refresh=1')
+
+      // 2. Mount useGitSummarySync and verify initial forced fetch.
+      await act(async () => {
+        root.render(createElement(SyncHarness, { checkout: '/repo/main' }))
+      })
+      expect(fetchUrls.length).toBeGreaterThanOrEqual(3)
+      expect(fetchUrls.at(-1)).toContain('refresh=1')
+
+      // 3. ExtensionHost bridge: self-loop guard + cross-extension delivery + api.vault.onChange ignores git_changed.
+      const apiAdmin = makeExtensionAPI(projectAdminExt)
+      const apiOther = makeExtensionAPI(otherExt)
+      const adminGitCb = vi.fn()
+      const otherGitCb = vi.fn()
+      const adminVaultCb = vi.fn()
+      const offAdmin = apiAdmin.workspace.onGitChanged(adminGitCb)
+      const offOther = apiOther.workspace.onGitChanged(otherGitCb)
+      const offAdminVault = apiAdmin.vault.onChange('', adminVaultCb)
+      void offAdminVault
+
+      const beforeNotify = fetchUrls.length
+      act(() => {
+        apiAdmin.workspace.notifyGitMutated()
+      })
+      expect(fetchUrls.length).toBe(beforeNotify + 1)
+      expect(fetchUrls.at(-1)).toContain('refresh=1')
+      expect(adminGitCb).not.toHaveBeenCalled()
+      expect(otherGitCb).toHaveBeenCalledTimes(1)
+
+      // 4. WebSocket git_changed event triggers immediate force refresh + notifies ALL onGitChanged listeners (not api.vault.onChange).
+      const beforeWs = fetchUrls.length
+      act(() => {
+        emitVault({ kind: 'change', path: '', folder: 'inbox', scope: 'git_changed', type: 'git_changed' })
+      })
+      expect(fetchUrls.length).toBe(beforeWs + 1)
+      expect(fetchUrls.at(-1)).toContain('refresh=1')
+      expect(adminGitCb).toHaveBeenCalledTimes(1)
+      expect(otherGitCb).toHaveBeenCalledTimes(2)
+      expect(adminVaultCb).not.toHaveBeenCalled()
+
+      // 5. Normal vault change event is debounced 400ms then force-refreshes with refresh=1.
+      const beforeVault = fetchUrls.length
+      act(() => {
+        emitVault({ kind: 'change', path: 'inbox/a.md', folder: 'inbox', scope: 'content' })
+        vi.advanceTimersByTime(399)
+      })
+      expect(fetchUrls.length).toBe(beforeVault)
+      act(() => {
+        vi.advanceTimersByTime(2)
+      })
+      expect(fetchUrls.length).toBe(beforeVault + 1)
+      expect(fetchUrls.at(-1)).toContain('refresh=1')
+
+      // 6. visibilitychange to visible triggers immediate force refresh.
+      const beforeVis = fetchUrls.length
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      expect(fetchUrls.length).toBe(beforeVis + 1)
+      expect(fetchUrls.at(-1)).toContain('refresh=1')
+
+      // 7. Window ZEN_GIT_MUTATED triggers force refresh and notifies remaining subscribers; unsubscribe stops delivery.
+      offOther()
+      const beforeWin = fetchUrls.length
+      act(() => {
+        window.dispatchEvent(new Event(ZEN_GIT_MUTATED_EVENT))
+      })
+      expect(fetchUrls.length).toBe(beforeWin + 1)
+      expect(adminGitCb).toHaveBeenCalledTimes(2)
+      expect(otherGitCb).toHaveBeenCalledTimes(2)
+      offAdmin()
+      offAdminVault()
+    } finally {
+      vi.useRealTimers()
+      window.zen.onVaultChange = prevOnVaultChange
+      if (prevVisibility) Object.defineProperty(document, 'visibilityState', prevVisibility)
+      act(() => {
+        useExtensions.setState({ extensions: prevExtensions })
+        useGitSummaryStore.setState({ summary: null, checkout: null, error: null, loading: false, updatedAt: 0 })
+      })
+    }
   })
 })

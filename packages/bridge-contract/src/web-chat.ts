@@ -84,6 +84,59 @@ export function isSessionCrossCheckoutDerived(value: unknown): value is SessionC
     typeof event.title === 'string'
   )
 }
+export type SessionOriginKind = 'manual' | 'cron' | 'pipeline' | 'channel' | 'derived'
+export interface SessionOriginInfo {
+  kind: SessionOriginKind
+  cron_job_id?: string | null
+  cron_name?: string | null
+  run_id?: string | null
+  schedule?: string | null
+  schedule_id?: string | null
+  pipeline_slug?: string | null
+  pipeline_ref?: string | null
+  stage_id?: string | null
+  channel?: string | null
+  external_ref?: Record<string, unknown> | null
+  source_save_id?: string | null
+  source_title?: string | null
+  direction?: string | null
+  minutes_path?: string | null
+}
+export interface MeetingContextInfo {
+  usedBytes?: number | null
+  limitBytes?: number | null
+  percent?: number | null
+  source?: 'manager_context_window' | 'fallback_bytes' | 'override_bytes' | string | null
+  thresholdPercent?: number | null
+}
+export interface SessionGenerationItem {
+  save_id: string
+  generation: number
+  title: string
+  updated_at?: number | string | null
+  turn_count?: number
+  is_latest: boolean
+  read_only: boolean
+}
+export interface SessionGenerationsResponse {
+  session_key: string
+  total: number
+  generations: SessionGenerationItem[]
+}
+export interface SessionGenerationSnapshot extends SessionHistory {
+  save_id: string
+  is_latest: boolean
+  generation: number
+  total_generations: number
+  total_count: number
+  save_id_chain: string[]
+  handoffGeneration?: number
+  presence?: string
+  origin_kind?: SessionOriginKind
+  origin?: SessionOriginInfo
+  read_only?: boolean
+  read_only_reason?: string | null
+}
 export interface WebSession extends SessionSignals {
   session_key: string
   protected?: boolean
@@ -103,11 +156,15 @@ export interface WebSession extends SessionSignals {
   archived: boolean
   session_mode: 'chat' | 'meeting'
   is_group?: boolean
-  origin_kind: 'manual' | 'cron' | 'channel'
+  origin_kind: SessionOriginKind
+  origin?: SessionOriginInfo
   channel: 'telegram' | 'wecom' | 'web' | 'nvim'
   cron_job_id?: string
   cron_name?: string
   external_ref?: Record<string, unknown>
+  meetingContext?: MeetingContextInfo | null
+  read_only?: boolean
+  read_only_reason?: string | null
   role?: string
   default_role?: string
   meeting_type?: string
@@ -332,6 +389,7 @@ export interface SessionHistory {
   children?: ChildActivity[]
   session: WebSession
   messages: SettledMessage[]
+  meetingContext?: MeetingContextInfo | null
   oldest_cycle?: number
   has_more?: boolean
   next_before_cycle?: number
@@ -437,6 +495,7 @@ export interface SessionInfo {
   roleId?: string
   saveId?: string
   context?: { used?: number; limit?: number; percent?: number }
+  meetingContext?: MeetingContextInfo | null
   cacheTtl?: number
   queue?: SessionQueueInfo
   loopActive?: boolean

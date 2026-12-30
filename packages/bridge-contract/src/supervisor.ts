@@ -380,6 +380,7 @@ export interface SupervisorOverview {
   other_pending_count: number
   unread_notifications?: NotificationItem[]
   unread_notifications_count?: number
+  global_unread_notifications_count?: number
   other_unread_notifications_count?: number
   active_mandates: ActiveMandate[]
   global_paused: boolean

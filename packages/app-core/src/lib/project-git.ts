@@ -195,10 +195,26 @@ export function clearExtensionViewBadges(): void {
 }
 
 export const GIT_MUTATED_EVENT = 'zen:project-git-mutated'
+export const ZEN_GIT_MUTATED_EVENT = 'ZEN_GIT_MUTATED'
+type GitChangedEntry = { source?: symbol; cb: () => void }
 const gitMutatedListeners = new Set<() => void>()
+const gitChangedListeners = new Set<GitChangedEntry>()
 
-export function notifyGitMutated(): void {
+function emitGitChanged(source?: symbol): void {
+  for (const entry of gitChangedListeners) {
+    if (source !== undefined && entry.source === source) continue
+    entry.cb()
+  }
+}
+
+export function notifyGitChanged(): void {
   for (const cb of gitMutatedListeners) cb()
+  emitGitChanged()
+}
+
+export function notifyGitMutated(source?: symbol): void {
+  for (const cb of gitMutatedListeners) cb()
+  emitGitChanged(source)
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(GIT_MUTATED_EVENT))
 }
 
@@ -206,6 +222,23 @@ export function subscribeGitMutated(cb: () => void): () => void {
   gitMutatedListeners.add(cb)
   return () => {
     gitMutatedListeners.delete(cb)
+  }
+}
+
+export function subscribeGitChanged(cb: () => void, source?: symbol): () => void {
+  const entry: GitChangedEntry = { source, cb }
+  gitChangedListeners.add(entry)
+  const onWindowEvent = () => {
+    entry.cb()
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener(ZEN_GIT_MUTATED_EVENT, onWindowEvent)
+  }
+  return () => {
+    gitChangedListeners.delete(entry)
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(ZEN_GIT_MUTATED_EVENT, onWindowEvent)
+    }
   }
 }
 
@@ -267,7 +300,10 @@ export async function refreshGitSummary(
   }
   const id = ++summaryReqId
   useGitSummaryStore.setState({ loading: true })
-  const url = checkout ? query(base, { checkout }) : base
+  const params: Record<string, string> = {}
+  if (checkout) params.checkout = checkout
+  if (opts.force) params.refresh = '1'
+  const url = Object.keys(params).length > 0 ? query(base, params) : base
   const promise = (async () => {
     try {
       const response = await fetch(url, {
@@ -341,23 +377,45 @@ export function useGitSummarySync(checkout?: string | null): GitSummary | null {
     run(true)
 
     if (activeSyncCount === 1) {
-      const onFocus = () => {
+      let vaultTimer: ReturnType<typeof setTimeout> | undefined
+      const clearVaultTimer = () => {
+        if (vaultTimer !== undefined) {
+          clearTimeout(vaultTimer)
+          vaultTimer = undefined
+        }
+      }
+      const onVisible = () => {
         if (document.visibilityState === 'visible') {
           void refreshGitSummary(activeSyncCheckout, { force: true })
         }
       }
       const onMutated = () => {
+        clearVaultTimer()
         void refreshGitSummary(activeSyncCheckout, { force: true })
       }
-      const offVault = window.zen?.onVaultChange?.(() => {
-        void refreshGitSummary(activeSyncCheckout, { force: false })
+      const offVault = window.zen?.onVaultChange?.((ev) => {
+        if (ev?.type === 'git_changed' || ev?.scope === 'git_changed') {
+          clearVaultTimer()
+          notifyGitChanged()
+          return
+        }
+        clearVaultTimer()
+        vaultTimer = setTimeout(() => {
+          vaultTimer = undefined
+          void refreshGitSummary(activeSyncCheckout, { force: true })
+        }, 400)
       })
       const offMutated = subscribeGitMutated(onMutated)
-      window.addEventListener('focus', onFocus)
+      window.addEventListener('focus', onVisible)
+      document.addEventListener('visibilitychange', onVisible)
+      window.addEventListener(ZEN_GIT_MUTATED_EVENT, onMutated)
       activeSyncCleanup = () => {
+        clearVaultTimer()
         offVault?.()
         offMutated()
-        window.removeEventListener('focus', onFocus)
+        window.removeEventListener('focus', onVisible)
+        document.removeEventListener('visibilitychange', onVisible)
+        window.removeEventListener(ZEN_GIT_MUTATED_EVENT, onMutated)
       }
     }
 

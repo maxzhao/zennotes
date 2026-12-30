@@ -45,9 +45,11 @@ import {
   clearReviewComments,
   dispatchToChatFromWorkspace,
   getReviewComments,
+  notifyGitMutated,
   onReviewCommentsChange,
   removeReviewComment,
   setExtensionViewBadge,
+  subscribeGitChanged,
   useGitSummaryStore,
   type DispatchToChatArgs,
   type ExtensionViewBadge,
@@ -539,6 +541,7 @@ function openChatSessionFromExtension(args: OpenChatSessionArgs): { sessionKey: 
 
 export function makeExtensionAPI(extension: Extension) {
   const name = extension.name
+  const gitEventSource = Symbol(name)
   const projectOnly = () => { if (extension.scope === 'singleton') throw new Error('No project context: singleton has no implicit Vault') }
   const workspaceOnly = () => { if (extension.scope === 'singleton') throw new Error('No project context: singleton has no implicit workspace') }
   return {
@@ -596,6 +599,7 @@ export function makeExtensionAPI(extension: Extension) {
       onChange(prefix: string, cb: (event: VaultChangeEvent) => void) {
         projectOnly()
         return window.zen.onVaultChange((event) => {
+          if (event.scope === 'git_changed' || event.type === 'git_changed') return
           if (!event.path || event.path.startsWith(prefix)) cb(event)
         })
       },
@@ -764,6 +768,14 @@ export function makeExtensionAPI(extension: Extension) {
       getGitSummary() {
         workspaceOnly()
         return useGitSummaryStore.getState().summary
+      },
+      notifyGitMutated() {
+        workspaceOnly()
+        notifyGitMutated(gitEventSource)
+      },
+      onGitChanged(cb: () => void) {
+        workspaceOnly()
+        return subscribeGitChanged(cb, gitEventSource)
       },
       getBundleIndex() {
         workspaceOnly()

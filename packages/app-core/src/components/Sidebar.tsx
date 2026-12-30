@@ -7,6 +7,7 @@ import { SidebarRecent } from './MaxaPanels'
 import { SessionsPanel } from './sessions/SessionsPanel'
 import { ExtensionSidebarPanel } from './ExtensionHost'
 import { ActivityBar } from './ActivityBar'
+import { activityBarThickness, useActivityBarPrefs } from '../lib/activity-bar-prefs'
 import { closeKnowledgeDrawer } from '../lib/knowledge-panel'
 import { toggleWorktreeBar, useWorktreeBarCollapsed } from './WorktreeSwitcher'
 import { runNoteLifecycleAction, runNoteBatchAction, runEmptyTrash } from "../lib/note-lifecycle-actions";
@@ -2730,7 +2731,12 @@ export function Sidebar({ narrow, hostProject }: { narrow: boolean; hostProject?
       });
     }
     if (window.zen.getAppInfo().runtime === "web") {
+      const abPrefs = useActivityBarPrefs.getState();
       items.push({ kind: "separator" });
+      items.push({
+        label: `${abPrefs.hidden ? "显示" : "隐藏"}菜单栏`,
+        onSelect: () => abPrefs.toggleHidden(),
+      });
       items.push({
         label: `${worktreeBarCollapsed ? "显示" : "隐藏"}${webWorkspace.scope === "global" ? "全局状态栏" : "工作树栏"}`,
         onSelect: () => toggleWorktreeBar(),
@@ -3056,6 +3062,14 @@ export function Sidebar({ narrow, hostProject }: { narrow: boolean; hostProject?
     trashViewActive,
   ]);
 
+  const abStyle = useActivityBarPrefs((s) => s.style);
+  const abSize = useActivityBarPrefs((s) => s.size);
+  const abPosition = useActivityBarPrefs((s) => s.position);
+  const abHidden = useActivityBarPrefs((s) => s.hidden);
+  const abThickness = activityBarThickness(abSize, abStyle, abPosition);
+  const abOffset = abHidden || abPosition === "bottom" ? "0px" : `${abThickness}px`;
+  const abBottomOffset = abHidden || abPosition !== "bottom" ? "0px" : `${abThickness}px`;
+
   return (
     <SidebarScrollerContext.Provider value={sidebarScrollRef}>
       <>
@@ -3070,7 +3084,12 @@ export function Sidebar({ narrow, hostProject }: { narrow: boolean; hostProject?
           <button
             type="button"
             aria-label={extSidebarPanel ? '关闭侧边栏' : sessions ? tr('nav.closeSessionList') : tr('editor.closeVault')}
-            className="absolute inset-y-0 left-[72px] right-0 z-20 bg-black/[0.55]"
+            className="absolute z-20 bg-black/[0.55]"
+            style={
+              abPosition === "right"
+                ? { left: 0, right: abOffset, top: 0, bottom: abBottomOffset }
+                : { left: abOffset, right: 0, top: 0, bottom: abBottomOffset }
+            }
             onClick={closeKnowledgeDrawer}
           />
         )}
@@ -3080,13 +3099,20 @@ export function Sidebar({ narrow, hostProject }: { narrow: boolean; hostProject?
             // question only Vim mode asks; a click into the sidebar with Vim off
             // used to draw it too, and read as a terminal to people who never use
             // the keys it stands for.
-            className={`zn-knowledge-panel glass-sidebar ${narrow ? "absolute inset-y-0 left-[72px] z-30" : "relative"} flex min-h-0 shrink-0 flex-col pt-3${isSidebarFocused && vimMode ? " panel-focused" : ""}`}
+            className={`zn-knowledge-panel glass-sidebar ${narrow ? "absolute z-30" : "relative"} flex min-h-0 shrink-0 flex-col pt-3${abPosition === "right" ? " border-l border-paper-300" : ""}${isSidebarFocused && vimMode ? " panel-focused" : ""}`}
             style={{
-              width: narrow ? "min(320px, calc(100vw - 72px))" : sidebarWidth,
+              width: narrow ? `min(320px, calc(100vw - ${abOffset}))` : sidebarWidth,
+              ...(narrow
+                ? abPosition === "right"
+                  ? { right: abOffset, top: 0, bottom: abBottomOffset }
+                  : { left: abOffset, top: 0, bottom: abBottomOffset }
+                : {}),
               // Inline so the drawer elevation is not overridden by the
               // .glass-sidebar theme rules.
               boxShadow: narrow
-                ? "14px 0 36px rgba(0,0,0,0.6), 1px 0 0 rgba(255,255,255,0.08)"
+                ? abPosition === "right"
+                  ? "-14px 0 36px rgba(0,0,0,0.6), -1px 0 0 rgba(255,255,255,0.08)"
+                  : "14px 0 36px rgba(0,0,0,0.6), 1px 0 0 rgba(255,255,255,0.08)"
                 : undefined,
             }}
             // Programmatic focus target for focusSidebarPanel (the Focus Sidebar

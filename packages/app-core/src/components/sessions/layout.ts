@@ -6,12 +6,43 @@ import { useStore } from '../../store'
 import { webWorkspace } from '../../lib/web-workspace'
 
 export type ChatSide = 'dock' | 'overlay'
+export interface OverlayPos {
+  x: number
+  y: number
+}
 export const DEFAULT_ROSTER_WIDTH = 220
 export const ROSTER_WIDTH_MIN = 180
 export const ROSTER_WIDTH_MAX = 520
+export const DEFAULT_OVERLAY_WIDTH = 460
+export const OVERLAY_WIDTH_MIN = 300
+export const OVERLAY_MARGIN = 12
+const OVERLAY_HEADER_SAFE_HEIGHT = 80
 export function clampRosterWidth(width: number): number {
   if (!Number.isFinite(width)) return DEFAULT_ROSTER_WIDTH
   return Math.max(ROSTER_WIDTH_MIN, Math.min(ROSTER_WIDTH_MAX, Math.round(width)))
+}
+export function clampOverlayWidth(
+  width: number,
+  viewportWidth = typeof window === 'undefined' ? 1280 : window.innerWidth,
+): number {
+  if (!Number.isFinite(width)) return DEFAULT_OVERLAY_WIDTH
+  const maxWidth = Math.max(OVERLAY_WIDTH_MIN, Math.round(viewportWidth) - OVERLAY_MARGIN * 2)
+  return Math.max(OVERLAY_WIDTH_MIN, Math.min(maxWidth, Math.round(width)))
+}
+export function clampOverlayPos(
+  pos: OverlayPos,
+  width: number,
+  height = 0,
+  viewportWidth = typeof window === 'undefined' ? 1280 : window.innerWidth,
+  viewportHeight = typeof window === 'undefined' ? 800 : window.innerHeight,
+): OverlayPos {
+  const safeW = clampOverlayWidth(width, viewportWidth)
+  const maxX = Math.max(OVERLAY_MARGIN, Math.round(viewportWidth) - safeW - OVERLAY_MARGIN)
+  const minVisibleH = Math.min(Math.max(height || OVERLAY_HEADER_SAFE_HEIGHT, OVERLAY_HEADER_SAFE_HEIGHT), 240)
+  const maxY = Math.max(OVERLAY_MARGIN, Math.round(viewportHeight) - minVisibleH - OVERLAY_MARGIN)
+  const x = Number.isFinite(pos.x) ? Math.max(OVERLAY_MARGIN, Math.min(maxX, Math.round(pos.x))) : maxX
+  const y = Number.isFinite(pos.y) ? Math.max(OVERLAY_MARGIN, Math.min(maxY, Math.round(pos.y))) : OVERLAY_MARGIN
+  return { x, y }
 }
 interface Layout {
   // One retained owner per detached session, independent of DOM mount lifetime.
@@ -20,6 +51,8 @@ interface Layout {
   collapsed?: string
   dockWidth: number
   rosterWidth: number
+  overlayWidth?: number
+  overlayPos?: OverlayPos
   sideFocused: boolean
   roster: Record<string, boolean>
 }
@@ -46,7 +79,31 @@ function loadLayout(remote?: unknown): Layout {
       typeof rawRosterWidth === 'number' && Number.isFinite(rawRosterWidth)
         ? clampRosterWidth(rawRosterWidth)
         : empty.rosterWidth
-    return { ...empty, sides, visible, collapsed, dockWidth, rosterWidth }
+    const rawOverlayWidth = saved?.overlayWidth
+    const overlayWidth =
+      typeof rawOverlayWidth === 'number' && Number.isFinite(rawOverlayWidth) && rawOverlayWidth >= OVERLAY_WIDTH_MIN
+        ? clampOverlayWidth(rawOverlayWidth)
+        : undefined
+    const rawPos = saved?.overlayPos
+    const overlayPos =
+      rawPos &&
+      typeof rawPos === 'object' &&
+      typeof rawPos.x === 'number' &&
+      Number.isFinite(rawPos.x) &&
+      typeof rawPos.y === 'number' &&
+      Number.isFinite(rawPos.y)
+        ? { x: Math.round(rawPos.x), y: Math.round(rawPos.y) }
+        : undefined
+    return {
+      ...empty,
+      sides,
+      visible,
+      collapsed,
+      dockWidth,
+      rosterWidth,
+      ...(overlayWidth != null ? { overlayWidth } : {}),
+      ...(overlayPos ? { overlayPos } : {}),
+    }
   } catch {
     return empty
   }
@@ -64,17 +121,29 @@ workspaceUi.store.subscribe((state, prev) => {
   if (state.chatLayout !== prev.chatLayout && state.chatLayout !== lastLocal) restoreLayout(state.chatLayout)
 })
 let lastLocal: unknown
-useChatLayout.subscribe(({ sides, visible, collapsed, dockWidth, rosterWidth }, previous) => {
+useChatLayout.subscribe(({ sides, visible, collapsed, dockWidth, rosterWidth, overlayWidth, overlayPos }, previous) => {
   if (
     sides === previous.sides &&
     visible === previous.visible &&
     collapsed === previous.collapsed &&
     dockWidth === previous.dockWidth &&
-    rosterWidth === previous.rosterWidth
+    rosterWidth === previous.rosterWidth &&
+    overlayWidth === previous.overlayWidth &&
+    overlayPos?.x === previous.overlayPos?.x &&
+    overlayPos?.y === previous.overlayPos?.y
   ) return
-  if (!restoring) updateUi({ chatLayout: lastLocal = { sides, visible, collapsed, dockWidth, rosterWidth } })
+  const payload = {
+    sides,
+    visible,
+    collapsed,
+    dockWidth,
+    rosterWidth,
+    ...(overlayWidth != null ? { overlayWidth } : {}),
+    ...(overlayPos ? { overlayPos } : {}),
+  }
+  if (!restoring) updateUi({ chatLayout: lastLocal = payload })
   try {
-    localStorage.setItem(layoutKey(), JSON.stringify({ sides, visible, collapsed, dockWidth, rosterWidth }))
+    localStorage.setItem(layoutKey(), JSON.stringify(payload))
   } catch {
     // Private browsing and storage limits must not prevent layout changes.
   }
@@ -103,16 +172,31 @@ export function hideSide() {
 export function releaseSide(key: string) {
   let closedVisible = false
   useChatLayout.setState(({ sides, visible, collapsed }) => {
+    const keys = Object.keys(sides)
+    const idx = keys.indexOf(key)
     const remaining = { ...sides }
     delete remaining[key]
+    const remainingKeys = Object.keys(remaining)
     if (visible === key) closedVisible = true
+    const nextVisible =
+      visible === key
+        ? (idx >= 0 ? (keys[idx + 1] ?? keys[idx - 1] ?? null) : (remainingKeys[0] ?? null))
+        : visible
     return {
       sides: remaining,
       ...(collapsed === key ? { collapsed: undefined } : {}),
-      ...(visible === key ? { visible: null, sideFocused: false } : {}),
+      ...(visible === key
+        ? nextVisible
+          ? { visible: nextVisible }
+          : { visible: null, sideFocused: false }
+        : {}),
     }
   })
-  if (closedVisible && useStore.getState().focusedPanel === 'chatside') {
+  if (
+    closedVisible &&
+    !useChatLayout.getState().visible &&
+    useStore.getState().focusedPanel === 'chatside'
+  ) {
     useStore.getState().setFocusedPanel('editor')
   }
 }

@@ -1312,3 +1312,310 @@ it('opens chat sessions docked or in main pane via api.workspace.openChatSession
     act(() => useStore.setState(originalStore, true))
   }
 })
+
+it('supports left/right/bottom docking, outer corner collapse/pin pill, edge peek with popover lock, and background badge updates', async () => {
+  const { useActivityBarBadges, useActivityBarPeek, useActivityBarPrefs } = await import('../lib/activity-bar-prefs')
+  const { findKeymapConflict, getDefaultKeymapBinding } = await import('../lib/keymaps')
+  const { buildCommands } = await import('../lib/commands')
+  const prevGetCaps = window.zen.getCapabilities
+  window.zen.getCapabilities = () => ({ supportsRemoteWorkspace: false, supportsCloudPublishing: false } as never)
+
+  expect(getDefaultKeymapBinding('global.toggleActivityBar')).toBe('Alt+Mod+1')
+  expect(findKeymapConflict({}, 'global.toggleActivityBar', 'Alt+Mod+1')).toBeNull()
+  expect(buildCommands({} as never).some((c) => c.id === 'app.activityBar')).toBe(true)
+
+  vi.useFakeTimers()
+  try {
+    act(() => {
+      usePreferences.setState(layers({ activityBarSize: 'small', activityBarStyle: 'icon-text', activityBarPosition: 'left', activityBarHidden: false }))
+      useActivityBarBadges.setState({ pendingCount: 0, unreadCount: 0, otherPending: false, otherUnread: false, runningSessions: 0, gitTotalCount: 0, gitHasConflicts: false })
+      useActivityBarPeek.setState({ peeking: false })
+    })
+
+    for (const pos of ['left', 'right', 'bottom'] as const) {
+      act(() => useActivityBarPrefs.getState().setPosition(pos))
+      await act(async () => root.render(bar()))
+      const nav = host.querySelector('nav')!
+      expect(nav.dataset.position).toBe(pos)
+      expect(nav.className).toContain('z-[35]')
+      expect([...host.querySelectorAll('[data-zone=bottom] button')]).toHaveLength(2)
+      const pill = nav.querySelector<HTMLButtonElement>('[data-activity-bar-collapse]')!
+      expect(pill).not.toBeNull()
+      expect(pill.getAttribute('aria-label')).toBe('收起菜单栏')
+      expect(nav.style[pos === 'bottom' ? 'height' : 'width']).toBe(pos === 'bottom' ? '48px' : '60px')
+    }
+
+    // Collapse via outer corner pill while in bottom dock; edge zone mounts with 120ms/220ms hover reveal.
+    const pill = host.querySelector<HTMLButtonElement>('[data-activity-bar-collapse]')!
+    await act(async () => pill.click())
+    expect(useActivityBarPrefs.getState().hidden).toBe(true)
+    const nav = host.querySelector('nav')!
+    expect(nav.dataset.hidden).toBe('true')
+    expect(nav.className).toContain('z-[45]')
+    const edge = host.querySelector<HTMLElement>('[data-activity-edge-zone]')!
+    expect(edge.dataset.position).toBe('bottom')
+
+    // Edge hover opens after 120ms and shows highlighted pin pill.
+    act(() => {
+      edge.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body }))
+      vi.advanceTimersByTime(119)
+    })
+    expect(useActivityBarPeek.getState().peeking).toBe(false)
+    act(() => { vi.advanceTimersByTime(2) })
+    expect(useActivityBarPeek.getState().peeking).toBe(true)
+    expect(nav.dataset.peeking).toBe('true')
+    expect(host.querySelector('[data-activity-bar-collapse]')?.getAttribute('aria-label')).toBe('固定菜单栏')
+
+    // Mouseleave closes after 220ms when unlocked.
+    act(() => {
+      nav.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }))
+      vi.advanceTimersByTime(225)
+    })
+    expect(useActivityBarPeek.getState().peeking).toBe(false)
+
+    // Opening Notifications locks peek so mouseleave does NOT collapse.
+    await act(async () => button('通知').click())
+    expect(useActivityBarPeek.getState().peeking).toBe(true)
+    act(() => {
+      nav.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }))
+      vi.advanceTimersByTime(500)
+    })
+    expect(useActivityBarPeek.getState().peeking).toBe(true)
+
+    // Clicking pin pill restores pinned state.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-activity-bar-collapse]')!.click())
+    expect(useActivityBarPrefs.getState().hidden).toBe(false)
+    expect(useActivityBarPeek.getState().peeking).toBe(false)
+
+    // Background badge store remains active while hidden.
+    act(() => useActivityBarPrefs.getState().setHidden(true))
+    act(() => useSummaries.setState({ 's-bg': { execution_state: 'running' } }))
+    await act(async () => root.render(bar()))
+    expect(useActivityBarBadges.getState().runningSessions).toBeGreaterThanOrEqual(1)
+  } finally {
+    window.zen.getCapabilities = prevGetCaps
+    vi.useRealTimers()
+    act(() => {
+      usePreferences.setState(layers({}))
+      useActivityBarPrefs.setState({ style: 'icon-text', size: 'medium', position: 'left', hidden: false })
+      useActivityBarPeek.setState({ peeking: false })
+      useSummaries.setState({})
+    })
+  }
+})
+
+it('renders directional activity bar restore button in EditorPane with badge priority and left-of-worktree ordering', async () => {
+  const { useActivityBarBadges, useActivityBarPrefs } = await import('../lib/activity-bar-prefs')
+  const { EditorPane } = await import('./EditorPane')
+  const { useWorktreeBarCollapsed } = await import('./WorktreeSwitcher')
+
+  const leaf = makeLeaf([], null)
+  const prevState = useStore.getState()
+  vi.stubGlobal('zen', {
+    ...window.zen,
+    getCapabilities: () => ({ supportsRemoteWorkspace: false, supportsCloudPublishing: false }),
+  })
+  try {
+    act(() => {
+      useStore.setState({
+        paneLayout: leaf,
+        activePaneId: leaf.id,
+        zenMode: false,
+      })
+      useWorktreeBarCollapsed.setState({ collapsed: true })
+      useActivityBarPrefs.setState({ position: 'right', hidden: true })
+      useActivityBarBadges.setState({
+        pendingCount: 2,
+        unreadCount: 1,
+        otherPending: false,
+        otherUnread: false,
+        runningSessions: 1,
+        gitTotalCount: 4,
+        gitHasConflicts: true,
+      })
+    })
+    await act(async () => root.render(createElement(EditorPane, { pane: leaf })))
+    const strip = host.querySelector('[data-inline-restore-strip]')!
+    const buttons = [...strip.querySelectorAll('button')]
+    expect(buttons[0]?.hasAttribute('data-activity-bar-restore')).toBe(true)
+    expect(buttons[0]?.getAttribute('aria-label')).toBe('显示右侧菜单栏')
+    expect(buttons[1]?.hasAttribute('data-worktree-bar-restore')).toBe(true)
+    expect(strip.querySelector('[data-activity-bar-restore-badge="count"]')?.textContent).toBe('3')
+
+    // When pending+unread drains to 0, Git conflict danger dot takes priority.
+    act(() => useActivityBarBadges.setState({ pendingCount: 0, unreadCount: 0 }))
+    expect(strip.querySelector('[data-activity-bar-restore-badge="danger"]')).not.toBeNull()
+
+    // Desktop click restores hidden activity bar.
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 })
+    await act(async () => buttons[0].click())
+    expect(useActivityBarPrefs.getState().hidden).toBe(false)
+  } finally {
+    act(() => {
+      useStore.setState(prevState, true)
+      useWorktreeBarCollapsed.setState({ collapsed: false })
+      useActivityBarPrefs.setState({ position: 'left', hidden: false })
+      useActivityBarBadges.setState({ pendingCount: 0, unreadCount: 0, otherPending: false, otherUnread: false, runningSessions: 0, gitTotalCount: 0, gitHasConflicts: false })
+    })
+  }
+})
+
+it('dismisses peeking ActivityBar on sidebar/view/modal actions, transfers focus, keeps popovers locked, ignores non-keyboard focus, and re-arms edge hover >24px away across all 3 docks', async () => {
+  const { useActivityBarPeek, useActivityBarPrefs } = await import('../lib/activity-bar-prefs')
+  const { focusEditorNormalMode } = await import('../lib/editor-focus')
+  const prevState = useStore.getState()
+  const prevExtensions = useExtensions.getState().extensions
+  const prevGetCaps = window.zen.getCapabilities
+  const prevInnerW = window.innerWidth
+  const prevInnerH = window.innerHeight
+  const focusEditorSpy = vi.mocked(focusEditorNormalMode)
+  focusEditorSpy.mockClear()
+  window.zen.getCapabilities = () => ({ supportsRemoteWorkspace: false, supportsCloudPublishing: false } as never)
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1200 })
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
+
+  document.body.appendChild(host)
+  const mockSidebar = document.body.appendChild(document.createElement('aside'))
+  mockSidebar.setAttribute('data-zen-sidebar', '')
+  mockSidebar.tabIndex = -1
+
+  vi.useFakeTimers()
+  try {
+    act(() => {
+      useExtensions.setState({ extensions: [dashboard] })
+      usePreferences.setState(layers({ activityBarSize: 'small', activityBarStyle: 'icon-text', activityBarPosition: 'left', activityBarHidden: true }))
+      useStore.setState({ sidebarOpen: false, sidebarPanel: 'knowledge', settingsOpen: false, zenMode: false })
+      useActivityBarPeek.setState({ peeking: true })
+    })
+    await act(async () => root.render(bar()))
+
+    // 1. Non-keyboard focus inside <nav> must NOT lock peek on mouseleave.
+    const nav = host.querySelector('nav')!
+    const filesBtn = button('知识库')
+    filesBtn.focus()
+    expect(document.activeElement).toBe(filesBtn)
+    act(() => {
+      nav.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }))
+      vi.advanceTimersByTime(225)
+    })
+    expect(useActivityBarPeek.getState().peeking).toBe(false)
+
+    // Keyboard (:focus-visible) focus DOES lock peek on mouseleave.
+    act(() => useActivityBarPeek.setState({ peeking: true }))
+    const origQuerySelector = nav.querySelector.bind(nav)
+    const qsSpy = vi.spyOn(nav, 'querySelector').mockImplementation((sel: string) => {
+      if (sel === ':focus-visible') return filesBtn
+      return origQuerySelector(sel)
+    })
+    act(() => {
+      nav.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }))
+      vi.advanceTimersByTime(500)
+    })
+    expect(useActivityBarPeek.getState().peeking).toBe(true)
+    qsSpy.mockRestore()
+
+    // 2. Clicking a sidebar item opens it, immediately dismisses peek, blurs <nav>, and focuses [data-zen-sidebar] on next frame.
+    filesBtn.focus()
+    await act(async () => filesBtn.click())
+    expect(useStore.getState().sidebarOpen).toBe(true)
+    expect(useActivityBarPeek.getState().peeking).toBe(false)
+    expect(nav.contains(document.activeElement)).toBe(false)
+    act(() => vi.runAllTimers())
+    expect(document.activeElement).toBe(mockSidebar)
+
+    // 3. Re-arm anti-bounce check across left, right, and bottom docks (>24px away required).
+    const moveCases: Array<{
+      pos: 'left' | 'right' | 'bottom'
+      near: MouseEventInit
+      far: MouseEventInit
+    }> = [
+      { pos: 'left', near: { clientX: 20, clientY: 100 }, far: { clientX: 30, clientY: 100 } },
+      { pos: 'right', near: { clientX: 1180, clientY: 100 }, far: { clientX: 1170, clientY: 100 } },
+      { pos: 'bottom', near: { clientX: 100, clientY: 780 }, far: { clientX: 100, clientY: 770 } },
+    ]
+    for (const tc of moveCases) {
+      act(() => {
+        useActivityBarPrefs.getState().setPosition(tc.pos)
+        useActivityBarPeek.setState({ peeking: true })
+        useStore.setState({ settingsOpen: false })
+      })
+      await act(async () => root.render(bar()))
+      const edge = host.querySelector<HTMLElement>('[data-activity-edge-zone]')!
+      // Click modal item (settings) to dismiss and disarm edge zone.
+      await act(async () => button('设置').click())
+      expect(useStore.getState().settingsOpen).toBe(true)
+      expect(useActivityBarPeek.getState().peeking).toBe(false)
+
+      // Immediate re-hover while disarmed does NOT open.
+      act(() => {
+        edge.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body }))
+        vi.advanceTimersByTime(150)
+      })
+      expect(useActivityBarPeek.getState().peeking).toBe(false)
+
+      // Pointer moving <=24px from edge still does NOT re-arm.
+      act(() => {
+        document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, ...tc.near }))
+        edge.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body }))
+        vi.advanceTimersByTime(150)
+      })
+      expect(useActivityBarPeek.getState().peeking).toBe(false)
+
+      // Pointer moving >24px from edge re-arms, then edge hover opens after 120ms.
+      act(() => {
+        document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, ...tc.far }))
+        edge.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body }))
+        vi.advanceTimersByTime(125)
+      })
+      expect(useActivityBarPeek.getState().peeking).toBe(true)
+    }
+
+    // 4. Clicking an active sidebar item closes it, dismisses peek, and returns focus to editor.
+    act(() => {
+      useActivityBarPrefs.getState().setPosition('left')
+      useStore.setState({ sidebarOpen: true, sidebarPanel: 'knowledge', settingsOpen: false })
+      useActivityBarPeek.setState({ peeking: true })
+    })
+    await act(async () => root.render(bar()))
+    await act(async () => button('知识库').click())
+    expect(useStore.getState().sidebarOpen).toBe(false)
+    expect(useActivityBarPeek.getState().peeking).toBe(false)
+    expect(focusEditorSpy).toHaveBeenCalledTimes(1)
+
+    // 5. Clicking a view item (extension dashboard) immediately dismisses peek.
+    act(() => useActivityBarPeek.setState({ peeking: true }))
+    await act(async () => button('仪表盘 · board').click())
+    expect(useActivityBarPeek.getState().peeking).toBe(false)
+
+    // 6. Popover item (通知) stays locked open.
+    act(() => {
+      useActivityBarPeek.setState({ peeking: true })
+      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 60, clientY: 100 }))
+    })
+    await act(async () => button('通知').click())
+    act(() => {
+      nav.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }))
+      vi.advanceTimersByTime(500)
+    })
+    expect(useActivityBarPeek.getState().peeking).toBe(true)
+
+    // 7. GlobalWorkspace sidebar exposes data-zen-sidebar focus target.
+    const gwSrc = readFileSync(new NodeURL('./GlobalWorkspace.tsx', import.meta.url), 'utf8')
+    expect(gwSrc).toContain('data-zen-sidebar')
+    expect(gwSrc).toContain('tabIndex={-1}')
+  } finally {
+    window.zen.getCapabilities = prevGetCaps
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevInnerW })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevInnerH })
+    vi.useRealTimers()
+    mockSidebar.remove()
+    host.remove()
+    act(() => {
+      useExtensions.setState({ extensions: prevExtensions })
+      useStore.setState(prevState, true)
+      usePreferences.setState(layers({}))
+      useActivityBarPrefs.setState({ style: 'icon-text', size: 'medium', position: 'left', hidden: false })
+      useActivityBarPeek.setState({ peeking: false })
+    })
+  }
+})

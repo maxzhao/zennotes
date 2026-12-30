@@ -163,7 +163,9 @@ import { Button, IconButton } from './ui/Button'
 import { Modal } from './ui/Modal'
 import { ContextMenu } from './ContextMenu'
 import type { ContextMenuItem } from './ContextMenu'
-import { CloseIcon, PencilIcon, PlusIcon, TrashIcon, ZapIcon } from './icons'
+import { CloseIcon, FileDownIcon, PencilIcon, PlusIcon, TrashIcon, ZapIcon } from './icons'
+import { Glyph } from './supervisor/Glyph'
+import { HoverCard, HoverCardContent } from './ui/HoverCard'
 import { NodeInspector } from './workflows/NodeInspector'
 import type { ComboboxOption, InspectorVocabulary } from './workflows/NodeInspector'
 import { ImportReviewDialog } from './workflows/ImportReviewDialog'
@@ -5694,43 +5696,48 @@ function WorkflowsHeader({
       <span className="shrink-0 text-xs text-ink-500">{count}</span>
       <div className="ml-auto flex min-w-0 items-center gap-2">
         <span className="min-w-0 truncate text-2xs text-ink-400">{hint}</span>
-        <Button
-          variant="ghost"
-          aria-pressed={referenceOpen}
-          title={
-            editing
-              ? `Every step you can write, with its arguments · ${formatKeyToken('Mod+/')}`
-              : 'Every step you can write, with its arguments · ?'
+        <HoverCard
+          content={
+            <HoverCardContent
+              title="Syntax"
+              rows={[['Shortcut', editing ? formatKeyToken('Mod+/') : '?']]}
+            />
           }
-          onClick={onToggleReference}
         >
-          Syntax
-        </Button>
-        {importItems.length > 0 && (
-          // Beside New workflow, because it answers the same question from the
-          // other end: the community writes these, and a workflow someone sent
-          // you should not need a menu hunt to get in.
           <Button
-            ref={importRef}
             variant="ghost"
-            aria-haspopup="menu"
-            aria-expanded={importMenu !== null}
-            title="Bring in a workflow someone shared with you · p"
-            onClick={() => {
-              const rect = importRef.current?.getBoundingClientRect()
-              setImportMenu({ x: rect?.left ?? 0, y: (rect?.bottom ?? 0) + 4 })
-            }}
+            aria-label="Syntax"
+            aria-pressed={referenceOpen}
+            className="h-7 w-7 !px-0"
+            onClick={onToggleReference}
           >
-            Import
+            <Glyph name="book-open" size={14} />
           </Button>
+        </HoverCard>
+        {importItems.length > 0 && (
+          <HoverCard content={<HoverCardContent title="Import" rows={[['Shortcut', 'p']]} />}>
+            <Button
+              ref={importRef}
+              variant="ghost"
+              aria-label="Import"
+              aria-haspopup="menu"
+              aria-expanded={importMenu !== null}
+              className="h-7 w-7 !px-0"
+              onClick={() => {
+                const rect = importRef.current?.getBoundingClientRect()
+                setImportMenu({ x: rect?.left ?? 0, y: (rect?.bottom ?? 0) + 4 })
+              }}
+            >
+              <FileDownIcon className="h-3.5 w-3.5" />
+            </Button>
+          </HoverCard>
         )}
         {canCreate && (
-          // Labelled, and the emphasized action in this header: "how do I make
-          // one" was being answered by a bare plus sign in a row of words.
-          <Button variant="primary" title="Start from a recipe · n" onClick={onCreate}>
-            <PlusIcon className="h-3.5 w-3.5" />
-            New workflow
-          </Button>
+          <HoverCard content={<HoverCardContent title="New workflow" rows={[['Shortcut', 'n']]} />}>
+            <Button variant="primary" aria-label="New workflow" className="h-7 w-7 !px-0" onClick={onCreate}>
+              <PlusIcon className="h-3.5 w-3.5" />
+            </Button>
+          </HoverCard>
         )}
         {importMenu !== null && (
           <ContextMenu
@@ -5740,9 +5747,11 @@ function WorkflowsHeader({
             onClose={() => setImportMenu(null)}
           />
         )}
-        <Button variant="ghost" title="Read the workflows again from disk · r" onClick={onReload}>
-          Reload
-        </Button>
+        <HoverCard content={<HoverCardContent title="Reload" rows={[['Shortcut', 'r']]} />}>
+          <Button variant="ghost" aria-label="Reload" className="h-7 w-7 !px-0" onClick={onReload}>
+            <Glyph name="refresh" size={14} />
+          </Button>
+        </HoverCard>
       </div>
     </header>
   )

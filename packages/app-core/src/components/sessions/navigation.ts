@@ -324,9 +324,15 @@ if (typeof window !== 'undefined') {
     }
   })
 }
-export const useApprovalSelection = create<{ id: string; all: boolean }>(() => ({ id: '', all: false }))
-export function openApprovals(id = '', all = false) {
-  useApprovalSelection.setState({ id, all })
+export type ApprovalsCenterTab = 'approvals' | 'unread' | 'all_notifications'
+export const useApprovalSelection = create<{ id: string; all: boolean; tab?: ApprovalsCenterTab }>(() => ({
+  id: '',
+  all: false,
+}))
+export const useApprovalSelectionNonce = create<{ value: number }>(() => ({ value: 0 }))
+export function openApprovals(id = '', all = false, tab?: ApprovalsCenterTab) {
+  useApprovalSelection.setState(tab ? { id, all, tab } : { id, all }, true)
+  useApprovalSelectionNonce.setState((s) => ({ value: s.value + 1 }))
   focus(APPROVALS_TAB_PATH)
 }
 export async function forkSession(

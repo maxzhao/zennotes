@@ -43,12 +43,16 @@ function read(key: string): Values {
 export function legacyPreferences(): Values {
   const style = local('zen:activity-bar:style')
   const size = local('zen:activity-bar:size')
+  const position = local('zen:activity-bar:position')
+  const hidden = local('zen:activity-bar:hidden')
   return {
     ...read('zen:prefs'),
     ...read('zen:prefs:v2'),
     ...read('zen:chat:display-prefs'),
     ...(style ? { activityBarStyle: style } : {}),
     ...(size ? { activityBarSize: size } : {}),
+    ...(position ? { activityBarPosition: position } : {}),
+    ...(hidden !== null ? { activityBarHidden: hidden === 'true' } : {}),
   }
 }
 export function layers(global: Values, overrides: Values = {}): Layers {

@@ -20,6 +20,7 @@ export type KeymapId =
   | "global.openSettings"
   | "global.openFile"
   | "global.toggleSidebar"
+  | "global.toggleActivityBar"
   | "global.toggleConnections"
   | "global.toggleOutlinePanel"
   | "global.toggleCommentsPanel"
@@ -344,6 +345,15 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     title: "Toggle sidebar",
     description: "Hide or show the left sidebar.",
     defaultBinding: "Mod+1",
+  },
+  {
+    id: "global.toggleActivityBar",
+    kind: "shortcut",
+    scope: "app",
+    group: "global",
+    title: "Toggle activity bar",
+    description: "Hide or show the activity bar.",
+    defaultBinding: "Mod+Alt+1",
   },
   {
     id: "global.toggleConnections",

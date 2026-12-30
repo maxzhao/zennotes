@@ -14,13 +14,24 @@ import type { SessionChannel } from './channel'
 import { canEditTitle, renameSession, useSessionTitles } from './navigation'
 import { copySessionIdText, resolveChildCopyPayload, sessionIdMenuItem } from './session-id'
 
-export function SessionTitle({ channel, session }: { channel: SessionChannel; session?: WebSession }) {
+export function SessionTitle({
+  channel,
+  session,
+  readonly = false,
+}: {
+  channel: SessionChannel
+  session?: WebSession
+  readonly?: boolean
+}) {
   useLiveLocale()
 
-  const title = useSessionTitles((s) => s[channel.key]) || session?.title || tr('sessions.newSession2')
+  const storeTitle = useSessionTitles((s) => s[channel.key])
+  const title = readonly
+    ? session?.title || storeTitle || tr('sessions.newSession2')
+    : storeTitle || session?.title || tr('sessions.newSession2')
   const [edit, set] = useState(false)
   const [saving, save] = useState(false)
-  const editable = session && canEditTitle(session)
+  const editable = !readonly && session && canEditTitle(session)
   return (
     <h2 className="min-w-0 flex-1 truncate font-semibold">
       {editable && edit ? (
@@ -160,7 +171,7 @@ export function RunningActivity({
         className="flex w-full items-center gap-3 text-left"
         onClick={() => show(!expanded)}
       >
-        <span className="min-w-0 flex-1 truncate" role="status">
+        <span className="min-w-0 flex-1 truncate" role="status" title={expanded ? undefined : collapsedLabel}>
           {expanded ? tr('sessions.activity') : collapsedLabel}
         </span>
         <span className="shrink-0 text-ink-500">{expanded ? tr('sessions.hideActivity') : tr('sessions.showActivity')}</span>
@@ -182,7 +193,7 @@ export function RunningActivity({
                 className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-paper-400 bg-paper-100 px-2 py-1 text-xs text-ink-800 hover:bg-paper-300 disabled:cursor-default disabled:hover:bg-paper-100"
               >
                 <RoleIcon role={seat.role} icon={seat.icon} size={13} />
-                <span className="truncate font-medium">{label}</span>
+                <span className="truncate font-medium" title={label}>{label}</span>
                 <span className="shrink-0 text-ink-500">{status}</span>
               </button>
             )

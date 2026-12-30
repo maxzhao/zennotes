@@ -4,9 +4,21 @@ import { useProjectAdminServiceReady } from '../../lib/project-files'
 import { ReadonlySource, ReadonlyVimSurface } from './ReadonlyVimSurface'
 import { ChatVim } from './chat-vim'
 import { SessionTree, treeNodes, useTreePanel } from './SessionTree'
-import { Generation, RoleIcon, SessionIcon, WorktreeBadge } from './SessionIndicator'
+import { RoleIcon, SessionIcon, WorktreeBadge } from './SessionIndicator'
+import {
+  GenerationHeaderMenu,
+  generationSnapshotUrl,
+  HistoricalGenerationBar,
+  loadSessionGenerations,
+  selectSessionGeneration,
+  useActiveGeneration,
+} from './GenerationControls'
+import { SourceBadge } from './SourceControls'
 import { ProjectBackground } from './ProjectBackground'
 import { moveSide, useChatLayout, toggleRoster } from './layout'
+import { useChatSideHeader } from './side-header-context'
+import { SideSessionSwitcher } from './SideSessionSwitcher'
+import { AnchoredPopover } from './AnchoredPopover'
 import {
   AssistantRuntimeProvider,
   ThreadPrimitive,
@@ -26,7 +38,7 @@ import {
   useState,
 } from 'react'
 import { useStore } from 'zustand'
-import type { SettledMessage, WebAsset } from '@zennotes/bridge-contract/web-chat'
+import type { SessionGenerationSnapshot, SettledMessage, WebAsset } from '@zennotes/bridge-contract/web-chat'
 import {
   isCheckoutUnavailable,
   readOnlyReason,
@@ -42,11 +54,12 @@ import {
   useSessionJumpTarget,
   useTreeSelection,
 } from './navigation'
-import { askKey, lookupRoleDisplayName, useRoleCatalog } from './summary'
-import { useSupervisor } from '../supervisor/feed'
+import { askKey, lookupRoleDisplayName, useRoleCatalog, useSummaries } from './summary'
+import { request, useSupervisor } from '../supervisor/feed'
 import { ContextMenu } from '../ContextMenu'
-import { CopyIcon } from '../icons'
+import { CheckIcon, CloseIcon, CopyIcon } from '../icons'
 import { Glyph } from '../supervisor/Glyph'
+import { HoverCard, HoverCardContent } from '../ui/HoverCard'
 import { copySessionIdText, resolveSessionCopyPayload, sessionIdMenuItem } from './session-id'
 import { trackChatScroll } from './chat-scroll'
 import { confirmApp } from '../../lib/confirm-requests'
@@ -57,7 +70,7 @@ import { ComposerDock } from './ComposerDock'
 import { SessionFooter } from './SessionFooter'
 import { useStore as useAppStore } from '../../store'
 import { requestSettingsTarget } from '../../lib/settings-navigation'
-import { activeChild } from '@shared/session-activity'
+import { activeChild, mergeSeats } from '@shared/session-activity'
 import { RunningActivity, TraceAction, SessionTitle, ChildCards } from './TurnActivity'
 import { MediaViewerModal, UnifiedMediaView } from '../media'
 import { chatMediaUrl, Diff, Media, mediaKindFromAsset, RichText, type SelectItem } from './RichContent'
@@ -165,6 +178,7 @@ interface Bindings {
   agentRole?: string | null
   showRoleHeaders: boolean
   showTurnNumbers: boolean
+  readonlyView: boolean
 }
 const ChatContext = createContext<Bindings | null>(null)
 function Bubble() {
@@ -181,11 +195,15 @@ function Bubble() {
     agentRole,
     showRoleHeaders,
     showTurnNumbers,
+    readonlyView,
   } = useContext(ChatContext)!
   const id = useAuiState((s) => s.message.id)
   const msg = byId.get(id)
-  const writable = useStore(c.state, (s) => canSend(s) && s.network === 'online' && !s.running)
-  const canReplySuggestions = useStore(c.state, (s) => canSend(s) && s.network === 'online' && !s.running && !s.ask)
+  const writable = useStore(c.state, (s) => !readonlyView && canSend(s) && s.network === 'online' && !s.running)
+  const canReplySuggestions = useStore(
+    c.state,
+    (s) => !readonlyView && canSend(s) && s.network === 'online' && !s.running && !s.ask,
+  )
   const preparing = useStore(c.state, (s) => s.sending && s.preparing)
   const [rawView, setRawView] = useState(false)
   if (!msg) return null
@@ -380,10 +398,75 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
   useLiveLocale()
 
   const v = useStore(c.state)
+  const summaryMeta = useSummaries((s) => s[c.key])
+  const summaryGen = summaryMeta?.handoff_generation
+  const viewingGenSaveId = useActiveGeneration((s) => s.bySession[c.key])
+  const isHistoricalView = !!viewingGenSaveId
+  const [genSnap, setGenSnap] = useState<{
+    saveId: string
+    data: SessionGenerationSnapshot | null
+    loading: boolean
+    error?: string
+  } | null>(null)
+  useEffect(() => {
+    if (!viewingGenSaveId) {
+      setGenSnap(null)
+      return
+    }
+    const controller = new AbortController()
+    setGenSnap({ saveId: viewingGenSaveId, data: null, loading: true })
+    void request<SessionGenerationSnapshot>(generationSnapshotUrl(c.url, viewingGenSaveId), {
+      signal: controller.signal,
+    })
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          setGenSnap({ saveId: viewingGenSaveId, data, loading: false })
+        }
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          setGenSnap({
+            saveId: viewingGenSaveId,
+            data: null,
+            loading: false,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        }
+      })
+    return () => controller.abort()
+  }, [c.url, viewingGenSaveId])
+  const snapData = isHistoricalView && genSnap?.saveId === viewingGenSaveId ? genSnap.data : null
+  const displaySession = snapData?.session ?? v.session
+  const displaySeats = useMemo(
+    () =>
+      isHistoricalView
+        ? mergeSeats([], snapData?.group?.seats ?? snapData?.group?.members ?? [])
+        : v.seats,
+    [isHistoricalView, snapData?.group, v.seats],
+  )
+  const displayTree = isHistoricalView ? (snapData?.tree ?? []) : v.tree
+  const displayInfo = useMemo(
+    () =>
+      isHistoricalView
+        ? {
+            ...v.info,
+            saveId: viewingGenSaveId,
+            meetingContext: snapData?.meetingContext ?? snapData?.session?.meetingContext,
+          }
+        : v.info,
+    [isHistoricalView, v.info, viewingGenSaveId, snapData?.meetingContext, snapData?.session?.meetingContext],
+  )
   const composer = useRef<ComposerHandle>()
   const side = useChatLayout((s) => s.sides[c.key])
+  const sideHeader = useChatSideHeader()
+  const isMergedSide = !!sideHeader && sideHeader.sessionKey === c.key
+  const [moreOpen, setMoreOpen] = useState(false)
+  const [moreHeaderWidth, setMoreHeaderWidth] = useState(420)
+  const [moreGenExpanded, setMoreGenExpanded] = useState(false)
+  const [moreGenList, setMoreGenList] = useState<Array<{ save_id: string; generation: number; title: string; is_latest?: boolean }>>([])
+  const moreRef = useRef<HTMLButtonElement>(null)
   const meeting = isMeeting(c.key, v)
-  const allTreeNodes = treeNodes(v.seats, v.tree)
+  const allTreeNodes = treeNodes(displaySeats, displayTree)
   const hasTree = meeting || allTreeNodes.length > 0
   const { header, open: roster, drawer } = useTreePanel(c.key, hasTree)
   const [previewNodeId, setPreviewNodeId] = useState<string>()
@@ -394,26 +477,36 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
     },
     [c.key, roster],
   )
-  const activeSeatNodes = meeting
-    ? allTreeNodes
-        .filter((n) => n.kind !== 'departed' && activeNode(n))
-        .sort((a, b) => Number(b.kind === 'manager') - Number(a.kind === 'manager'))
-    : []
+  const activeSeatNodes =
+    meeting && !isHistoricalView
+      ? allTreeNodes
+          .filter((n) => n.kind !== 'departed' && activeNode(n))
+          .sort((a, b) => Number(b.kind === 'manager') - Number(a.kind === 'manager'))
+      : []
   const vimMode = useAppStore(s => s.vimMode)
   const [mode, setMode] = useState(tr('sessions.composerNORMAL'))
   const [delivery, setDelivery] = useState('queue')
   const [frozen, freeze] = useState<typeof v>()
   const transcript = frozen ?? v
+  const displayMessages = useMemo<TimelineMessage[]>(
+    () =>
+      isHistoricalView
+        ? (snapData?.messages ?? []).map((m) => ({ ...m, id: String(m.id) }))
+        : transcript.messages,
+    [isHistoricalView, snapData?.messages, transcript.messages],
+  )
   const reader = useRef<ReadonlyVimSurface>()
   const runtime = useExternalStoreRuntime({
-    messages: transcript.messages,
+    messages: displayMessages,
     convertMessage,
-    isRunning: v.running,
+    isRunning: isHistoricalView ? false : v.running,
     onNew: async (m) => {
+      if (isHistoricalView) return
       const text = m.content.map((p) => (p.type === 'text' ? p.text : '')).join('')
       await c.submit(text, [], v.running ? 'queue' : 'send')
     },
     onCancel: async () => {
+      if (isHistoricalView) return
       await c.cancel()
     },
   })
@@ -462,6 +555,11 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
   const [codePreview, setCodePreview] = useState<CodeFilePreviewTarget | null>(null)
   const [mediaPreview, setMediaPreview] = useState<WebAsset | null>(null)
   const [headerMenu, setHeaderMenu] = useState<{ x: number; y: number }>()
+  const [copiedId, setCopiedId] = useState(false)
+  const copyTimerRef = useRef<number>()
+  useEffect(() => () => {
+    window.clearTimeout(copyTimerRef.current)
+  }, [])
   const onOpenFileLink = useCallback((action: ChatLinkAction) => {
     if (action.type === 'code') {
       setCodePreview({
@@ -495,9 +593,29 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
   const roleCatalog = useRoleCatalog()
   const agentRole = v.info.roleId || v.session?.role || v.session?.default_role
   const normalizedRoleId = (agentRole || '').trim().replace(/^@/, '')
-  const managerTreeNode = meeting ? v.tree.find((n) => n.kind === 'manager') : undefined
-  const managerSeat = meeting ? v.seats.find((s) => s.seatKind === 'manager') : undefined
-  const managerRoleId = (managerTreeNode?.role || managerSeat?.role || normalizedRoleId).trim().replace(/^@/, '')
+  const managerTreeNode = meeting ? displayTree.find((n) => n.kind === 'manager') : undefined
+  const managerSeat = meeting ? displaySeats.find((s) => s.seatKind === 'manager') : undefined
+  const managerRoleId = (
+    managerTreeNode?.role ||
+    managerSeat?.role ||
+    displaySession?.role ||
+    displaySession?.default_role ||
+    normalizedRoleId
+  ).trim().replace(/^@/, '')
+  const footerRoleId = meeting
+    ? managerRoleId
+    : (
+        isHistoricalView
+          ? displaySession?.role || displaySession?.default_role || summaryMeta?.role || v.info.roleId
+          : summaryMeta?.role || v.info.roleId || displaySession?.role || displaySession?.default_role
+      )?.trim().replace(/^@/, '')
+  const footerRoleIcon = meeting ? managerTreeNode?.icon : undefined
+  const footerMeetingType = isHistoricalView
+    ? (displaySession?.meeting_type ?? summaryMeta?.meeting_type)
+    : (summaryMeta?.meeting_type ?? displaySession?.meeting_type)
+  const footerMeetingIcon = isHistoricalView
+    ? (displaySession?.meeting_icon ?? summaryMeta?.meeting_icon)
+    : (summaryMeta?.meeting_icon ?? displaySession?.meeting_icon)
   const isRawGroupManager = /^group[_-]manager$/i.test(managerRoleId)
   const headerRoleLabel = meeting
     ? managerTreeNode?.alias?.trim() ||
@@ -578,11 +696,12 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
       fillComposer,
       onOpenFileLink,
       projectRoot,
-      byId: new Map(transcript.messages.map((m) => [String(m.id), m])),
-      lastAssistantId,
+      byId: new Map(displayMessages.map((m) => [String(m.id), m])),
+      lastAssistantId: isHistoricalView ? null : lastAssistantId,
       agentRole,
       showRoleHeaders: chatPrefs.showRoleHeaders,
       showTurnNumbers: chatPrefs.showTurnNumbers,
+      readonlyView: isHistoricalView,
     }),
     [
       c,
@@ -590,7 +709,8 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
       fillComposer,
       onOpenFileLink,
       projectRoot,
-      transcript.messages,
+      displayMessages,
+      isHistoricalView,
       lastAssistantId,
       agentRole,
       chatPrefs.showRoleHeaders,
@@ -700,7 +820,30 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
     if (node) anchor.current = { node, top: node.getBoundingClientRect().top }
     set(true)
     try {
-      await c.earlier()
+      if (isHistoricalView && viewingGenSaveId && snapData?.oldest_cycle != null) {
+        const more = await request<SessionGenerationSnapshot>(
+          generationSnapshotUrl(c.url, viewingGenSaveId, snapData.oldest_cycle),
+        )
+        setGenSnap((prev) => {
+          if (!prev || prev.saveId !== viewingGenSaveId || !prev.data) return prev
+          const seen = new Set(prev.data.messages.map((m) => String(m.id)))
+          const merged = [
+            ...more.messages.filter((m) => !seen.has(String(m.id))),
+            ...prev.data.messages,
+          ]
+          return {
+            ...prev,
+            data: {
+              ...prev.data,
+              messages: merged,
+              has_more: more.has_more,
+              oldest_cycle: more.oldest_cycle,
+            },
+          }
+        })
+      } else {
+        await c.earlier()
+      }
     } catch (e) {
       anchor.current = undefined
       c.report(e)
@@ -712,145 +855,642 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
   const nextWidthLabel = CHAT_WIDTH_PRESETS[widthInfo.next].label
   const rootDisplayProps = chatDisplayRootProps(chatPrefs)
   const hasComposer =
-    v.session && !v.session.locked_by_local_nvim && !v.session.archived && !checkoutUnavailable
+    !isHistoricalView &&
+    v.session &&
+    !v.session.locked_by_local_nvim &&
+    !v.session.archived &&
+    !checkoutUnavailable
   const statusMode = !hasComposer && mode.startsWith(tr('sessions.composer')) ? tr('sessions.messagesNORMALReadOnly') : mode
-  const connecting = v.network === 'loading' || v.network === 'connecting'
-  const reason = v.session && readOnlyReason(v.session)
+  const connecting = isHistoricalView ? !!genSnap?.loading : v.network === 'loading' || v.network === 'connecting'
+  const reason = !isHistoricalView && v.session ? readOnlyReason(v.session) : undefined
   const state = v.ask ? 'waiting_ask' : v.running ? 'running' : (v.session?.execution_state ?? 'idle')
-  const problem = v.problem || (!v.sending && state === 'failed' && v.session?.last_error)
+  const effectiveState = isHistoricalView ? 'read_only' : state
+  const effectiveStateLabel = isHistoricalView
+    ? getLocale() === 'en-US'
+      ? 'Historical · Read-only'
+      : '历史只读'
+    : executionLabels[state]
+  const liveGen = Math.max(summaryGen ?? 0, v.session?.handoff_generation ?? 0, 1)
+  const currentGen = isHistoricalView
+    ? (snapData?.generation ?? snapData?.handoffGeneration ?? 1)
+    : liveGen
+  const totalGens = snapData?.total_generations ?? liveGen
+  const problem = isHistoricalView
+    ? genSnap?.error
+    : v.problem || (!v.sending && state === 'failed' && v.session?.last_error)
   const sessionCopyPayload = resolveSessionCopyPayload(c.key, {
-    saveId: v.info.saveId,
+    saveId: isHistoricalView ? viewingGenSaveId : v.info.saveId,
     leafSaveId: v.session?.leaf_save_id,
   })
+  const handleCopySessionId = () => {
+    if (!sessionCopyPayload) return
+    void copySessionIdText(sessionCopyPayload).then((ok) => {
+      if (!ok) return
+      setCopiedId(true)
+      window.clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(() => setCopiedId(false), 1600)
+    })
+  }
   const openChatStyleSettings = () => {
     requestSettingsTarget('chat')
     useAppStore.getState().setSettingsOpen(true)
   }
+  const isEnLocale = getLocale() === 'en-US'
+  const showFloatingGrip = isMergedSide && sideHeader.floating
+  const toggleMoreMenu = () => {
+    if (!moreOpen) {
+      setMoreHeaderWidth(header.current?.clientWidth || 420)
+      setMoreGenExpanded(false)
+    }
+    setMoreOpen((prev) => !prev)
+  }
+  const toggleMoreGenerations = () => {
+    const next = !moreGenExpanded
+    setMoreGenExpanded(next)
+    if (next) {
+      void loadSessionGenerations(c.url, v.session?.leaf_save_id, true).then((items) => {
+        setMoreGenList(items)
+      })
+    }
+  }
+  const statusRows: Array<readonly [string, string]> = [
+    [isEnLocale ? 'Status' : '状态', effectiveStateLabel],
+    ...(headerRoleLabel ? [[isEnLocale ? 'Role' : '角色', headerRoleLabel] as const] : []),
+    ...(worktreeBadge ? [[isEnLocale ? 'Branch' : '分支', worktreeBadge.label] as const] : []),
+  ]
   return (
     <ChatContext.Provider value={value}>
       <ChatVim.Provider value={chat}><AssistantRuntimeProvider runtime={runtime}>
         <ThreadPrimitive.Root className="zn-chat" data-session={c.key} {...rootDisplayProps}>
           {project && <ProjectBackground project={project} />}
-          <header
-            ref={header}
-            className="zn-chat-header"
-            onContextMenu={(e) => {
-              e.preventDefault()
-              setHeaderMenu({ x: e.clientX, y: e.clientY })
-            }}
-          >
-            <div className="zn-chat-header-main">
-              <SessionIcon sessionKey={c.key} fallback={v.session} />
-              <SessionTitle channel={c} session={v.session} />
-              <Generation sessionKey={c.key} header />
-              {headerRoleLabel && <span className="zn-chat-chip" data-header-role>{headerRoleLabel}</span>}
-              <WorktreeBadge badge={worktreeBadge} />
-              <span className="zn-chat-status-pill" data-tone={state} role="status">
-                <span className="zn-chat-status-dot" aria-hidden="true" />
-                <span>{executionLabels[state]}</span>
-              </span>
-              {sessionCopyPayload && (
-                <button
-                  type="button"
-                  className="zn-chat-header-btn zn-chat-header-icon-btn zn-hover-copy-btn"
-                  title={`${tr('sessions.copySessionId')}: ${sessionCopyPayload}`}
-                  aria-label={tr('sessions.copySessionId')}
-                  onClick={() => void copySessionIdText(sessionCopyPayload)}
-                >
-                  <CopyIcon width={13} height={13} aria-hidden="true" />
-                </button>
-              )}
-            </div>
-            <div className="zn-chat-header-controls">
-              <button
-                type="button"
-                className="zn-chat-header-btn disabled:opacity-60"
-                title={tr('sessions.syncSessionStatus')}
-                aria-label={tr('sessions.refreshSessionStatus')}
-                aria-busy={v.refreshing}
-                disabled={v.refreshing || v.sending}
-                onClick={() => void c.refresh()}
-              >
-                <span aria-hidden="true" className={v.refreshing ? 'motion-safe:animate-spin' : undefined}>
-                  <Glyph name="refresh" size={14} />
+          {isMergedSide ? (
+            <header
+              ref={header}
+              className="zn-chat-header"
+              data-merged="true"
+              data-side-mode={sideHeader.mode}
+              data-side-floating={showFloatingGrip ? 'true' : undefined}
+              data-side-drag-handle={showFloatingGrip ? '' : undefined}
+              data-dragging={sideHeader.dragging ? 'true' : undefined}
+              onPointerDown={showFloatingGrip ? sideHeader.dragProps?.onPointerDown : undefined}
+              onContextMenu={(e) => {
+                e.preventDefault()
+                setHeaderMenu({ x: e.clientX, y: e.clientY })
+              }}
+            >
+              <div className="zn-chat-header-main">
+                {showFloatingGrip && (
+                  <HoverCard
+                    content={
+                      <HoverCardContent
+                        title={isEnLocale ? 'Drag window' : '拖拽浮窗'}
+                        icon={<Glyph name="grip-vertical" size={12} />}
+                        badge="DRAG"
+                        actionHint={isEnLocale ? 'Double-click to reset' : '双击复位位置与宽度'}
+                      />
+                    }
+                  >
+                    <button
+                      type="button"
+                      data-side-grip=""
+                      aria-label={isEnLocale ? 'Drag window' : '拖拽浮窗'}
+                      className="zn-side-grip"
+                      onDoubleClick={sideHeader.dragProps?.onDoubleClick}
+                    >
+                      <Glyph name="grip-vertical" size={14} />
+                    </button>
+                  </HoverCard>
+                )}
+                <SessionIcon sessionKey={c.key} fallback={displaySession} />
+                <SessionTitle channel={c} session={displaySession} readonly={isHistoricalView} />
+                <SideSessionSwitcher
+                  sessions={sideHeader.sessions}
+                  activeKey={c.key}
+                  onSelect={sideHeader.onSelectSession}
+                />
+                {isHistoricalView && (
+                  <span
+                    className="zn-merged-hist-badge rounded border border-amber-500/35 bg-amber-500/15 px-1 font-mono text-[10px] leading-4 text-amber-800 dark:text-amber-300"
+                    data-tone="warn"
+                  >
+                    G{currentGen}
+                  </span>
+                )}
+                <span className="zn-merged-wide">
+                  <GenerationHeaderMenu
+                    endpoint={c.url}
+                    leafSaveId={v.session?.leaf_save_id}
+                    currentGeneration={currentGen}
+                    totalGenerations={totalGens}
+                    viewingSaveId={viewingGenSaveId}
+                    onSelect={(saveId) => selectSessionGeneration(c.key, saveId)}
+                  />
                 </span>
-                {v.refreshing ? tr('sessions.refreshing') : tr('nav.refresh')}
-              </button>
-              {hasTree && (
-                <button
-                  type="button"
-                  className="zn-chat-header-btn"
-                  aria-expanded={roster}
-                  onClick={() => toggleRoster(c.key)}
+                {headerRoleLabel && (
+                  <span className="zn-chat-chip zn-merged-wide" data-header-role>
+                    {headerRoleLabel}
+                  </span>
+                )}
+                {worktreeBadge && (
+                  <span className="zn-merged-mid">
+                    <WorktreeBadge badge={worktreeBadge} />
+                  </span>
+                )}
+                {displaySession && (
+                  <span className="zn-merged-wide">
+                    <SourceBadge session={displaySession} header />
+                  </span>
+                )}
+                <HoverCard
+                  content={
+                    <HoverCardContent
+                      title={effectiveStateLabel}
+                      badge={totalGens >= 2 || isHistoricalView ? `G${currentGen}/${totalGens}` : undefined}
+                      rows={statusRows}
+                      readOnly={isHistoricalView}
+                    />
+                  }
                 >
-                  {meeting ? tr('sessions.members') : tr('sessions.childSessions')}
-                </button>
-              )}
-              {!side && (
-                <>
+                  <span
+                    className="zn-merged-status-pill"
+                    data-tone={effectiveState}
+                    role="status"
+                    tabIndex={0}
+                    aria-label={effectiveStateLabel}
+                  >
+                    <span className="zn-chat-status-dot" aria-hidden="true" />
+                    <span className="zn-merged-wide">{effectiveStateLabel}</span>
+                  </span>
+                </HoverCard>
+                {sessionCopyPayload && (
+                  <HoverCard
+                    content={
+                      <HoverCardContent
+                        title={copiedId ? (isEnLocale ? 'Copied' : '已复制') : tr('sessions.copySessionId')}
+                        icon={
+                          copiedId ? (
+                            <CheckIcon width={12} height={12} aria-hidden="true" />
+                          ) : (
+                            <CopyIcon width={12} height={12} aria-hidden="true" />
+                          )
+                        }
+                        rows={[[isEnLocale ? 'ID' : '标识', sessionCopyPayload]]}
+                      />
+                    }
+                  >
+                    <button
+                      type="button"
+                      data-copy-session-id=""
+                      className="zn-merged-btn"
+                      aria-label={tr('sessions.copySessionId')}
+                      onClick={handleCopySessionId}
+                    >
+                      {copiedId ? (
+                        <CheckIcon width={13} height={13} aria-hidden="true" />
+                      ) : (
+                        <CopyIcon width={13} height={13} aria-hidden="true" />
+                      )}
+                    </button>
+                  </HoverCard>
+                )}
+              </div>
+              <div className="zn-chat-header-controls">
+                <HoverCard
+                  className="zn-merged-refresh"
+                  content={
+                    <HoverCardContent
+                      title={v.refreshing ? tr('sessions.refreshing') : tr('nav.refresh')}
+                      icon={<Glyph name="refresh" size={12} />}
+                      rows={[[tr('sessions.syncSessionStatus'), 'c.refresh()']]}
+                    />
+                  }
+                >
+                  <button
+                    type="button"
+                    className="zn-merged-btn disabled:opacity-60"
+                    aria-label={tr('sessions.refreshSessionStatus')}
+                    aria-busy={v.refreshing}
+                    disabled={v.refreshing || v.sending}
+                    onClick={() => void c.refresh()}
+                  >
+                    <span aria-hidden="true" className={v.refreshing ? 'motion-safe:animate-spin' : undefined}>
+                      <Glyph name="refresh" size={13} />
+                    </span>
+                  </button>
+                </HoverCard>
+                {hasTree && (
+                  <HoverCard
+                    content={
+                      <HoverCardContent
+                        title={meeting ? tr('sessions.members') : tr('sessions.childSessions')}
+                        icon={<Glyph name="users" size={12} />}
+                      />
+                    }
+                  >
+                    <button
+                      type="button"
+                      className={`zn-merged-btn zn-merged-outlined ${roster ? 'zn-merged-btn-active' : ''}`}
+                      aria-label={meeting ? tr('sessions.members') : tr('sessions.childSessions')}
+                      aria-expanded={roster}
+                      onClick={() => toggleRoster(c.key)}
+                    >
+                      <Glyph name="users" size={13} />
+                    </button>
+                  </HoverCard>
+                )}
+                <HoverCard
+                  className="zn-merged-wide"
+                  content={
+                    <HoverCardContent
+                      title={tr('sessions.chatWidth0SwitchTo1', { 0: widthInfo.label, 1: nextWidthLabel })}
+                      icon={<Glyph name="width-cycle" size={12} />}
+                    />
+                  }
+                >
+                  <button
+                    type="button"
+                    className="zn-merged-btn zn-merged-width-btn zn-merged-outlined"
+                    onClick={chatPrefs.cycleWidthPreset}
+                    aria-label={tr('sessions.chatWidth0SwitchTo12', { 0: widthInfo.label, 1: nextWidthLabel })}
+                  >
+                    <Glyph name="width-cycle" size={13} />
+                    <span>{widthInfo.label}</span>
+                  </button>
+                </HoverCard>
+                <HoverCard
+                  className="zn-merged-wide"
+                  content={<HoverCardContent title={tr('sessions.chatAppearance')} icon={<Glyph name="sliders" size={12} />} />}
+                >
+                  <button
+                    type="button"
+                    className="zn-merged-btn zn-merged-outlined"
+                    onClick={openChatStyleSettings}
+                    aria-label={tr('sessions.chatAppearance')}
+                  >
+                    <Glyph name="sliders" size={13} />
+                  </button>
+                </HoverCard>
+                <HoverCard
+                  className="zn-merged-more"
+                  content={
+                    moreOpen ? null : (
+                      <HoverCardContent
+                        title={isEnLocale ? 'More actions' : '更多操作'}
+                        icon={<Glyph name="more-horizontal" size={12} />}
+                        rows={statusRows}
+                      />
+                    )
+                  }
+                >
+                  <button
+                    ref={moreRef}
+                    type="button"
+                    data-side-more=""
+                    aria-label={isEnLocale ? 'More actions' : '更多操作'}
+                    aria-haspopup="menu"
+                    aria-expanded={moreOpen}
+                    className={`zn-merged-btn ${moreOpen ? 'zn-merged-btn-active' : ''}`}
+                    onClick={toggleMoreMenu}
+                  >
+                    <Glyph name="more-horizontal" size={14} />
+                  </button>
+                </HoverCard>
+                <AnchoredPopover
+                  anchorRef={moreRef}
+                  open={moreOpen}
+                  onClose={() => setMoreOpen(false)}
+                  ariaLabel={isEnLocale ? 'More actions' : '更多操作'}
+                  width={236}
+                  maxHeight={360}
+                  className="flex flex-col overflow-hidden p-1.5"
+                >
+                  <div role="menu" className="flex flex-col gap-0.5 overflow-y-auto text-xs">
+                    {moreHeaderWidth < 400 && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={v.refreshing || v.sending}
+                        onClick={() => {
+                          setMoreOpen(false)
+                          void c.refresh()
+                        }}
+                        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ink-800 hover:bg-paper-200/80 disabled:opacity-50"
+                      >
+                        <Glyph name="refresh" size={13} />
+                        <span>{tr('sessions.refreshSessionStatus')}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreOpen(false)
+                        chatPrefs.cycleWidthPreset()
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ink-800 hover:bg-paper-200/80"
+                    >
+                      <Glyph name="width-cycle" size={13} />
+                      <span className="flex-1">{isEnLocale ? 'Width preset' : '宽度档位'}</span>
+                      <span className="font-mono text-[11px] text-ink-500">{widthInfo.label}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreOpen(false)
+                        openChatStyleSettings()
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ink-800 hover:bg-paper-200/80"
+                    >
+                      <Glyph name="sliders" size={13} />
+                      <span>{tr('sessions.chatAppearance')}</span>
+                    </button>
+                    {sessionCopyPayload && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMoreOpen(false)
+                          void copySessionIdText(sessionCopyPayload)
+                        }}
+                        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ink-800 hover:bg-paper-200/80"
+                      >
+                        <CopyIcon width={13} height={13} aria-hidden="true" />
+                        <span>{tr('sessions.copySessionId')}</span>
+                      </button>
+                    )}
+                    {(totalGens >= 2 || isHistoricalView) && (
+                      <>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={toggleMoreGenerations}
+                          className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ink-800 hover:bg-paper-200/80"
+                        >
+                          <Glyph name="history" size={13} />
+                          <span className="flex-1">{isEnLocale ? 'Generations' : '会话代级'}</span>
+                          <span className="font-mono text-[11px] text-ink-500">{`G${currentGen} / G${totalGens}`}</span>
+                        </button>
+                        {moreGenExpanded && (
+                          <div className="ml-3 flex flex-col gap-0.5 border-l border-paper-300/80 pl-2">
+                            {moreGenList.map((g) => (
+                              <button
+                                key={g.save_id}
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setMoreOpen(false)
+                                  selectSessionGeneration(c.key, g.is_latest ? undefined : g.save_id)
+                                }}
+                                className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-[11px] hover:bg-paper-200/80"
+                              >
+                                <span className="shrink-0 font-mono text-[10px] text-ink-500">G{g.generation}</span>
+                                <span className="min-w-0 flex-1 truncate">{g.title}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </>
+                    )}
+                    <div className="my-1 h-px bg-paper-300/70" />
+                    {headerRoleLabel && (
+                      <div className="flex items-center justify-between gap-2 px-2 py-1 text-[11px] text-ink-500">
+                        <span>{isEnLocale ? 'Role' : '角色'}</span>
+                        <span className="truncate font-mono text-ink-800">{headerRoleLabel}</span>
+                      </div>
+                    )}
+                    {worktreeBadge && (
+                      <div className="flex items-center justify-between gap-2 px-2 py-1 text-[11px] text-ink-500">
+                        <span>{isEnLocale ? 'Branch' : '分支'}</span>
+                        <span className="truncate font-mono text-ink-800">{worktreeBadge.label}</span>
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between gap-2 px-2 py-1 text-[11px] text-ink-500">
+                      <span>{isEnLocale ? 'Status' : '状态'}</span>
+                      <span className="truncate font-mono text-ink-800">{effectiveStateLabel}</span>
+                    </div>
+                  </div>
+                </AnchoredPopover>
+                {!sideHeader.narrow && (
+                  <HoverCard
+                    content={
+                      <HoverCardContent
+                        title={sideHeader.mode === 'overlay' ? tr('sessions.dockRight') : tr('sessions.overlay')}
+                        icon={<Glyph name={sideHeader.mode === 'overlay' ? 'panel-right-dock' : 'pip-float'} size={12} />}
+                      />
+                    }
+                  >
+                    <button
+                      type="button"
+                      data-side-mode-toggle=""
+                      className="zn-merged-btn"
+                      aria-label={sideHeader.mode === 'overlay' ? tr('sessions.dockRight') : tr('sessions.overlay')}
+                      onClick={sideHeader.onToggleMode}
+                    >
+                      <Glyph name={sideHeader.mode === 'overlay' ? 'panel-right-dock' : 'pip-float'} size={14} />
+                    </button>
+                  </HoverCard>
+                )}
+                <HoverCard content={<HoverCardContent title={tr('sessions.moveToMainEditor')} icon={<Glyph name="move-to-main" size={12} />} />}>
+                  <button
+                    type="button"
+                    data-side-move-main=""
+                    className="zn-merged-btn"
+                    aria-label={tr('sessions.moveToMainEditor')}
+                    onClick={sideHeader.onMoveMain}
+                  >
+                    <Glyph name="move-to-main" size={14} />
+                  </button>
+                </HoverCard>
+                <HoverCard content={<HoverCardContent title={tr('sessions.collapse')} icon={<Glyph name="panel-right-collapse" size={12} />} />}>
+                  <button
+                    type="button"
+                    data-side-collapse=""
+                    className="zn-merged-btn"
+                    aria-label={tr('sessions.collapse')}
+                    onClick={sideHeader.onCollapse}
+                  >
+                    <Glyph name="panel-right-collapse" size={14} />
+                  </button>
+                </HoverCard>
+                <span aria-hidden="true" className="zn-merged-sep" />
+                <HoverCard
+                  content={
+                    <HoverCardContent
+                      title={isEnLocale ? 'Close current session' : '关闭当前会话'}
+                      icon={<Glyph name="close" size={12} />}
+                    />
+                  }
+                >
+                  <button
+                    type="button"
+                    data-chat-side-close=""
+                    aria-label={isEnLocale ? 'Close current session' : '关闭当前会话'}
+                    className="zn-merged-btn zn-merged-close"
+                    onClick={sideHeader.onClose}
+                  >
+                    <CloseIcon width={14} height={14} aria-hidden="true" />
+                  </button>
+                </HoverCard>
+              </div>
+            </header>
+          ) : (
+            <header
+              ref={header}
+              className="zn-chat-header"
+              onContextMenu={(e) => {
+                e.preventDefault()
+                setHeaderMenu({ x: e.clientX, y: e.clientY })
+              }}
+            >
+              <div className="zn-chat-header-main">
+                <SessionIcon sessionKey={c.key} fallback={displaySession} />
+                <SessionTitle channel={c} session={displaySession} readonly={isHistoricalView} />
+                <GenerationHeaderMenu
+                  endpoint={c.url}
+                  leafSaveId={v.session?.leaf_save_id}
+                  currentGeneration={currentGen}
+                  totalGenerations={totalGens}
+                  viewingSaveId={viewingGenSaveId}
+                  onSelect={(saveId) => selectSessionGeneration(c.key, saveId)}
+                />
+                {headerRoleLabel && <span className="zn-chat-chip" data-header-role>{headerRoleLabel}</span>}
+                <WorktreeBadge badge={worktreeBadge} />
+                {displaySession && <SourceBadge session={displaySession} header />}
+                <span className="zn-chat-status-pill" data-tone={effectiveState} role="status">
+                  <span className="zn-chat-status-dot" aria-hidden="true" />
+                  <span>{effectiveStateLabel}</span>
+                </span>
+                {sessionCopyPayload && (
+                  <HoverCard
+                    content={
+                      <HoverCardContent
+                        title={copiedId ? (isEnLocale ? 'Copied' : '已复制') : tr('sessions.copySessionId')}
+                        icon={
+                          copiedId ? (
+                            <CheckIcon width={12} height={12} aria-hidden="true" />
+                          ) : (
+                            <CopyIcon width={12} height={12} aria-hidden="true" />
+                          )
+                        }
+                        rows={[[isEnLocale ? 'ID' : '标识', sessionCopyPayload]]}
+                      />
+                    }
+                  >
+                    <button
+                      type="button"
+                      data-copy-session-id=""
+                      className="zn-chat-header-btn zn-chat-header-icon-btn"
+                      aria-label={tr('sessions.copySessionId')}
+                      onClick={handleCopySessionId}
+                    >
+                      {copiedId ? (
+                        <CheckIcon width={13} height={13} aria-hidden="true" />
+                      ) : (
+                        <CopyIcon width={13} height={13} aria-hidden="true" />
+                      )}
+                    </button>
+                  </HoverCard>
+                )}
+              </div>
+              <div className="zn-chat-header-controls">
+                <HoverCard
+                  content={
+                    <HoverCardContent
+                      title={v.refreshing ? tr('sessions.refreshing') : tr('nav.refresh')}
+                      icon={<Glyph name="refresh" size={12} />}
+                      rows={[[tr('sessions.syncSessionStatus'), 'c.refresh()']]}
+                    />
+                  }
+                >
+                  <button
+                    type="button"
+                    className="zn-chat-header-btn zn-chat-header-icon-btn disabled:opacity-60"
+                    aria-label={tr('sessions.refreshSessionStatus')}
+                    aria-busy={v.refreshing}
+                    disabled={v.refreshing || v.sending}
+                    onClick={() => void c.refresh()}
+                  >
+                    <span aria-hidden="true" className={v.refreshing ? 'motion-safe:animate-spin' : undefined}>
+                      <Glyph name="refresh" size={14} />
+                    </span>
+                  </button>
+                </HoverCard>
+                {hasTree && (
+                  <HoverCard
+                    content={
+                      <HoverCardContent
+                        title={meeting ? tr('sessions.members') : tr('sessions.childSessions')}
+                        icon={<Glyph name="users" size={12} />}
+                      />
+                    }
+                  >
+                    <button
+                      type="button"
+                      className={`zn-chat-header-btn zn-chat-header-icon-btn ${roster ? 'border-accent/45 text-accent' : ''}`}
+                      aria-label={meeting ? tr('sessions.members') : tr('sessions.childSessions')}
+                      aria-expanded={roster}
+                      onClick={() => toggleRoster(c.key)}
+                    >
+                      <Glyph name="users" size={14} />
+                    </button>
+                  </HoverCard>
+                )}
+                {!side && (
+                  <>
+                    <HoverCard content={<HoverCardContent title={tr('sessions.dockRight')} icon={<Glyph name="panel-right-dock" size={12} />} />}>
+                      <button
+                        type="button"
+                        className="zn-chat-header-btn zn-chat-header-icon-btn"
+                        aria-label={tr('sessions.dockRight')}
+                        onClick={() => void moveSide(c.key, 'dock')}
+                      >
+                        <Glyph name="panel-right-dock" size={14} />
+                      </button>
+                    </HoverCard>
+                    <HoverCard content={<HoverCardContent title={tr('sessions.overlay')} icon={<Glyph name="pip-float" size={12} />} />}>
+                      <button
+                        type="button"
+                        className="zn-chat-header-btn zn-chat-header-icon-btn"
+                        aria-label={tr('sessions.overlay')}
+                        onClick={() => void moveSide(c.key, 'overlay')}
+                      >
+                        <Glyph name="pip-float" size={14} />
+                      </button>
+                    </HoverCard>
+                  </>
+                )}
+                <HoverCard
+                  content={
+                    <HoverCardContent
+                      title={tr('sessions.chatWidth0SwitchTo1', { 0: widthInfo.label, 1: nextWidthLabel })}
+                      icon={<Glyph name="width-cycle" size={12} />}
+                    />
+                  }
+                >
                   <button
                     type="button"
                     className="zn-chat-header-btn"
-                    onClick={() => void moveSide(c.key, 'dock')}
+                    onClick={chatPrefs.cycleWidthPreset}
+                    aria-label={tr('sessions.chatWidth0SwitchTo12', { 0: widthInfo.label, 1: nextWidthLabel })}
                   >
-                    {tr('sessions.dockRight')}
+                    <Glyph name="width-cycle" size={13} />
+                    <span>{widthInfo.label}</span>
                   </button>
+                </HoverCard>
+                <HoverCard content={<HoverCardContent title={tr('sessions.chatAppearance')} icon={<Glyph name="sliders" size={12} />} />}>
                   <button
                     type="button"
-                    className="zn-chat-header-btn"
-                    onClick={() => void moveSide(c.key, 'overlay')}
+                    className="zn-chat-header-btn zn-chat-header-icon-btn"
+                    onClick={openChatStyleSettings}
+                    aria-label={tr('sessions.chatAppearance')}
                   >
-                    {tr('sessions.overlay')}
+                    <Glyph name="sliders" size={14} />
                   </button>
-                </>
-              )}
-              <button
-                type="button"
-                className="zn-chat-header-btn"
-                onClick={chatPrefs.cycleWidthPreset}
-                title={tr('sessions.chatWidth0SwitchTo1', {0: widthInfo.label, 1: nextWidthLabel})}
-                aria-label={tr('sessions.chatWidth0SwitchTo12', {0: widthInfo.label, 1: nextWidthLabel})}
-              >
-                <svg
-                  width="13"
-                  height="13"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M5 5L2 8l3 3M11 5l3 3-3 3M2.5 8h11" />
-                </svg>
-                <span>{widthInfo.label}</span>
-              </button>
-              <button
-                type="button"
-                className="zn-chat-header-btn zn-chat-header-icon-btn"
-                onClick={openChatStyleSettings}
-                title={tr('sessions.chatAppearance')}
-                aria-label={tr('sessions.chatAppearance')}
-              >
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6" />
-                  <circle cx="10" cy="4.5" r="1.5" />
-                  <circle cx="6" cy="11.5" r="1.5" />
-                </svg>
-              </button>
-            </div>
-          </header>
+                </HoverCard>
+              </div>
+            </header>
+          )}
           <div className="relative flex min-h-0 flex-1">
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
               {problem && (
@@ -858,10 +1498,19 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
                   role="alert"
                   className="flex items-center justify-between gap-3 border-b border-paper-300 p-2 text-xs"
                 >
-                  <span className="break-all">{problem}</span>
+                  <span className="inline-flex min-w-0 items-center gap-1.5 break-all">
+                    <Glyph name={v.network === 'disconnected' ? 'wifi-off' : 'alert-circle'} size={13} />
+                    <span>{problem}</span>
+                  </span>
                   {v.network === 'disconnected' && (
-                    <button className="shrink-0 text-accent" disabled={v.refreshing} onClick={() => void c.refresh()}>
-                      {tr('sessions.reconnect')}
+                    <button
+                      type="button"
+                      className="zn-chat-header-btn shrink-0 text-accent"
+                      disabled={v.refreshing}
+                      onClick={() => void c.refresh()}
+                    >
+                      <Glyph name="refresh" size={12} />
+                      <span>{tr('sessions.reconnect')}</span>
                     </button>
                   )}
                 </div>
@@ -870,7 +1519,7 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
                 {/* The absolute transcript also positions the Vim cursor. A relative utility here defeats inset sizing. */}
                 <div ref={scrollRef} className="zn-chat-transcript session-messages overscroll-contain" tabIndex={vimMode ? 0 : undefined}>
                   <div ref={contentRef} className="zn-chat-width py-3">
-                    {v.before != null && (
+                    {(isHistoricalView ? !!snapData?.has_more && snapData.oldest_cycle != null : v.before != null) && (
                       <button
                         className="w-full p-2 text-xs text-accent"
                         disabled={loading}
@@ -879,32 +1528,33 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
                         {tr('sessions.loadEarlierMessages')}
                       </button>
                     )}
-                    {!v.messages.length && !connecting && !v.running && (
+                    {!displayMessages.length && !connecting && (isHistoricalView || !v.running) && (
                       <p className="my-10 text-center text-sm text-ink-500">{tr('sessions.noMessages')}</p>
                     )}
                     <ThreadPrimitive.Messages components={parts} />
-                    {(transcript.running ||
-                      transcript.children.some((ch) => activeChild(ch.status)) ||
-                      activeSeatNodes.length > 0) && (
-                      <RunningActivity
-                        channel={c}
-                        tools={transcript.tools}
-                        children={transcript.children}
-                        stream={transcript.stream}
-                        activeNodes={activeSeatNodes}
-                        onOpenNode={hasTree ? openNodePreview : undefined}
-                      />
-                    )}
-                    {v.preview && (
+                    {!isHistoricalView &&
+                      (transcript.running ||
+                        transcript.children.some((ch) => activeChild(ch.status)) ||
+                        activeSeatNodes.length > 0) && (
+                        <RunningActivity
+                          channel={c}
+                          tools={transcript.tools}
+                          children={transcript.children}
+                          stream={transcript.stream}
+                          activeNodes={activeSeatNodes}
+                          onOpenNode={hasTree ? openNodePreview : undefined}
+                        />
+                      )}
+                    {!isHistoricalView && v.preview && (
                       <section className="zn-session-card">
                         <button onClick={() => c.state.setState({ preview: undefined })}>{tr('sessions.closePreview')}</button>
                         <Media channel={c} asset={v.preview} />
                       </section>
                     )}
-                    {v.ask && canAnswerAsk(v) && (
+                    {!isHistoricalView && v.ask && canAnswerAsk(v) && (
                       <AskCard key={v.ask.requestId} ask={v.ask} channel={c} />
                     )}
-                    {v.form && <ClientForm args={v.form.args} channel={c} />}
+                    {!isHistoricalView && v.form && <ClientForm args={v.form.args} channel={c} />}
                   </div>
                 </div>
                 {!isAtBottom && (
@@ -929,34 +1579,70 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
                       disabled={forkingToPrimary}
                       onClick={() => void forkToPrimary()}
                     >
-                      {forkingToPrimary ? '分叉中…' : '分叉到主工作树继续'}
+                      <Glyph name="git-fork" size={12} />
+                      <span>{forkingToPrimary ? '分叉中…' : '分叉到主工作树继续'}</span>
                     </button>
                   )}
                 </div>
               )}
               {hasComposer && <ComposerDock channel={c} handle={composer} vimMode={vimMode} />}
-              <SessionFooter
-                info={v.info}
-                meeting={meeting}
-                report={c.report}
-                mode={vimMode ? statusMode + (v.running && statusMode.startsWith(tr('sessions.composer'))
-                  ? delivery === 'interrupt' ? (" "+tr('sessions.interrupt')+"") : (" "+tr('sessions.queue2')+"")
-                  : '') : undefined}
-              />
             </div>
             {roster && (
               <SessionTree
                 meeting={meeting}
                 channel={c}
-                seats={v.seats}
+                seats={displaySeats}
+                treeOverride={isHistoricalView ? displayTree : undefined}
                 drawer={drawer}
-                writable={canSend(v) && v.network === 'online'}
+                writable={!isHistoricalView && canSend(v) && v.network === 'online'}
                 insert={(mention) => composer.current?.insert(mention)}
                 previewNodeId={previewNodeId}
                 onSelectPreview={setPreviewNodeId}
               />
             )}
           </div>
+          {isHistoricalView && viewingGenSaveId && (
+            snapData ? (
+              <HistoricalGenerationBar
+                generation={currentGen}
+                totalGenerations={totalGens}
+                saveIdChain={snapData.save_id_chain}
+                currentSaveId={viewingGenSaveId}
+                latestGeneration={liveGen > totalGens ? liveGen : totalGens}
+                onSelect={(saveId) => selectSessionGeneration(c.key, saveId)}
+              />
+            ) : (
+              <div role="status" className="flex w-full shrink-0 items-center justify-between gap-2 border-t border-paper-300/70 p-2 text-xs text-ink-500">
+                <span className="inline-flex items-center gap-1.5">
+                  <Glyph name="history" size={13} />
+                  <span>{genSnap?.loading ? (getLocale() === 'en-US' ? 'Loading historical generation…' : '正在加载历史代级…') : ''}</span>
+                </span>
+                <button
+                  type="button"
+                  className="zn-chat-header-btn"
+                  onClick={() => selectSessionGeneration(c.key, undefined)}
+                >
+                  <Glyph name="arrow-right" size={12} />
+                  <span>{getLocale() === 'en-US' ? 'Return to latest' : '返回最新代'}</span>
+                </button>
+              </div>
+            )
+          )}
+          <SessionFooter
+            sessionKey={c.key}
+            info={displayInfo}
+            meeting={meeting}
+            role={footerRoleId}
+            roleIcon={footerRoleIcon}
+            meetingType={footerMeetingType}
+            meetingIcon={footerMeetingIcon}
+            report={c.report}
+            onInspectRoster={hasTree ? () => { if (!roster) toggleRoster(c.key) } : undefined}
+            onInspectQueue={hasComposer ? () => window.dispatchEvent(new CustomEvent('zen:inspect-queue', { detail: { sessionKey: c.key } })) : undefined}
+            mode={vimMode ? statusMode + (!isHistoricalView && v.running && statusMode.startsWith(tr('sessions.composer'))
+              ? delivery === 'interrupt' ? (" "+tr('sessions.interrupt')+"") : (" "+tr('sessions.queue2')+"")
+              : '') : undefined}
+          />
           {headerMenu && (
             <ContextMenu
               x={headerMenu.x}

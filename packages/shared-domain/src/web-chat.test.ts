@@ -42,7 +42,9 @@ it('models seven tab states separately from worktree occupancy and transport', (
   expect(sessionDot({ execution_state: 'failed' })).toBe('failed')
   expect(sessionDot({ locked_by_local_nvim: true })).toBe('read_only')
   expect(sessionDot({ checkout_available: false, execution_state: 'idle' })).toBe('read_only')
-  expect(sessionGroup({ execution_state: 'waiting_ask' })).toBe('等待拍板')
+  expect(sessionGroup({ execution_state: 'waiting_ask' })).toBe('awaiting_approval')
+  expect(sessionGroup({ execution_state: 'running' })).toBe('running')
+  expect(sessionGroup({ execution_state: 'idle' })).toBe('recent')
 })
 
 it('resolves worktree badges and checkout_unavailable readonly state', () => {

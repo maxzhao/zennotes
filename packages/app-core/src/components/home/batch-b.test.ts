@@ -566,6 +566,50 @@ describe('Batch B (#7 notifications & #1 home dashboard)', () => {
     }
   })
 
+  it('QuickApprovals auto-selects unread tab when pending is empty and unread > 0, and respects manual tab click', async () => {
+    const globalUnread: NotificationItem = {
+      ...failedNotif,
+      notification_id: 'ntf_auto_unread',
+      project_id: '__global__',
+      title: '自动切换未读通知',
+    }
+    mockOverview = makeOverview({
+      needs_you: [],
+      needs_you_count: 0,
+      global_needs_you_count: 0,
+      other_pending_count: 0,
+      unread_notifications: [globalUnread],
+      unread_notifications_count: 1,
+      other_unread_notifications_count: 0,
+    })
+    const fetchMock = vi.mocked(globalThis.fetch)
+    const origImpl = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation(async (input, init) => {
+      const parsed = new URL(String(input), location.origin)
+      if (!init?.method && parsed.pathname.endsWith('/notifications')) {
+        return Response.json({
+          items: [globalUnread],
+          next_cursor: null,
+          unread_count: 1,
+        })
+      }
+      return origImpl(input, init)
+    })
+    const show = vi.fn()
+    await act(async () => {
+      root.render(createElement(QuickApprovals, { show }))
+    })
+    const section = host.querySelector('[data-component="QuickApprovals"]')!
+    expect(section.getAttribute('data-tab')).toBe('unread')
+    expect(host.textContent).toContain('自动切换未读通知')
+
+    const pendingTab = [...host.querySelectorAll('[role="tab"]')].find((b) =>
+      b.textContent?.includes('待处理'),
+    ) as HTMLButtonElement
+    await act(async () => pendingTab.click())
+    expect(section.getAttribute('data-tab')).toBe('pending')
+  })
+
   it('NoticeCard renders all 6 categories with always-visible source links and quick actions', async () => {
     const cards: ApprovalCard[] = [
       {

@@ -1,4 +1,4 @@
-import { t as tr } from '@shared/i18n'
+import { getLocale, t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
 import { clearChatDraft } from './channel'
 import { releaseSide } from './layout'
@@ -9,7 +9,24 @@ import {
   sessionGroup,
   type SessionWorktreeBadge,
 } from '@shared/web-chat'
-import { Generation, SessionIcon, SessionIndicator, WorktreeBadge } from './SessionIndicator'
+import { SessionIcon, SessionIndicator, WorktreeBadge } from './SessionIndicator'
+import {
+  clearSessionGeneration,
+  GenerationChildrenRows,
+  GenerationListToggle,
+  selectSessionGeneration,
+  useActiveGeneration,
+  useCachedGenerationTotal,
+} from './GenerationControls'
+import {
+  hasInspectableSource,
+  resolveSourceMeta,
+  SourceBadge,
+  sourceBadgeLabel,
+  SourceDetailsModal,
+} from './SourceControls'
+import { SCHEDULE_TAB_PATH } from '@shared/schedule'
+import { openExtensionTarget, openNoticeTarget } from '../supervisor/notice-target'
 import { useSummaries, summarizePage, summarize } from './summary'
 import {
   clearSessionLists,
@@ -20,7 +37,7 @@ import {
 } from './session-list'
 import { webWorkspace } from '../../lib/web-workspace'
 import { useCallback, useEffect, useState } from 'react'
-import type { SessionPage, WebSession } from '@zennotes/bridge-contract/web-chat'
+import type { SessionGenerationItem, SessionPage, WebSession } from '@zennotes/bridge-contract/web-chat'
 import { chatTabPath, chatKey } from '@shared/web-chat'
 import { findLeaf, allLeaves } from '../../lib/pane-layout'
 import { confirmApp } from '../../lib/confirm-requests'
@@ -29,11 +46,13 @@ import { Glyph } from '../supervisor/Glyph'
 import { ContextMenu, type ContextMenuItem } from '../ContextMenu'
 import { PlusIcon } from '../icons'
 import { change, enc, post, query, refreshOverview, request, useSupervisor } from '../supervisor/feed'
-import { Modal, openHost, PlaneContext, projectName } from '../supervisor/controls'
+import { openHost, PlaneContext, projectName } from '../supervisor/controls'
 import { minutesNote, roleTag } from '../Meetings'
 import { ThreadForm } from './ThreadForm'
 import { resolveSessionCopyPayload, sessionIdMenuItem } from './session-id'
 import {
+  focus,
+  openChatSessionAt,
   openChatTab,
   forkSession,
   useTreeSelection,
@@ -55,28 +74,35 @@ export function lockedSession(s: WebSession) {
   return busySession(s) || s.locked_by_local_nvim
 }
 export function sourceBadge(s: WebSession) {
-  if (s.origin_kind === 'cron') return tr('sessions.schedule0', {0: s.cron_name || s.cron_job_id || tr('sessions.inspection')})
-  if (s.origin_kind === 'channel') return s.channel === 'wecom' ? tr('sessions.wecom') : 'TG'
-  return ''
+  return sourceBadgeLabel(s)
 }
 export function SessionRow({
   session: s,
+  endpoint,
   owner,
   worktreeBadge,
   active,
+  expanded = false,
+  onToggleExpand,
   open,
   menu,
 }: {
   session: WebSession
+  endpoint?: string
   owner?: string
   worktreeBadge?: SessionWorktreeBadge | null
   active: boolean
+  expanded?: boolean
+  onToggleExpand?: () => void
   open: () => void
   menu: (x: number, y: number) => void
 }) {
   useLiveLocale()
 
   const title = useSessionTitles((state) => state[s.session_key]) || sessionTitle(s)
+  const summaryGen = useSummaries((state) => state[s.session_key]?.handoff_generation) ?? 0
+  const cachedTotal = useCachedGenerationTotal(endpoint || '', s.leaf_save_id)
+  const generation = Math.max(summaryGen, s.handoff_generation ?? 0, 1)
   const meeting = s.session_mode === 'meeting',
     badge = sourceBadge(s)
   const mode = meeting
@@ -91,45 +117,63 @@ export function SessionRow({
         menu(e.clientX, e.clientY)
       }}
     >
-      <button className="min-w-0 flex-1 text-left" onClick={open} aria-current={active ? 'page' : undefined}>
-        <span className="flex items-center gap-2">
-          <SessionIndicator sessionKey={s.session_key} fallback={s} />
-          <span className="truncate font-medium" title={title}>
-            {title}
-            <Generation sessionKey={s.session_key} value={s.handoff_generation} />
-          </span>
-        </span>
-        <span className="mt-1 flex items-center gap-1 text-xs text-ink-500">
-          <span aria-label={meeting ? tr('sessions.meeting') : tr('sessions.chat')} title={meeting ? tr('sessions.meeting') : tr('sessions.chat')}>
-            <SessionIcon fallback={s} sessionKey={s.session_key} />
-          </span>
-          {owner && (
-            <span
-              className="max-w-[50%] shrink-0 truncate rounded bg-paper-200/70 px-1 text-ink-700"
-              title={owner}
-            >
-              {owner}
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <button
+            type="button"
+            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+            onClick={open}
+            aria-current={active ? 'page' : undefined}
+          >
+            <SessionIndicator sessionKey={s.session_key} fallback={s} />
+            <span className="truncate font-medium" title={title}>
+              {title}
             </span>
+          </button>
+          {onToggleExpand && (
+            <GenerationListToggle
+              generation={generation}
+              fallbackTotal={endpoint ? cachedTotal : 0}
+              expanded={expanded}
+              onToggle={onToggleExpand}
+            />
           )}
-          <span className="truncate">{mode}</span>
-          {worktreeBadge && <WorktreeBadge badge={worktreeBadge} compact />}
-          {s.last_run_status === 'failed_attempt' && (
-            <span
-              data-failed-attempt-badge=""
-              className="shrink-0 rounded bg-red-500/15 px-1 text-red-400"
-              title={s.last_error || tr('sessions.failedAttempt')}
-            >
-              {tr('sessions.failedAttempt')}
+        </div>
+        <div className="mt-1 flex min-w-0 items-center gap-1 text-xs text-ink-500">
+          <button
+            type="button"
+            className="flex min-w-0 flex-1 items-center gap-1 text-left"
+            onClick={open}
+            tabIndex={-1}
+          >
+            <span aria-label={meeting ? tr('sessions.meeting') : tr('sessions.chat')} title={meeting ? tr('sessions.meeting') : tr('sessions.chat')}>
+              <SessionIcon fallback={s} sessionKey={s.session_key} />
             </span>
-          )}
-          {badge && (
-            <span className="truncate rounded bg-paper-300/50 px-1" title={badge}>
-              {badge}
-            </span>
-          )}
-        </span>
-      </button>
+            {owner && (
+              <span
+                className="max-w-[50%] shrink-0 truncate rounded bg-paper-200/70 px-1 text-ink-700"
+                title={owner}
+              >
+                {owner}
+              </span>
+            )}
+            <span className="truncate">{mode}</span>
+            {worktreeBadge && <WorktreeBadge badge={worktreeBadge} compact />}
+            {s.last_run_status === 'failed_attempt' && (
+              <span
+                data-failed-attempt-badge=""
+                className="shrink-0 rounded bg-red-500/15 px-1 text-red-400"
+                title={s.last_error || tr('sessions.failedAttempt')}
+              >
+                {tr('sessions.failedAttempt')}
+              </span>
+            )}
+          </button>
+          {badge && <SourceBadge session={s} />}
+        </div>
+      </div>
       <button
+        type="button"
         aria-label={tr('sessions.moreActionsFor0', {0: title})}
         className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-500 [@media(hover:hover)]:hover:bg-paper-200/70 [@media(hover:hover)]:hover:text-ink-900"
         onClick={(e) => {
@@ -261,7 +305,9 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
   }, [q])
   const [popup, menu] = useState<{ s: WebSession; x: number; y: number }>(),
     [edit, rename] = useState<WebSession>(),
-    [binding, inspect] = useState<WebSession>()
+    [binding, inspect] = useState<WebSession>(),
+    [expandedGens, setExpandedGens] = useState<ReadonlySet<string>>(() => new Set())
+  const activeGenerations = useActiveGeneration((s) => s.bySession)
   const [creating, create] = useState(false),
     [busy, setBusy] = useState(false),
     [problem, fail] = useState('')
@@ -290,8 +336,22 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
     }),
   )
   const open = (s: WebSession) => {
+    clearSessionGeneration(s.session_key)
     openChatTab(s.session_key, useSessionTitles.getState()[s.session_key] || sessionTitle(s))
     onNavigate?.()
+  }
+  const openGeneration = (s: WebSession, g: SessionGenerationItem) => {
+    selectSessionGeneration(s.session_key, g.is_latest ? undefined : g.save_id)
+    openChatTab(s.session_key, useSessionTitles.getState()[s.session_key] || sessionTitle(s))
+    onNavigate?.()
+  }
+  const toggleGenExpand = (key: string) => {
+    setExpandedGens((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
   }
   async function perform(fn: () => Promise<unknown>) {
     if (busy || data?.store_quarantined) return
@@ -355,7 +415,6 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
         )
       }
     } else if (channel) {
-      items.push({ label: tr('sessions.channelBindings'), onSelect: () => inspect(s) })
       add(
         tr('sessions.resetSessionContext'),
         async () => {
@@ -372,6 +431,45 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
         },
         lockedSession(s) || isCheckoutUnavailable(s),
       )
+    }
+    const srcMeta = resolveSourceMeta(s)
+    if (hasInspectableSource(s)) {
+      items.push({ label: '查看来源详情', onSelect: () => inspect(s) })
+    }
+    if (srcMeta.kind === 'cron') {
+      items.push({
+        label: '打开定时任务',
+        onSelect: () => {
+          const qs: Record<string, string> = {}
+          if (srcMeta.cronJobId) {
+            qs.job = srcMeta.cronJobId
+            qs.job_id = srcMeta.cronJobId
+          }
+          if (srcMeta.runId) qs.run = srcMeta.runId
+          if (!openExtensionTarget('supervisor-admin', 'cron', Object.keys(qs).length ? qs : undefined)) {
+            focus(SCHEDULE_TAB_PATH)
+          }
+        },
+      })
+    }
+    if (srcMeta.pipelineSlug) {
+      const slug = srcMeta.pipelineSlug
+      const ref = srcMeta.pipelineRef || slug
+      items.push({
+        label: '打开流水线',
+        onSelect: () =>
+          openNoticeTarget(
+            { kind: 'pipeline', ref, query: { slug } },
+            { projectId: s.project_id, data, currentProject: project },
+          ),
+      })
+    }
+    if (srcMeta.sourceSessionKey) {
+      const sourceKey = srcMeta.sourceSessionKey
+      items.push({
+        label: '打开来源会话',
+        onSelect: () => openChatSessionAt(sourceKey, { title: srcMeta.sourceTitle }),
+      })
     }
     if (busySession(s) && s.action_permissions?.can_cancel)
       add(tr('sessions.stopRun'), () => post(endpoint + '/cancel', { mode: 'hard' }))
@@ -477,30 +575,6 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
           />
         </label>
       </div>
-      <div
-        role="group"
-        aria-label={tr('sessions.sessionList')}
-        className="mx-3 mt-3 flex shrink-0 rounded-lg border border-paper-300 p-0.5"
-      >
-        {Object.entries({
-          all: tr('sessions.all'),
-          manual: tr('sessions.manual'),
-          cron: tr('sessions.scheduled'),
-          channel: tr('sessions.channel'),
-        }).map(
-          ([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              aria-pressed={origin === value}
-              onClick={() => choose(value)}
-              className="zn-panel-segment h-8 min-w-0 flex-1 truncate rounded-md px-1 text-sm text-ink-600 [@media(hover:hover)]:hover:bg-paper-200/70 aria-pressed:bg-paper-300/70 aria-pressed:font-medium aria-pressed:text-ink-900"
-            >
-              {label}
-            </button>
-          ),
-        )}
-      </div>
       {global && (
         <label className="mx-3 mt-2 flex shrink-0 items-center justify-between gap-2 text-xs text-ink-500">
           <span>{tr('sessions.scope')}</span>
@@ -565,17 +639,32 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
         </div>
       )}
       <>
-          <div className="mx-3 mt-2 flex shrink-0 items-center justify-between px-0.5 text-xs text-ink-500">
-            <select
-              className="bg-transparent text-ink-600 outline-none hover:text-ink-900"
-              aria-label={tr('sessions.archiveStatus')}
-              value={archived ? '1' : '0'}
-              onChange={(e) => archive(e.target.value === '1')}
-            >
-              <option value="0">{tr('sessions.active')}</option>
-              <option value="1">{tr('sessions.archived')}</option>
-            </select>
-            <span>{page && tr('sessions.0Sessions', {0: page.total_count ?? page.items.length})}</span>
+          <div className="mx-3 mt-2 flex shrink-0 items-center justify-between gap-2 px-0.5 text-xs text-ink-500">
+            <div className="flex min-w-0 items-center gap-2">
+              <select
+                className="bg-transparent text-ink-600 outline-none hover:text-ink-900"
+                aria-label={tr('sessions.archiveStatus')}
+                value={archived ? '1' : '0'}
+                onChange={(e) => archive(e.target.value === '1')}
+              >
+                <option value="0">{tr('sessions.active')}</option>
+                <option value="1">{tr('sessions.archived')}</option>
+              </select>
+              <select
+                className="min-w-0 rounded border border-paper-300/80 bg-transparent px-1.5 py-0.5 text-ink-600 outline-none hover:text-ink-900 focus:border-accent"
+                aria-label={getLocale() === 'en-US' ? 'Origin filter' : '来源筛选'}
+                value={origin}
+                onChange={(e) => choose(e.target.value)}
+              >
+                <option value="all">{`${getLocale() === 'en-US' ? 'Origin' : '来源'}: ${tr('sessions.all')}`}</option>
+                <option value="manual">{tr('sessions.manual')}</option>
+                <option value="cron">{tr('sessions.scheduled')}</option>
+                <option value="channel">{tr('sessions.channel')}</option>
+                <option value="pipeline">{getLocale() === 'en-US' ? 'Pipeline' : '流水线'}</option>
+                <option value="derived">{getLocale() === 'en-US' ? 'Derived' : '衍生'}</option>
+              </select>
+            </div>
+            <span className="shrink-0">{page && tr('sessions.0Sessions', {0: page.total_count ?? page.items.length})}</span>
           </div>
           {message && (
             <p role="alert" className="mx-3 mt-1 break-words rounded-lg px-2 py-1.5 text-xs text-red-500">
@@ -586,12 +675,18 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
             className="zn-sidebar-scroll mt-2 min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3"
             style={{ scrollbarGutter: 'stable' }}
           >
-            {[tr('sessions.running'), tr('nav.awaitingApproval'), tr('sessions.recentSessions')].map((group) => {
-              const rows = sessions.filter((s) => sessionGroup(s) === group)
+            {(
+              [
+                ['running', tr('sessions.running')],
+                ['awaiting_approval', tr('nav.awaitingApproval')],
+                ['recent', tr('sessions.recentSessions')],
+              ] as const
+            ).map(([groupKey, groupLabel]) => {
+              const rows = sessions.filter((s) => sessionGroup(s) === groupKey)
               if (!rows.length) return null
               return (
-                <section key={group} aria-label={group}>
-                  <h3 className="px-2 pb-1 pt-2 text-xs font-medium text-ink-500">{group}</h3>
+                <section key={groupKey} aria-label={groupLabel}>
+                  <h3 className="px-2 pb-1 pt-2 text-xs font-medium text-ink-500">{groupLabel}</h3>
                   {rows.map((s) =>
                     s.session_key === edit?.session_key ? (
                       <input
@@ -628,22 +723,37 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
                           (allTrees || showUnavailable || rawBadge.removed || isCheckoutUnavailable(s))
                             ? rawBadge
                             : null
+                        const isExpanded = expandedGens.has(s.session_key)
+                        const sessionEndpoint = base + '/sessions/' + enc(s.session_key)
                         return (
-                          <SessionRow
-                            key={s.session_key}
-                            session={s}
-                            owner={
-                              global && scopeFilter !== 'global'
-                                ? data
-                                  ? projectName(data, s.project_id)
-                                  : s.project_id
-                                : undefined
-                            }
-                            worktreeBadge={rowBadge}
-                            active={active === s.session_key}
-                            open={() => open(s)}
-                            menu={(x, y) => menu({ s, x, y })}
-                          />
+                          <div key={s.session_key}>
+                            <SessionRow
+                              session={s}
+                              endpoint={sessionEndpoint}
+                              owner={
+                                global && scopeFilter !== 'global'
+                                  ? data
+                                    ? projectName(data, s.project_id)
+                                    : s.project_id
+                                  : undefined
+                              }
+                              worktreeBadge={rowBadge}
+                              active={active === s.session_key && !activeGenerations[s.session_key]}
+                              expanded={isExpanded}
+                              onToggleExpand={() => toggleGenExpand(s.session_key)}
+                              open={() => open(s)}
+                              menu={(x, y) => menu({ s, x, y })}
+                            />
+                            {isExpanded && (
+                              <GenerationChildrenRows
+                                sessionKey={s.session_key}
+                                endpoint={sessionEndpoint}
+                                leafSaveId={s.leaf_save_id}
+                                activeSaveId={active === s.session_key ? activeGenerations[s.session_key] : undefined}
+                                onOpenGeneration={(g) => openGeneration(s, g)}
+                              />
+                            )}
+                          </div>
                         )
                       })()
                     ),
@@ -690,19 +800,7 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
                 close={() => create(false)}
               />
             )}
-            {binding && (
-              <Modal title={tr('sessions.channelBindings')} close={() => inspect(undefined)}>
-                <p>{binding.channel}</p>
-                <p>
-                  {binding.protected
-                    ? tr('sessions.bindingProtectionActive')
-                    : tr('sessions.bindingProtectionNone')}
-                </p>
-                <pre className="whitespace-pre-wrap break-words">
-                  {JSON.stringify(binding.external_ref, null, 2)}
-                </pre>
-              </Modal>
-            )}
+            {binding && <SourceDetailsModal session={binding} onClose={() => inspect(undefined)} />}
           </div>
         </PlaneContext.Provider>
       )}

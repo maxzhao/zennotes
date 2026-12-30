@@ -4,6 +4,8 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type MutableRefObj
 import { create } from 'zustand'
 import { useStore as useZustandStore } from 'zustand'
 import { useChatDisplayPrefs } from './chat-display-prefs'
+import { Glyph } from '../supervisor/Glyph'
+import { HoverCard, HoverCardContent } from '../ui/HoverCard'
 import { Composer, StopControls, type ComposerHandle } from './Composer'
 import type { SessionChannel } from './channel'
 
@@ -56,14 +58,34 @@ export function QueuedMessagesBar({ channel }: { channel: SessionChannel }) {
   const removingIds = useZustandStore(channel.state, (s) => s.removingQueueIds)
   const online = useZustandStore(channel.state, (s) => s.network === 'online')
   const [expanded, setExpanded] = useState(false)
+  const barRef = useRef<HTMLElement>(null)
   useEffect(() => {
     if (items.length <= QUEUE_COLLAPSE_THRESHOLD) setExpanded(false)
   }, [items.length])
+  useEffect(() => {
+    const onInspect = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionKey?: string }>).detail
+      if (!detail || detail.sessionKey !== channel.key) return
+      setExpanded(true)
+      requestAnimationFrame(() => {
+        const el = barRef.current
+        if (!el) return
+        el.scrollIntoView?.({ block: 'nearest' })
+        el.classList.remove('zn-flash-ring')
+        void el.offsetWidth
+        el.classList.add('zn-flash-ring')
+        el.querySelector<HTMLButtonElement>('button')?.focus?.({ preventScroll: true })
+      })
+    }
+    window.addEventListener('zen:inspect-queue', onInspect)
+    return () => window.removeEventListener('zen:inspect-queue', onInspect)
+  }, [channel.key])
   if (!items.length) return null
   const collapsible = items.length > QUEUE_COLLAPSE_THRESHOLD
   const showRows = !collapsible || expanded
   return (
     <section
+      ref={barRef}
       className="zn-queued-bar"
       aria-label={tr('sessions.queuedMessagesCount', { 0: items.length })}
       data-queued-bar=""
@@ -271,26 +293,47 @@ export function ComposerDock({
         )}
         {collapsed && <StopControls channel={channel} />}
         {!collapsed && height != null && (
-          <button
-            className="p-1"
-            onClick={() => {
-              save(pref + ':height')
-              setHeight(undefined)
-            }}
+          <HoverCard
+            content={
+              <HoverCardContent
+                title={tr('sessions.autoHeight')}
+                icon={<Glyph name="rotate-ccw" size={12} />}
+                actionHint={tr('sessions.autoHeight')}
+              />
+            }
           >
-            {tr('sessions.autoHeight')}
-          </button>
+            <button
+              type="button"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-paper-200 hover:text-ink-900"
+              aria-label={tr('sessions.autoHeight')}
+              onClick={() => {
+                save(pref + ':height')
+                setHeight(undefined)
+              }}
+            >
+              <Glyph name="rotate-ccw" size={13} />
+            </button>
+          </HoverCard>
         )}
-        <button
-          type="button"
-          className="rounded-md px-2 py-1.5 hover:bg-paper-200"
-          aria-label={collapsed ? tr('sessions.expandComposer') : tr('sessions.collapseComposer')}
-          aria-controls={inputId}
-          aria-expanded={!collapsed}
-          onClick={toggle}
+        <HoverCard
+          content={
+            <HoverCardContent
+              title={collapsed ? tr('sessions.expandComposer') : tr('sessions.collapseComposer')}
+              icon={<Glyph name={collapsed ? 'panel-bottom-open' : 'panel-bottom-close'} size={12} />}
+            />
+          }
         >
-          {collapsed ? tr('sessions.expandComposer') : tr('sessions.collapseComposer')}
-        </button>
+          <button
+            type="button"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-paper-200 hover:text-ink-900"
+            aria-label={collapsed ? tr('sessions.expandComposer') : tr('sessions.collapseComposer')}
+            aria-controls={inputId}
+            aria-expanded={!collapsed}
+            onClick={toggle}
+          >
+            <Glyph name={collapsed ? 'panel-bottom-open' : 'panel-bottom-close'} size={14} />
+          </button>
+        </HoverCard>
       </div>
       <div
         ref={container}

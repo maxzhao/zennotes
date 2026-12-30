@@ -372,7 +372,7 @@ it('renders worktree badge in SessionTab and forks removed checkout session to p
   }
 })
 
-it('appends worktree label to ChatSide selector when project has multiple or removed checkouts', async () => {
+it('shows worktree label in ChatSide switcher popover when project has multiple or removed checkouts', async () => {
   const project = makeProject([mainCheckout, subCheckout])
   vi.spyOn(feed, 'useSupervisor').mockReturnValue({
     global: false,
@@ -405,18 +405,36 @@ it('appends worktree label to ChatSide selector when project has multiple or rem
         checkout_available: true,
         is_primary_checkout: false,
       },
+      {
+        session_key: 'web:chat:other',
+        title: '另一会话',
+        project_id: 'alpha',
+        checkout: '/alpha',
+        checkout_branch: 'main',
+        checkout_available: true,
+        is_primary_checkout: true,
+      },
     ],
   })
   useSummaries.setState(parsed.summaries)
-  useChatLayout.setState({ sides: { 'web:chat:side': 'dock' }, visible: 'web:chat:side' })
+  useChatLayout.setState({
+    sides: { 'web:chat:side': 'dock', 'web:chat:other': 'dock' },
+    visible: 'web:chat:side',
+  })
 
   const root = createRoot(host)
   try {
     await act(async () => {
       root.render(createElement(ChatSide))
     })
-    const option = host.querySelector('select option')
-    expect(option?.textContent).toBe('侧栏会话 [feat/wt]')
+    expect(host.querySelector('select')).toBeNull()
+    const switcher = host.querySelector<HTMLButtonElement>('[data-side-switcher]')
+    expect(switcher).not.toBeNull()
+    act(() => switcher!.click())
+    const option = document.body.querySelector<HTMLElement>('[data-side-session-option="web:chat:side"]')
+    expect(option).not.toBeNull()
+    expect(option?.textContent).toContain('侧栏会话')
+    expect(option?.querySelector('[data-worktree-badge]')?.textContent).toBe('feat/wt')
   } finally {
     act(() => root.unmount())
   }

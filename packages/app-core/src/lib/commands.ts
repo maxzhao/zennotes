@@ -36,6 +36,7 @@ import { canManageWorkflows } from './workflow-workspace'
 import { toggleCheckbox } from './cm-toggle-checkbox'
 import { isProjectTerminalSupported, useProjectTerminal } from './project-terminal-state'
 import { toggleWorktreeBar } from '../components/WorktreeSwitcher'
+import { useActivityBarPrefs } from './activity-bar-prefs'
 import { webWorkspace } from './web-workspace'
 import {
   harperAddWordAtCursor,
@@ -2440,6 +2441,15 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     keywords: 'worktree bar header collapse global status 工作树 全局状态栏 顶栏 折叠 隐藏 显示',
     when: () => window.zen?.getAppInfo?.().runtime === 'web',
     run: () => toggleWorktreeBar(),
+  })
+
+  cmds.push({
+    id: 'app.activityBar',
+    title: '显示/隐藏菜单栏',
+    category: tr('editor.view'),
+    shortcut: shortcut('global.toggleActivityBar'),
+    keywords: 'activity bar nav dock collapse hide show 菜单栏 活动栏 停靠 隐藏 显示 折叠',
+    run: () => useActivityBarPrefs.getState().toggleHidden(),
   })
 
   // Filter out commands whose `when` guard rejects them.

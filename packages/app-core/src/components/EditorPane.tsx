@@ -11,6 +11,13 @@ import { disconnectTerminalSession } from '../lib/terminal-session-pool'
 import { absoluteVaultPath, copyMenuItem } from '../lib/copy-item'
 import { toProjectRelativePath } from '../lib/vault-layout'
 import { usePaneTranslation } from '../lib/maxa-panels'
+import {
+  useActivityBarBadges,
+  useActivityBarPeek,
+  useActivityBarPrefs,
+} from '../lib/activity-bar-prefs'
+import { Glyph } from './supervisor/Glyph'
+import { HoverCard, HoverCardContent } from './ui/HoverCard'
 import { LazyCanvasView as CanvasView } from './CanvasEmbed'
 import { lazy, Suspense } from 'react'
 import { isMermaidPath } from '@shared/ipc'
@@ -1024,11 +1031,90 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
   const chatCollapsed = useChatLayout((s) => s.collapsed)
   const retainedChatKey =
     chatCollapsed && chatSides[chatCollapsed] ? chatCollapsed : Object.keys(chatSides)[0]
+  const activityBarPosition = useActivityBarPrefs((s) => s.position)
+  const activityBarHidden = useActivityBarPrefs((s) => s.hidden)
+  const activityBarBadges = useActivityBarBadges()
+  const showActivityBarRestore = isWeb && !zenMode && activityBarHidden && isTopLeft
   const showWorktreeRestore = isWeb && !zenMode && worktreeBarCollapsed && isTopLeft
   const worktreeBarRestoreLabel =
     webWorkspace.scope === 'global' ? '显示全局状态栏' : '显示工作树栏'
   const showCollapsedChatRestore =
     isWeb && !zenMode && !chatVisible && !!retainedChatKey && isTopLeft
+  const activityBarRestoreIcon =
+    activityBarPosition === 'right'
+      ? 'panel-right-open'
+      : activityBarPosition === 'bottom'
+        ? 'panel-bottom-open'
+        : 'panel-left-open'
+  const activityBarRestoreLabel =
+    activityBarPosition === 'right'
+      ? '显示右侧菜单栏'
+      : activityBarPosition === 'bottom'
+        ? '显示底部菜单栏'
+        : '显示左侧菜单栏'
+  const notifTotal = activityBarBadges.pendingCount + activityBarBadges.unreadCount
+  const hasOtherAlert = activityBarBadges.otherPending || activityBarBadges.otherUnread
+  const activityBarRestoreNode = showActivityBarRestore ? (
+    <HoverCard
+      content={
+        <HoverCardContent
+          title={activityBarRestoreLabel}
+          icon={<Glyph name={activityBarRestoreIcon} size={13} />}
+          rows={[
+            ['待拍板', activityBarBadges.pendingCount],
+            ['未读通知', activityBarBadges.unreadCount],
+            ['跨项目提醒', hasOtherAlert ? '有' : '0'],
+            ['运行会话', activityBarBadges.runningSessions],
+            [
+              activityBarBadges.gitHasConflicts ? 'Git 冲突' : 'Git 变更',
+              activityBarBadges.gitHasConflicts ? '有' : activityBarBadges.gitTotalCount,
+            ],
+          ]}
+          actionHint="点击恢复常驻"
+        />
+      }
+    >
+      <button
+        type="button"
+        data-activity-bar-restore=""
+        aria-label={activityBarRestoreLabel}
+        className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-accent transition hover:bg-paper-200 hover:text-ink-900"
+        onClick={() => {
+          if (typeof window !== 'undefined' && window.innerWidth < 768) {
+            useActivityBarPeek.getState().setPeeking(true)
+          } else {
+            useActivityBarPrefs.getState().setHidden(false)
+            useActivityBarPeek.getState().setPeeking(false)
+          }
+        }}
+      >
+        <Glyph name={activityBarRestoreIcon} size={14} />
+        {notifTotal > 0 ? (
+          <span
+            data-activity-bar-restore-badge="count"
+            className="pointer-events-none absolute -right-1 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 font-mono text-[9px] font-bold leading-none text-paper-50 ring-2 ring-paper-100"
+          >
+            {notifTotal > 99 ? '99+' : notifTotal}
+          </span>
+        ) : activityBarBadges.gitHasConflicts ? (
+          <span
+            data-activity-bar-restore-badge="danger"
+            className="pointer-events-none absolute right-0 top-0 h-2 w-2 rounded-full bg-red-600 ring-2 ring-paper-100"
+          />
+        ) : hasOtherAlert ? (
+          <span
+            data-activity-bar-restore-badge="warn"
+            className="pointer-events-none absolute right-0 top-0 h-2 w-2 rounded-full bg-accent ring-2 ring-paper-100"
+          />
+        ) : activityBarBadges.runningSessions > 0 ? (
+          <span
+            data-activity-bar-restore-badge="running"
+            className="pointer-events-none absolute right-0 top-0 h-2 w-2 animate-pulse rounded-full bg-emerald-500 ring-2 ring-paper-100"
+          />
+        ) : null}
+      </button>
+    </HoverCard>
+  ) : null
   const dragsWindow = useStore(
     (s) =>
       chromeCarriesWindowDrag(s.showWindowTitleBar, runtime) && isPaneOnTopEdge(s.paneLayout, paneId)
@@ -4678,11 +4764,12 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
       }}
     >
       <div data-preview-header className="contents">
-      {!hasTabs && (showWorktreeRestore || showCollapsedChatRestore) && (
+      {!hasTabs && (showActivityBarRestore || showWorktreeRestore || showCollapsedChatRestore) && (
         <div
           data-inline-restore-strip=""
           className="glass-header flex shrink-0 items-center gap-1 border-b border-paper-300/70 px-2 py-1"
         >
+          {activityBarRestoreNode}
           {showWorktreeRestore && (
             <button
               type="button"
@@ -4693,22 +4780,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-accent transition hover:bg-paper-200 hover:text-ink-900"
               onClick={() => setWorktreeBarCollapsed(false)}
             >
-              <svg
-                aria-hidden="true"
-                width="14"
-                height="14"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <circle cx="4.5" cy="3.5" r="1.5" />
-                <circle cx="4.5" cy="12.5" r="1.5" />
-                <circle cx="11.5" cy="5.5" r="1.5" />
-                <path d="M4.5 5v6M11.5 7c0 2.5-3 2.5-7 3.5" />
-              </svg>
+              <Glyph name="git-branch" size={14} />
             </button>
           )}
           {showCollapsedChatRestore && retainedChatKey && (
@@ -4729,6 +4801,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
       {hasTabs && (
         <div className={tabStripHeaderClass}>
           <div className="flex shrink-0 items-center gap-0.5 self-center">
+            {activityBarRestoreNode}
             {showWorktreeRestore && (
               <button
                 type="button"
@@ -4739,22 +4812,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
                 className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-accent transition hover:bg-paper-200 hover:text-ink-900"
                 onClick={() => setWorktreeBarCollapsed(false)}
               >
-                <svg
-                  aria-hidden="true"
-                  width="14"
-                  height="14"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <circle cx="4.5" cy="3.5" r="1.5" />
-                  <circle cx="4.5" cy="12.5" r="1.5" />
-                  <circle cx="11.5" cy="5.5" r="1.5" />
-                  <path d="M4.5 5v6M11.5 7c0 2.5-3 2.5-7 3.5" />
-                </svg>
+                <Glyph name="git-branch" size={14} />
               </button>
             )}
             {showCollapsedChatRestore && retainedChatKey && (

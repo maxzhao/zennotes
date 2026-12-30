@@ -11,6 +11,7 @@ import { isChatTabPath } from '@shared/web-chat'
 import { SessionsPanel } from './sessions/SessionsPanel'
 import { ChatSide } from './sessions/ChatSide'
 import { ActivityBar } from './ActivityBar'
+import { activityBarThickness, useActivityBarPrefs } from '../lib/activity-bar-prefs'
 const SettingsModal = lazy(() =>
   import('./SettingsModal').then((module) => ({ default: module.SettingsModal })),
 )
@@ -169,6 +170,13 @@ function DirectoryWorkspace(): JSX.Element {
   const themeId = useStore((s) => s.themeId)
   const themeFamily = useStore((s) => s.themeFamily)
   const themeMode = useStore((s) => s.themeMode)
+  const barStyle = useActivityBarPrefs((s) => s.style)
+  const barSize = useActivityBarPrefs((s) => s.size)
+  const barPosition = useActivityBarPrefs((s) => s.position)
+  const barHidden = useActivityBarPrefs((s) => s.hidden)
+  const barPx = activityBarThickness(barSize, barStyle, barPosition)
+  const sideOffset = zenMode || barHidden || barPosition === 'bottom' ? '0px' : `${barPx}px`
+  const bottomOffset = zenMode || barHidden || barPosition !== 'bottom' ? '0px' : `${barPx}px`
 
   useEffect(() => {
     const media = matchMedia('(prefers-color-scheme: dark)')
@@ -192,49 +200,82 @@ function DirectoryWorkspace(): JSX.Element {
     else if (!allLeaves(layout).some((leaf) => leaf.tabs.length)) setShowProjects(true)
     useStore.getState().persistWorkspace()
   }, [layout, activePaneId, activePath])
+  const drawerBackdropStyle =
+    barPosition === 'right'
+      ? { left: 0, right: sideOffset, top: 0, bottom: bottomOffset }
+      : { left: sideOffset, right: 0, top: 0, bottom: bottomOffset }
+  const drawerStyle =
+    barPosition === 'right'
+      ? { right: sideOffset, top: 0, bottom: bottomOffset, width: `min(312px, calc(100vw - ${sideOffset}))` }
+      : { left: sideOffset, top: 0, bottom: bottomOffset, width: `min(312px, calc(100vw - ${sideOffset}))` }
+
   return (
-    <div className="zn-app-shell flex flex-row bg-paper-100 text-ink-900">
-      <ActivityBar
-        projectName="全局"
-        canOpenProjectMenu={false}
-        openProjectMenu={() => {}}
-        directorySessions={[sessions, showSessions]}
-      />
+    <div
+      className="zn-app-shell flex flex-col bg-paper-100 text-ink-900"
+      data-activity-bar-position={barPosition}
+    >
+      <div
+        className="zn-workspace-grid"
+        data-activity-bar-position={barPosition}
+        style={
+          {
+            '--zn-activity-bar-offset': sideOffset,
+            '--zn-activity-bar-bottom-offset': bottomOffset,
+          } as React.CSSProperties
+        }
+      >
+        {!zenMode && (
+          <ActivityBar
+            projectName="全局"
+            canOpenProjectMenu={false}
+            openProjectMenu={() => {}}
+            directorySessions={[sessions, showSessions]}
+          />
+        )}
+        {sessions && (
+          <>
+            <button
+              aria-label={tr('nav.closeSessionList')}
+              onClick={() => showSessions(false)}
+              className="absolute z-20 bg-black/50 lg:hidden"
+              style={drawerBackdropStyle}
+            />
+            <aside
+              data-zen-sidebar
+              tabIndex={-1}
+              className="zn-knowledge-panel glass-sidebar absolute z-30 flex min-h-0 shrink-0 flex-col pt-3 lg:static lg:!w-[312px]"
+              style={drawerStyle}
+            >
+              <SessionsPanel
+                onNavigate={() => {
+                  setShowProjects(false)
+                  if (matchMedia('(width < 1024px)').matches) showSessions(false)
+                }}
+              />
+            </aside>
+          </>
+        )}
+        <div className="zn-workspace-main relative flex min-h-0 min-w-0 flex-1">
+          <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {!zenMode && (
+              <Suspense fallback={null}>
+                <WorktreeSwitcher />
+              </Suspense>
+            )}
+            <ProjectDirectoryView>
+              <Suspense fallback={<p className="p-6 text-sm text-ink-400">{tr('nav.loadingWorkspace2')}</p>}>
+                <Editor />
+              </Suspense>
+            </ProjectDirectoryView>
+          </main>
+          <ChatSide />
+        </div>
+      </div>
       {settings && (
         <Suspense fallback={null}>
           <SettingsModal />
         </Suspense>
       )}
-      {sessions && (
-        <>
-          <button
-            aria-label={tr('nav.closeSessionList')}
-            onClick={() => showSessions(false)}
-            className="absolute inset-y-0 left-[72px] right-0 z-20 bg-black/50 lg:hidden"
-          />
-          <aside className="zn-knowledge-panel glass-sidebar absolute inset-y-0 left-[72px] z-30 flex min-h-0 w-[min(312px,calc(100vw-72px))] shrink-0 flex-col pt-3 lg:static">
-            <SessionsPanel
-              onNavigate={() => {
-                setShowProjects(false)
-                if (matchMedia('(width < 1024px)').matches) showSessions(false)
-              }}
-            />
-          </aside>
-        </>
-      )}
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {!zenMode && (
-          <Suspense fallback={null}>
-            <WorktreeSwitcher />
-          </Suspense>
-        )}
-        <ProjectDirectoryView>
-          <Suspense fallback={<p className="p-6 text-sm text-ink-400">{tr('nav.loadingWorkspace2')}</p>}>
-            <Editor />
-          </Suspense>
-        </ProjectDirectoryView>
-      </main>
-      <ChatSide />
       <ExtensionRuntime />
       <PromptHost />
       <ConfirmHost />

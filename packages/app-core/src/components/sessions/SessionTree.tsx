@@ -209,6 +209,7 @@ export function SessionTree({
   meeting = true,
   previewNodeId,
   onSelectPreview,
+  treeOverride,
 }: {
   channel: SessionChannel
   seats: MeetingSeat[]
@@ -218,10 +219,12 @@ export function SessionTree({
   meeting?: boolean
   previewNodeId?: string
   onSelectPreview?: (nodeId: string | undefined) => void
+  treeOverride?: SessionTreeNode[]
 }) {
   useLiveLocale()
 
-  const tree = useStore(channel.state, (s) => s.tree)
+  const storeTree = useStore(channel.state, (s) => s.tree)
+  const tree = treeOverride ?? storeTree
   const online = useStore(channel.state, (s) => s.network === 'online')
   const idle = useStore(channel.state, (s) => s.session?.execution_state === 'idle' && !liveExecution(s) && !s.ask)
   const cancel = useStore(channel.state, canCancel)
@@ -413,8 +416,8 @@ export function SessionTree({
           >
             <RoleIcon role={n.role} icon={n.icon} size={16} />
             <span className="min-w-0 flex-1">
-              <span className="flex items-center gap-1">
-                <span className="truncate" title={labelTitle}>
+              <span className="flex min-w-0 items-center gap-1">
+                <span className="truncate" title={labelTitle || label}>
                   {label}
                 </span>
                 <Generation value={n.handoffGeneration} />
@@ -422,7 +425,7 @@ export function SessionTree({
               <span
                 className="block truncate text-ink-500"
                 data-status={n.status}
-                title={showSubagentTitle ? n.title : undefined}
+                title={subtitle}
               >
                 {subtitle}
                 {count > 0 && (" "+tr('sessions.0Running', {0: count})+"")}
@@ -432,7 +435,7 @@ export function SessionTree({
           {copyPayload && (
             <button
               type="button"
-              className="zn-seat-hover-action relative rounded p-1.5 text-ink-500 hover:bg-paper-300/70 hover:text-ink-900"
+              className="zn-seat-hover-action rounded p-1.5 text-ink-500 hover:bg-paper-300/70 hover:text-ink-900"
               aria-label={`${tr('sessions.copySessionId')} ${label}`}
               title={`${tr('sessions.copySessionId')}: ${copyPayload}`}
               onClick={(e) => {

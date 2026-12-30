@@ -1,5 +1,6 @@
 import { ProjectDirectoryView } from './components/ProjectDirectory'
 import { useKnowledgePanelLayout } from './lib/knowledge-panel'
+import { activityBarThickness, useActivityBarPrefs } from './lib/activity-bar-prefs'
 import { ExtensionRuntime } from './components/ExtensionHost'
 import { ProjectIdentity, useHostProject } from './components/WorkspaceIdentity'
 import { webWorkspace } from './lib/web-workspace'
@@ -1124,6 +1125,12 @@ function App(): JSX.Element {
         state.toggleSidebar()
         return
       }
+      // ⌥⌘1 — toggle activity bar
+      if (matchesShortcut(e, overrides, 'global.toggleActivityBar')) {
+        e.preventDefault()
+        useActivityBarPrefs.getState().toggleHidden()
+        return
+      }
       // ⌘2 — toggle connections
       if (matchesShortcut(e, overrides, 'global.toggleConnections')) {
         e.preventDefault()
@@ -1376,6 +1383,16 @@ function App(): JSX.Element {
     }
   }, [])
 
+  // Keep all hooks above early returns so vault null -> loaded transitions
+  // never change hook order (React Error #310).
+  const activityBarStyle = useActivityBarPrefs((s) => s.style)
+  const activityBarSize = useActivityBarPrefs((s) => s.size)
+  const activityBarPosition = useActivityBarPrefs((s) => s.position)
+  const activityBarHidden = useActivityBarPrefs((s) => s.hidden)
+  const barPx = activityBarThickness(activityBarSize, activityBarStyle, activityBarPosition)
+  const sideOffset = zenMode || activityBarHidden || activityBarPosition === 'bottom' ? '0px' : `${barPx}px`
+  const bottomOffset = zenMode || activityBarHidden || activityBarPosition !== 'bottom' ? '0px' : `${barPx}px`
+
   // Web always uses this server's vault. Loading/auth errors must not expose
   // the desktop welcome screen or let onboarding obscure the login dialog.
   if (window.zen.getAppInfo().runtime === 'web' &&
@@ -1452,24 +1469,36 @@ function App(): JSX.Element {
     <div
       className="zn-app-shell flex w-screen flex-col bg-paper-100 text-ink-900"
       data-focused-panel={focusedPanel ?? 'none'}
+      data-activity-bar-position={activityBarPosition}
     >
       {projectPage && <ProjectIdentity name={vault.name} project={hostProject} />}
       {!zenMode && <TitleBar />}
       {!zenMode && window.zen.getAppInfo().runtime === 'web' && <Suspense fallback={null}><WorktreeSwitcher /></Suspense>}
-      <div className="relative flex min-h-0 flex-1">
+      <div
+        className="zn-workspace-grid"
+        data-activity-bar-position={activityBarPosition}
+        style={
+          {
+            '--zn-activity-bar-offset': sideOffset,
+            '--zn-activity-bar-bottom-offset': bottomOffset,
+          } as React.CSSProperties
+        }
+      >
         {!zenMode && <Sidebar narrow={narrowNavigation} hostProject={hostProject} />}
-        <ProjectDirectoryView>
-          {!zenMode && noteListOpen && !unifiedSidebar && sidebarPanel === 'knowledge' && <NoteList />}
-          <Suspense fallback={<EditorLoadingFallback />}>
-            <Editor />
-          </Suspense>
-          {showPinnedReferencePane && (
-            <Suspense fallback={null}>
-              <PinnedReferencePane />
+        <div className="zn-workspace-main relative flex min-h-0 min-w-0 flex-1">
+          <ProjectDirectoryView>
+            {!zenMode && noteListOpen && !unifiedSidebar && sidebarPanel === 'knowledge' && <NoteList />}
+            <Suspense fallback={<EditorLoadingFallback />}>
+              <Editor />
             </Suspense>
-          )}
-        </ProjectDirectoryView>
-        {window.zen.getAppInfo().runtime === 'web' && <Suspense fallback={null}><ChatSide /></Suspense>}
+            {showPinnedReferencePane && (
+              <Suspense fallback={null}>
+                <PinnedReferencePane />
+              </Suspense>
+            )}
+          </ProjectDirectoryView>
+          {window.zen.getAppInfo().runtime === 'web' && <Suspense fallback={null}><ChatSide /></Suspense>}
+        </div>
       </div>
       {searchOpen && (
         <Suspense fallback={null}>

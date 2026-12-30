@@ -52,6 +52,7 @@ export const KEYMAP_CATALOG: KeymapCatalogEntry[] = [
   { id: "global.openSettings", group: "global", defaultBinding: "Mod+,", title: "Open settings" },
   { id: "global.openFile", group: "global", defaultBinding: "Mod+O", title: "Open file" },
   { id: "global.toggleSidebar", group: "global", defaultBinding: "Mod+1", title: "Toggle sidebar" },
+  { id: "global.toggleActivityBar", group: "global", defaultBinding: "Alt+Mod+1", title: "Toggle activity bar" },
   { id: "global.toggleConnections", group: "global", defaultBinding: "Mod+2", title: "Toggle connections panel" },
   { id: "global.toggleOutlinePanel", group: "global", defaultBinding: "Mod+3", title: "Toggle outline panel" },
   { id: "global.toggleCommentsPanel", group: "global", defaultBinding: "Shift+Mod+C", title: "Toggle comments panel" },

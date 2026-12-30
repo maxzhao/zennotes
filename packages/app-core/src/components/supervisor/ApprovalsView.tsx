@@ -1,23 +1,46 @@
 import { t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
-import { useState } from 'react'
-import { useApprovalSelection } from '../sessions/navigation'
+import { useEffect, useState } from 'react'
+import { useApprovalSelection, useApprovalSelectionNonce, type ApprovalsCenterTab } from '../sessions/navigation'
+import { askKey, useSettled } from '../sessions/summary'
 import { ServiceScope } from './ServiceScope'
 import { Approvals } from './Approvals'
 import { NotificationsPanel } from './NotificationsPanel'
 import { useSupervisor, refreshOverview } from './feed'
 import { Choices } from './controls'
 
-type CenterTab = 'approvals' | 'unread' | 'all_notifications'
-
 export default function ApprovalsView() {
   useLiveLocale()
 
   const { global, overview } = useSupervisor()
-  const { all, id } = useApprovalSelection()
+  const { all, id, tab: requestedTab } = useApprovalSelection()
+  const nonce = useApprovalSelectionNonce((s) => s.value)
+  const settled = useSettled()
   const [filter, setFilter] = useState('')
-  const [centerTab, setCenterTab] = useState<CenterTab>('approvals')
-  const unreadCount = overview?.unread_notifications_count ?? 0
+  const [userTab, setUserTab] = useState<ApprovalsCenterTab | null>(
+    requestedTab ?? (id ? 'approvals' : null),
+  )
+
+  useEffect(() => {
+    setUserTab(requestedTab ?? (id ? 'approvals' : null))
+  }, [nonce, requestedTab, id])
+
+  const showGlobal = global || all
+  const settledCount = (overview?.needs_you ?? []).filter((c) => settled.has(askKey(c.request_id))).length
+  const pendingItems = (overview?.needs_you ?? []).filter(
+    (c) => c.status === 'pending' && !settled.has(askKey(c.request_id)),
+  )
+  const pendingCount = showGlobal
+    ? overview?.global_needs_you_count != null
+      ? Math.max(pendingItems.length, overview.global_needs_you_count - settledCount)
+      : pendingItems.length
+    : Math.max(0, (overview?.needs_you_count ?? pendingItems.length) - settledCount)
+  const unreadCount = showGlobal
+    ? overview?.global_unread_notifications_count ??
+      (overview?.unread_notifications_count ?? 0) + (overview?.other_unread_notifications_count ?? 0)
+    : overview?.unread_notifications_count ?? 0
+  const centerTab: ApprovalsCenterTab =
+    userTab ?? (pendingCount === 0 && unreadCount > 0 ? 'unread' : 'approvals')
 
   return (
     <section className="sv sv-themed" aria-label={tr('supervisor.approvals')}>
@@ -26,7 +49,10 @@ export default function ApprovalsView() {
           <Choices
             labels={{ project: tr('nav.currentProject'), all: tr('nav.global2') }}
             value={all ? 'all' : 'project'}
-            onChange={(v) => useApprovalSelection.setState({ all: v === 'all', id: '' })}
+            onChange={(v) => {
+              setUserTab(null)
+              useApprovalSelection.setState({ all: v === 'all', id: '', tab: undefined })
+            }}
           />
         )}
         <div
@@ -46,7 +72,7 @@ export default function ApprovalsView() {
               type="button"
               role="tab"
               aria-selected={centerTab === item.id}
-              onClick={() => setCenterTab(item.id)}
+              onClick={() => setUserTab(item.id)}
               style={
                 centerTab === item.id
                   ? { background: 'rgb(var(--z-accent))', color: 'rgb(var(--z-bg))', borderColor: 'transparent' }

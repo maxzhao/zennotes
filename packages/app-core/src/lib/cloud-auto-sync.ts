@@ -956,7 +956,7 @@ function markCloudSyncUnlinked(failure: CloudSyncStatusText = statusText(null)):
 }
 
 function isSyncableVaultChange(event: VaultChangeEvent): boolean {
-  if (event.scope === "resync") return false;
+  if (event.scope === "resync" || event.scope === "git_changed" || event.type === "git_changed") return false;
   return shouldSyncVaultPath(event.path);
 }
 

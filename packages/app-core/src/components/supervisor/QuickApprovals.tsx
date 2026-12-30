@@ -11,18 +11,20 @@ import { ServiceScope } from './ServiceScope'
 
 type PopoverTab = 'pending' | 'unread'
 
+import type { ApprovalsCenterTab } from '../sessions/navigation'
+
 export default function QuickApprovals({
   show,
   onOpenSession,
 }: {
-  show: (id?: string, all?: boolean) => void
+  show: (id?: string, all?: boolean, tab?: ApprovalsCenterTab) => void
   onOpenSession?: () => void
 }) {
   useLiveLocale()
 
   const { base, overview, global } = useSupervisor()
   const settled = useSettled()
-  const [tab, setTab] = useState<PopoverTab>('pending')
+  const [userTab, setUserTab] = useState<PopoverTab | null>(null)
   const [fetchedUnread, setFetchedUnread] = useState<NotificationItem[] | null>(null)
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set())
 
@@ -86,6 +88,7 @@ export default function QuickApprovals({
     : (overview?.other_pending_count ?? 0)
   const otherUnread = overview?.other_unread_notifications_count ?? 0
   const otherCount = otherPending + otherUnread
+  const tab: PopoverTab = userTab ?? (pendingCount === 0 && unreadCount > 0 ? 'unread' : 'pending')
 
   const unreadRefreshKey = (overview?.unread_notifications ?? [])
     .map((n) => `${n.notification_id}:${n.updated_at}`)
@@ -142,7 +145,8 @@ export default function QuickApprovals({
         {otherCount > 0 && (
           <button
             type="button"
-            onClick={() => show('', true)}
+            onClick={() => show('', true, otherPending === 0 && otherUnread > 0 ? 'unread' : undefined)}
+            title={`${otherPending} 待拍板 · ${otherUnread} 未读通知`}
             className="rounded-md border border-paper-400 bg-paper-200 px-2.5 py-1 text-xs font-medium text-ink-800 transition-colors hover:bg-paper-300"
           >
             {tr('supervisor.otherProjects')} {otherCount}
@@ -160,7 +164,7 @@ export default function QuickApprovals({
             type="button"
             role="tab"
             aria-selected={tab === 'pending'}
-            onClick={() => setTab('pending')}
+            onClick={() => setUserTab('pending')}
             className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
               tab === 'pending'
                 ? 'bg-accent font-semibold text-paper-100'
@@ -173,7 +177,7 @@ export default function QuickApprovals({
             type="button"
             role="tab"
             aria-selected={tab === 'unread'}
-            onClick={() => setTab('unread')}
+            onClick={() => setUserTab('unread')}
             className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
               tab === 'unread'
                 ? 'bg-accent font-semibold text-paper-100'

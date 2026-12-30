@@ -14,7 +14,8 @@ import { confirmMoveToTrash } from '../lib/confirm-trash'
 import { promptApp } from '../lib/prompt-requests'
 import { naturalCompare } from '../lib/natural-sort'
 import { ContextMenu, type ContextMenuItem } from './ContextMenu'
-import { DocumentIcon, ImageIcon, PaperclipIcon, SearchIcon, TrashIcon } from './icons'
+import { DocumentIcon, ImageIcon, ListIcon, PaperclipIcon, SearchIcon, SortIcon, TrashIcon } from './icons'
+import { HoverCard, HoverCardContent } from './ui/HoverCard'
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -265,7 +266,17 @@ export function AssetsView(): JSX.Element {
         <PaperclipIcon className="h-4 w-4 shrink-0 text-ink-500" />
         <h2 className="text-sm font-semibold text-ink-900">Assets</h2>
         <span className="shrink-0 text-xs text-ink-500">{page.total}</span>
-        <button className="shrink-0 rounded bg-paper-200 px-2 py-1 text-xs" aria-pressed={grid} onClick={() => setGrid(!grid)}>{grid ? '列表' : '网格'}</button>
+        <HoverCard content={<HoverCardContent title={grid ? '切换列表视图' : '切换网格视图'} />}>
+          <button
+            type="button"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded bg-paper-200 text-ink-700 hover:bg-paper-300"
+            aria-label={grid ? '列表' : '网格'}
+            aria-pressed={grid}
+            onClick={() => setGrid(!grid)}
+          >
+            {grid ? <ListIcon width={14} height={14} /> : <ImageIcon width={14} height={14} />}
+          </button>
+        </HoverCard>
         <div className="ml-auto flex min-w-0 items-center gap-1.5 rounded-md bg-paper-200/60 px-2 py-1">
           <SearchIcon className="h-3.5 w-3.5 text-ink-400" />
           <input
@@ -284,7 +295,16 @@ export function AssetsView(): JSX.Element {
         <select aria-label="排序" value={sort.key} onChange={e => toggleSort(e.target.value as AssetSortKey)} className="ml-auto rounded bg-paper-200 px-1 py-1">
           <option value="modified">修改时间</option><option value="name">名称</option><option value="size">大小</option><option value="type">类型</option><option value="used">引用次数</option>
         </select>
-        <button className="rounded bg-paper-200 px-2 py-1" aria-label="切换排序方向" onClick={() => toggleSort(sort.key)}>{sort.dir === 'asc' ? '升序 ↑' : '降序 ↓'}</button>
+        <HoverCard content={<HoverCardContent title={sort.dir === 'asc' ? '当前升序' : '当前降序'} />}>
+          <button
+            type="button"
+            className="inline-flex h-6 w-6 items-center justify-center rounded bg-paper-200 text-ink-700 hover:bg-paper-300"
+            aria-label="切换排序方向"
+            onClick={() => toggleSort(sort.key)}
+          >
+            <SortIcon width={13} height={13} />
+          </button>
+        </HoverCard>
       </div>
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto">
         {assets.length === 0 ? (

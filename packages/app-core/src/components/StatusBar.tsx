@@ -1,4 +1,4 @@
-import { t as tr } from '@shared/i18n'
+import { getLocale, t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../lib/i18n'
 import { useServerLinks } from '../lib/server-links'
 import { useEffect, useMemo, useState } from "react";
@@ -22,6 +22,8 @@ import {
   useCloudSyncStatusStore,
 } from "../lib/cloud-auto-sync";
 import { requestSettingsTarget } from "../lib/settings-navigation";
+import { Glyph } from "./supervisor/Glyph";
+import { HoverCard, HoverCardContent } from "./ui/HoverCard";
 
 /**
  * Footer strip showing quick stats for the active note: backlinks,
@@ -88,24 +90,77 @@ export function StatusBar({ note }: { note: NoteContent | null }): JSX.Element {
         <CloudSyncStatus separated={note !== null} />
         {note && (
           <>
-            <Stat className="hidden lg:inline">
-              {backlinks} {backlinks === 1 ? "backlink" : "backlinks"}
-            </Stat>
-            <Stat className="hidden lg:inline">
-              {words.toLocaleString()} {words === 1 ? "word" : "words"}
-            </Stat>
-            <Stat className="hidden lg:inline">
-              {characters.toLocaleString()} {tr('editor.characters')}
-            </Stat>
-            <Stat className="hidden lg:inline">{minutes} {tr('editor.minRead')}</Stat>
+            <HoverCard
+              className="hidden lg:inline-flex"
+              content={
+                <HoverCardContent
+                  title={getLocale() === 'en-US' ? 'Backlinks' : '反向链接'}
+                  icon={<Glyph name="link" size={12} />}
+                  rows={[[getLocale() === 'en-US' ? 'Backlinks' : '引用笔记', `${backlinks}`]]}
+                  readOnly
+                />
+              }
+            >
+              <Stat className="inline-flex items-center gap-1" tabIndex={0}>
+                <Glyph name="link" size={12} />
+                <span>{backlinks}</span>
+              </Stat>
+            </HoverCard>
+            <HoverCard
+              className="hidden lg:inline-flex"
+              content={
+                <HoverCardContent
+                  title={getLocale() === 'en-US' ? 'Word Count' : '字数统计'}
+                  icon={<Glyph name="align-left" size={12} />}
+                  rows={[
+                    [getLocale() === 'en-US' ? (words === 1 ? 'Word' : 'Words') : '词数', words.toLocaleString()],
+                    [tr('editor.characters'), characters.toLocaleString()],
+                  ]}
+                  readOnly
+                />
+              }
+            >
+              <Stat className="inline-flex items-center gap-1" tabIndex={0}>
+                <Glyph name="align-left" size={12} />
+                <span>{words.toLocaleString()}</span>
+              </Stat>
+            </HoverCard>
+            <HoverCard
+              className="hidden lg:inline-flex"
+              content={
+                <HoverCardContent
+                  title={getLocale() === 'en-US' ? 'Reading Time' : '阅读时长'}
+                  icon={<Glyph name="clock" size={12} />}
+                  rows={[[getLocale() === 'en-US' ? 'Est.' : '预计', `${minutes} ${tr('editor.minRead')}`]]}
+                  readOnly
+                />
+              }
+            >
+              <Stat className="inline-flex items-center gap-1" tabIndex={0}>
+                <Glyph name="clock" size={12} />
+                <span>{minutes}m</span>
+              </Stat>
+            </HoverCard>
             {cursorPosition && (
-              <span
-                data-editor-position
-                className="hidden tabular-nums lg:inline"
-                title={tr('editor.line0Column1', {0: cursorPosition.line, 1: cursorPosition.column})}
+              <HoverCard
+                className="hidden lg:inline-flex"
+                content={
+                  <HoverCardContent
+                    title={tr('editor.line0Column1', {0: cursorPosition.line, 1: cursorPosition.column})}
+                    icon={<Glyph name="crosshair" size={12} />}
+                    readOnly
+                  />
+                }
               >
-                {tr('editor.ln')} {cursorPosition.line}{tr('editor.col')} {cursorPosition.column}
-              </span>
+                <span
+                  data-editor-position
+                  tabIndex={0}
+                  className="inline-flex items-center gap-1 font-mono tabular-nums"
+                >
+                  <Glyph name="crosshair" size={12} />
+                  <span>{`${cursorPosition.line}:${cursorPosition.column}`}</span>
+                </span>
+              </HoverCard>
             )}
           </>
         )}
@@ -318,86 +373,32 @@ function CloudStatusIcon({
 }): JSX.Element {
   if (phase === "syncing" || phase === "connecting") {
     return (
-      <svg
-        aria-hidden="true"
-        viewBox="0 0 20 20"
-        fill="none"
-        className="h-3.5 w-3.5 animate-spin"
-      >
-        <path
-          d="M16.5 10a6.5 6.5 0 1 1-1.9-4.6M16.5 3.8v4h-4"
-          stroke="currentColor"
-          strokeWidth="1.6"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
+      <span className="inline-flex animate-spin">
+        <Glyph name="refresh" size={13} />
+      </span>
     );
   }
-
   if (phase === "error" || phase === "attention") {
-    return (
-      <svg
-        aria-hidden="true"
-        viewBox="0 0 20 20"
-        fill="none"
-        className="h-3.5 w-3.5"
-      >
-        <circle cx="10" cy="10" r="7" stroke="currentColor" strokeWidth="1.6" />
-        <path
-          d="M10 6.5v4.2M10 13.8v.1"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-        />
-      </svg>
-    );
+    return <Glyph name="cloud-off" size={13} />;
   }
-
   if (phase === "disconnected" || phase === "unlinked") {
-    return (
-      <svg
-        aria-hidden="true"
-        viewBox="0 0 20 20"
-        fill="none"
-        className="h-3.5 w-3.5"
-      >
-        <path
-          d="M5.3 15.5h9.2a3 3 0 0 0 .5-5.95 4.7 4.7 0 0 0-8.9-1.3 3.6 3.6 0 0 0-.8 7.25Z"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
-    );
+    return <Glyph name="cloud-sync" size={13} />;
   }
-
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 20 20"
-      fill="none"
-      className="h-3.5 w-3.5"
-    >
-      <circle cx="10" cy="10" r="7" stroke="currentColor" strokeWidth="1.6" />
-      <path
-        d="m6.8 10 2.1 2.1 4.4-4.5"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
+  return <Glyph name="cloud-sync" size={13} />;
 }
 
 function Stat({
   children,
   className = "",
+  tabIndex,
 }: {
   children: React.ReactNode;
   className?: string;
+  tabIndex?: number;
 }): JSX.Element {
-  return <span className={`tabular-nums ${className}`.trim()}>{children}</span>;
+  return (
+    <span tabIndex={tabIndex} className={`tabular-nums ${className}`.trim()}>
+      {children}
+    </span>
+  );
 }

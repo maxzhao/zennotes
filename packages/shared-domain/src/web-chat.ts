@@ -132,6 +132,9 @@ export function readOnlyReason(s: WebSession) {
       ? '原工作树已移除或不可用，当前会议已转为只读历史'
       : '原工作树已移除或不可用，当前会话已转为只读历史，可分叉到主工作树继续'
   }
+  if (s.action_permissions?.read_only_reason === 'readonly_historical_generation') {
+    return '正在查阅历史代级，仅供只读浏览，不可继续运行或发送消息。'
+  }
   if (s.locked_by_local_nvim) return s.action_permissions?.read_only_reason || '本地 Neovim 占用，仅供查阅'
   if (!s.action_permissions?.can_send) return s.action_permissions?.read_only_reason || '当前会话为只读模式'
 }
@@ -198,7 +201,9 @@ export function sessionDot(s: SessionSummary): SessionDot {
   return s.action_permissions?.can_send === false ? 'read_only' : 'idle'
 }
 
-export function sessionGroup(s: SessionSummary) {
-  if (s.execution_state === 'waiting_ask' || s.waiting_input || s.waiting_for) return '等待拍板'
-  return s.execution_state === 'running' || s.execution_state === 'queued' ? '运行中' : '最近会话'
+export type SessionGroup = 'running' | 'awaiting_approval' | 'recent'
+
+export function sessionGroup(s: SessionSummary): SessionGroup {
+  if (s.execution_state === 'waiting_ask' || s.waiting_input || s.waiting_for) return 'awaiting_approval'
+  return s.execution_state === 'running' || s.execution_state === 'queued' ? 'running' : 'recent'
 }

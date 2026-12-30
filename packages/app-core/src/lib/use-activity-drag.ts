@@ -18,10 +18,22 @@ interface Gesture {
 
 type Drop = { kind: 'pin'; before: string | null } | { kind: 'unpin' } | null
 
-function dropAt(bar: HTMLElement, id: string, pinned: boolean, x: number, y: number): Drop {
+export type ActivityDragOrientation = 'vertical' | 'horizontal'
+
+function dropAt(
+  bar: HTMLElement,
+  id: string,
+  pinned: boolean,
+  x: number,
+  y: number,
+  orientation: ActivityDragOrientation,
+): Drop {
   const bounds = bar.getBoundingClientRect()
-  if (x < bounds.left - UNPIN_MARGIN || x > bounds.right + UNPIN_MARGIN || y < bounds.top || y > bounds.bottom)
-    return pinned ? { kind: 'unpin' } : null
+  const outside =
+    orientation === 'horizontal'
+      ? y < bounds.top - UNPIN_MARGIN || y > bounds.bottom + UNPIN_MARGIN || x < bounds.left || x > bounds.right
+      : x < bounds.left - UNPIN_MARGIN || x > bounds.right + UNPIN_MARGIN || y < bounds.top || y > bounds.bottom
+  if (outside) return pinned ? { kind: 'unpin' } : null
 
   const zone = bar.querySelector<HTMLElement>('[data-zone=pinned]')!
   const rect = zone.getBoundingClientRect()
@@ -31,13 +43,19 @@ function dropAt(bar: HTMLElement, id: string, pinned: boolean, x: number, y: num
   for (const row of zone.querySelectorAll<HTMLElement>('[data-activity-id]')) {
     const other = row.dataset.activityId
     if (!other || other === id) continue
-    const { top, height } = row.getBoundingClientRect()
-    if (y < top + height / 2) return { kind: 'pin', before: other }
+    const box = row.getBoundingClientRect()
+    if (orientation === 'horizontal' ? x < box.left + box.width / 2 : y < box.top + box.height / 2) {
+      return { kind: 'pin', before: other }
+    }
   }
   return { kind: 'pin', before: null }
 }
 
-export function useActivityDrag(pins: string[], save: (ids: string[]) => void) {
+export function useActivityDrag(
+  pins: string[],
+  save: (ids: string[]) => void,
+  orientation: ActivityDragOrientation = 'vertical',
+) {
   const gesture = useRef<Gesture | null>(null)
   const suppressClick = useRef(false)
   const [active, setActive] = useState<string | null>(null)
@@ -114,10 +132,14 @@ export function useActivityDrag(pins: string[], save: (ids: string[]) => void) {
     }
     event.preventDefault()
     if (state.phase === 'scrolling') {
-      if (state.scroller) state.scroller.scrollTop += state.y - y
+      if (state.scroller) {
+        if (orientation === 'horizontal') state.scroller.scrollLeft += state.x - x
+        else state.scroller.scrollTop += state.y - y
+      }
+      state.x = x
       state.y = y
     } else if (state.id) {
-      setDrop(dropAt(event.currentTarget, state.id, pins.includes(state.id), x, y))
+      setDrop(dropAt(event.currentTarget, state.id, pins.includes(state.id), x, y, orientation))
     }
   }
 
@@ -128,7 +150,7 @@ export function useActivityDrag(pins: string[], save: (ids: string[]) => void) {
     if (state.phase !== 'dragging' || !state.id) return
     const { clientX: x, clientY: y } = event
     if (Math.hypot(x - state.x, y - state.y) <= SLOP) return
-    const dest = dropAt(event.currentTarget, state.id, pins.includes(state.id), x, y)
+    const dest = dropAt(event.currentTarget, state.id, pins.includes(state.id), x, y, orientation)
     if (!dest) return
     const next = movePin(pins, state.id, dest.kind === 'pin' ? dest.before : undefined)
     if (next.length !== pins.length || next.some((id, i) => id !== pins[i])) save(next)

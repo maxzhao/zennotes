@@ -492,7 +492,8 @@ describe("cloud sync status time", () => {
     act(() => root.render(createElement(StatusBar, { note })));
 
     const position = host.querySelector<HTMLElement>("[data-editor-position]");
-    expect(position?.textContent).toBe("Ln 3, Col 5");
+    expect(position?.textContent).toBe("3:5");
+    expect(position?.querySelector("svg")).not.toBeNull();
     expect(position?.getAttribute("aria-live")).toBeNull();
 
     act(() => root.unmount());

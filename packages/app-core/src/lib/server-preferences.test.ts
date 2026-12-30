@@ -160,3 +160,42 @@ it('migrates legacy activityBarSize and supports sparse project overrides and re
   expect(usePreferences.getState().overrides).not.toHaveProperty('activityBarSize')
   expect(usePreferences.getState().effective.activityBarSize).toBe('large')
 })
+
+it('migrates legacy activityBarPosition and activityBarHidden and supports sparse overrides and reset', async () => {
+  localStorage.setItem('zen:activity-bar:position', 'bottom')
+  localStorage.setItem('zen:activity-bar:hidden', 'true')
+  let revision = 0
+  const globalStore: Record<string, unknown> = {}
+  const overrides: Record<string, unknown> = {}
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const isGlobal = url === '/api/preferences'
+    if (init.method === 'PATCH') {
+      const { patch, resetKeys } = JSON.parse(String(init.body))
+      if (isGlobal) {
+        revision++
+        Object.assign(globalStore, patch)
+      } else {
+        Object.assign(overrides, patch)
+        for (const key of resetKeys ?? []) delete overrides[key]
+      }
+    }
+    return isGlobal
+      ? Response.json({ scope: 'global', revision, preferences: globalStore })
+      : Response.json({ scope: 'project', revision: 1, globalRevision: revision, global: globalStore, overrides })
+  })
+  const globalSync = createPreferenceSync('global', (value) => usePreferences.setState(value))
+  await globalSync.refresh()
+  expect(usePreferences.getState().effective.activityBarPosition).toBe('bottom')
+  expect(usePreferences.getState().effective.activityBarHidden).toBe(true)
+
+  const projectSync = createPreferenceSync('project', (value) => usePreferences.setState(value))
+  await projectSync.refresh()
+  await projectSync.edit({ scope: 'project', patch: { activityBarPosition: 'right', activityBarHidden: false } })
+  expect(usePreferences.getState().global.activityBarPosition).toBe('bottom')
+  expect(usePreferences.getState().effective.activityBarPosition).toBe('right')
+  expect(usePreferences.getState().effective.activityBarHidden).toBe(false)
+
+  await projectSync.edit({ scope: 'project', resetKeys: ['activityBarPosition', 'activityBarHidden'] })
+  expect(usePreferences.getState().effective.activityBarPosition).toBe('bottom')
+  expect(usePreferences.getState().effective.activityBarHidden).toBe(true)
+})

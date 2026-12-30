@@ -11,6 +11,8 @@ import { paintCanvasEdges } from '../lib/canvas-export'
 import { parseOutline } from '../lib/outline'
 import { parseBlockAnchors } from '../lib/block-anchors'
 import { VersionConflictBanner } from './VersionConflictBanner'
+import { Glyph } from './supervisor/Glyph'
+import { HoverCard, HoverCardContent } from './ui/HoverCard'
 import {
   createContext,
   useContext,
@@ -1457,12 +1459,30 @@ function CanvasEditor({ path, embedded, external }: { path: string; embedded: bo
             <button disabled={locked} onClick={() => undo(true)}>
               Redo
             </button>
-            <button onClick={() => void flow.zoomIn()}>+</button>
-            <button onClick={() => void flow.zoomOut()}>−</button>
-            <button onClick={() => void flow.fitView()}>Fit</button>
-            <button onClick={() => void flow.setViewport({ ...flow.getViewport(), zoom: 1 })}>
-              Reset zoom
-            </button>
+            <HoverCard content={<HoverCardContent title="Zoom in" icon={<Glyph name="zoom-in" size={12} />} />}>
+              <button type="button" aria-label="Zoom in" onClick={() => void flow.zoomIn()}>
+                <Glyph name="zoom-in" size={13} />
+              </button>
+            </HoverCard>
+            <HoverCard content={<HoverCardContent title="Zoom out" icon={<Glyph name="zoom-out" size={12} />} />}>
+              <button type="button" aria-label="Zoom out" onClick={() => void flow.zoomOut()}>
+                <Glyph name="zoom-out" size={13} />
+              </button>
+            </HoverCard>
+            <HoverCard content={<HoverCardContent title="Fit view" icon={<Glyph name="crosshair" size={12} />} />}>
+              <button type="button" aria-label="Fit view" onClick={() => void flow.fitView()}>
+                <Glyph name="crosshair" size={13} />
+              </button>
+            </HoverCard>
+            <HoverCard content={<HoverCardContent title="Reset zoom (100%)" icon={<Glyph name="rotate-ccw" size={12} />} />}>
+              <button
+                type="button"
+                aria-label="Reset zoom"
+                onClick={() => void flow.setViewport({ ...flow.getViewport(), zoom: 1 })}
+              >
+                <Glyph name="rotate-ccw" size={13} />
+              </button>
+            </HoverCard>
             <select
               aria-label="Jump to group"
               value=""

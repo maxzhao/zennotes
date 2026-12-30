@@ -1101,10 +1101,12 @@ export type VaultChangeScope =
   | 'folder'
   | 'templates'
   | 'resync'
+  | 'git_changed'
 
 export interface VaultChangeEvent {
   kind: VaultChangeKind
   path: string
   folder: NoteFolder
   scope?: VaultChangeScope
+  type?: 'git_changed'
 }

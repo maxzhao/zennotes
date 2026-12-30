@@ -593,7 +593,18 @@ export class RemoteServerClient {
                 : ''
         if (!text) return
         try {
-          onEvent(JSON.parse(text) as VaultChangeEvent)
+          const message = JSON.parse(text) as Record<string, unknown>
+          if (message.type === 'git_changed') {
+            onEvent({
+              kind: 'change',
+              path: typeof message.path === 'string' ? message.path : '',
+              folder: 'inbox',
+              scope: 'git_changed',
+              type: 'git_changed',
+            })
+            return
+          }
+          onEvent(message as unknown as VaultChangeEvent)
         } catch {
           // ignore malformed watcher payloads
         }

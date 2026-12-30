@@ -505,6 +505,7 @@ function normalizeInfo(previous: SessionInfo, meta: SessionMeta = {}): SessionIn
     roleId: meta.roleId || meta.role_id || meta.role || meta.default_role || previous.roleId,
     saveId: meta.saveId || meta.leaf_save_id || previous.saveId,
     context: meta.context ?? previous.context,
+    meetingContext: meta.meetingContext !== undefined ? meta.meetingContext : previous.meetingContext,
     queue: normalizeQueue(meta.queue, previous.queue),
     cacheTtl: meta.cacheTtl ?? meta.cache_ttl ?? previous.cacheTtl,
     loopActive: meta.loopActive ?? meta.loop_active ?? previous.loopActive,
@@ -578,7 +579,12 @@ function childUpdate(view: View, update: ChildActivity): Partial<View> {
 export function projectEvent(view: View, e: ChatEvent): Partial<View> {
   switch (e.type) {
     case 'session.hydrated': {
-      const info = normalizeInfo(view.info, e.meta)
+      const extraMeetingCtx = (e as { meetingContext?: SessionInfo['meetingContext'] }).meetingContext
+      const hydratedMeta =
+        extraMeetingCtx !== undefined && e.meta?.meetingContext === undefined
+          ? { ...e.meta, meetingContext: extraMeetingCtx }
+          : e.meta
+      const info = normalizeInfo(view.info, hydratedMeta)
       const stateExec = e.executionState
         ? executing(e.executionState)
         : e.meta?.execution_state
@@ -962,7 +968,10 @@ export class SessionChannel {
       const historyOnly = s.archived || s.locked_by_local_nvim || isCheckoutUnavailable(s)
       this.state.setState((view) => ({
         session: s,
-        info: normalizeInfo(view.info, s),
+        info: normalizeInfo(
+          view.info,
+          data.meetingContext !== undefined ? { ...s, meetingContext: data.meetingContext } : s,
+        ),
         ...hydrateHistory(view, data.messages, data.has_more, data.oldest_cycle ?? null),
         tree: data.tree ? replaceTreePreservingContext(view.tree, data.tree) : view.tree,
         seats: data.group ? replaceSeatsPreservingContext(view.seats, mergeSeats([], groupSeats(data.group))) : view.seats,

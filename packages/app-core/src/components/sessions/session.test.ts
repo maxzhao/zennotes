@@ -708,12 +708,13 @@ it('merges live backend and billing fields and retains the footer across collaps
     act(() => host.querySelector<HTMLButtonElement>('[aria-label="收起输入框"]')!.click())
     const bar = host.querySelector<HTMLElement>('.zn-chat-status')!
     expect(bar.closest('.zn-composer-dock,[hidden]')).toBeNull()
-    expect(bar.textContent).toContain('Atlas · Reasoner')
-    expect(bar.textContent).toContain('缓存 0s')
-    expect(bar.textContent).toContain('排队 2')
+    expect(bar.querySelector('[data-footer-backend]')?.textContent).toBe('Reasoner')
+    expect(bar.querySelector('[data-footer-backend]')?.getAttribute('aria-label')).toBe('Atlas · Reasoner')
+    expect(bar.textContent).not.toContain('0s')
+    expect(bar.querySelector('[data-footer-queue]')?.textContent).toBe('2')
     const tones = (level: string) => Array.from(bar.querySelectorAll(`[data-tone=${level}]`), el => el.textContent)
-    expect(tones('warn')).toEqual(['上下文 60%', '余额 $4.90'])
-    expect(tones('danger')).toEqual(['订阅 9%'])
+    expect(tones('warn')).toEqual(['60%', '$4.90'])
+    expect(tones('danger')).toEqual(['9%'])
     act(() => c.state.setState({ session: { ...session, archived: true, session_mode: 'meeting' } }))
     act(() => c.receive({ type: 'session.meta_updated', sessionKey: c.key, seq: 3, meta: {
       context: { used: 80, limit: 100 }, usage: { kind: 'http_billing', balanceValue: 0, balanceText: '$0',
@@ -721,9 +722,15 @@ it('merges live backend and billing fields and retains the footer across collaps
     } }))
     expect(host.querySelector('.zn-composer')).toBeNull()
     expect(bar.isConnected).toBe(true)
-    expect(bar.querySelector('[title*="Group Manager"]')?.textContent).toBe('主持 · Atlas · Reasoner')
-    expect(tones('danger')).toEqual(['上下文 80%', '余额 $0'])
-    expect(tones('warn')).toEqual(['订阅 10%'])
+    expect(bar.querySelector('[data-footer-backend] svg')).not.toBeNull()
+    expect(bar.querySelector('[data-footer-backend]')?.textContent).toBe('Reasoner')
+    expect(tones('danger')).toEqual(['80%', '$0'])
+    expect(tones('warn')).toEqual(['10%'])
+    act(() => c.receive({ type: 'session.meta_updated', sessionKey: c.key, seq: 4, meta: {
+      queue: { pending: 0 }, cacheTtl: 0,
+    } }))
+    expect(bar.querySelector('[data-footer-queue]')).toBeNull()
+    expect(bar.textContent).not.toContain('0s')
   }))
 
 it('uses only the matched ACP pool and account and publishes a refresh through the shared supervisor feed', () =>
@@ -752,12 +759,13 @@ it('uses only the matched ACP pool and account and publishes a refresh through t
       usage: { kind: 'acp_windows', windows: [{ window: '5h', remainingPercent: 25 }, { window: 'weekly', ratio: 0.24 }] },
     } }))
     const bar = host.querySelector('.zn-chat-status')!
-    expect(bar.textContent).toContain('Agy · claude-opus')
-    expect(bar.textContent).toContain('5h 25% · weekly 24%')
+    expect(bar.querySelector('[data-footer-backend]')?.getAttribute('aria-label')).toBe('Agy · claude-opus')
+    expect(bar.textContent).toContain('5h 25%·weekly 24%')
     expect(bar.querySelector('[data-tone=warn]')?.textContent).toBe('weekly 24%')
     act(() => c.receive({ type: 'session.meta_updated', sessionKey: c.key, seq: 2, meta: {
       usage: { kind: 'acp_windows', stale: true },
     } }))
+    expect(bar.querySelector('[data-stale-dot]')).not.toBeNull()
     const request = vi.mocked(fetch).mockClear().mockResolvedValueOnce(Response.json(quota))
     const sent = sockets[0].frames.length
     await act(async () => bar.querySelector<HTMLButtonElement>('[aria-label="刷新配额"]')!.click())
@@ -768,7 +776,7 @@ it('uses only the matched ACP pool and account and publishes a refresh through t
     expect(bar.querySelector('[data-tone=warn]')?.textContent).toBe('5h 10%')
     expect(bar.querySelector('[data-tone=danger]')?.textContent).toBe('weekly 5%')
     act(() => c.state.setState({ info: { backend: { kind: 'acp', model: 'gemini-pro' } } }))
-    expect(bar.textContent).toContain('5h 80% · weekly —')
+    expect(bar.textContent).toContain('5h 80%·weekly —')
   }))
 
 it('uses the document status frame without intrinsic height or a second set of dividers', () =>
@@ -802,7 +810,7 @@ it('keeps the Vim transcript inset and wheel-scrollable without covering the opa
     const content = host.querySelector<HTMLElement>('.zn-composer .cm-content')!
     act(() => { timeline.focus(); content.click() })
     expect(document.activeElement).toBe(content)
-    expect(host.textContent).toContain('输入框 INSERT')
+    expect(host.querySelector('.zn-ft-mode')?.textContent).toBe('I·Q')
   }))
 
 it('focuses the end of the draft from blank composer space but leaves text selection and controls alone', () =>
@@ -1043,7 +1051,8 @@ it.each(['web:meeting:new', 'hydrated-mode', 'group-flag', 'offline-seats'])(
           meta: key === 'hydrated-mode' ? { session_mode: 'meeting' } : { is_group: true },
         }))
       }
-      expect(toggle()?.textContent).toBe('成员')
+      expect(toggle()?.getAttribute('aria-label')).toBe('成员')
+      expect(toggle()?.querySelector('svg')).not.toBeNull()
       act(() => toggle()!.click())
       expect(toggle()?.getAttribute('aria-expanded')).toBe('true')
       expect(roster()).not.toBeNull()
@@ -1770,7 +1779,7 @@ it('tracks and reopens the actual collapsed chat even with multiple retained ses
   }
 })
 
-it.each(['dock', 'overlay'] as const)('closes a %s chat side session with its close button without retaining it', async (mode) => {
+it.each(['dock', 'overlay'] as const)('closes only the active %s chat side session and switches to the remaining one before closing the panel', async (mode) => {
   stubSessionTab()
   const { ChatSide } = await import('./ChatSide')
   const { clearChatLayout, useChatLayout } = await import('./layout')
@@ -1784,13 +1793,75 @@ it.each(['dock', 'overlay'] as const)('closes a %s chat side session with its cl
     expect(aside).not.toBeNull()
     const closeBtn = aside!.querySelector<HTMLButtonElement>('[data-chat-side-close]')
     expect(closeBtn).not.toBeNull()
+    expect(closeBtn!.getAttribute('aria-label')).toBe('关闭当前会话')
+
+    // First close removes sideA and switches visible session to remaining sideB.
     act(() => closeBtn!.click())
-    const state = useChatLayout.getState()
-    expect(state.visible).toBeNull()
-    expect(state.collapsed).toBeUndefined()
-    expect(Object.hasOwn(state.sides, 'sideA')).toBe(false)
-    expect(state.sides.sideB).toBe('dock')
+    const afterFirst = useChatLayout.getState()
+    expect(afterFirst.visible).toBe('sideB')
+    expect(afterFirst.collapsed).toBeUndefined()
+    expect(Object.hasOwn(afterFirst.sides, 'sideA')).toBe(false)
+    expect(afterFirst.sides.sideB).toBe('dock')
+
+    await act(async () => { await vi.dynamicImportSettled() })
+    const nextAside = host.querySelector('[data-chat-side="dock"]')
+    expect(nextAside).not.toBeNull()
+    const nextCloseBtn = nextAside!.querySelector<HTMLButtonElement>('[data-chat-side-close]')!
+
+    // Second close removes the last remaining session and closes the side panel.
+    act(() => nextCloseBtn.click())
+    const afterSecond = useChatLayout.getState()
+    expect(afterSecond.visible).toBeNull()
+    expect(afterSecond.collapsed).toBeUndefined()
+    expect(afterSecond.sides).toEqual({})
+    expect(host.querySelector('[data-chat-side]')).toBeNull()
   } finally {
+    act(() => root.unmount())
+    host.remove()
+    clearChatLayout()
+  }
+})
+
+it('keeps the copy session ID button always visible in both main SessionTab and merged ChatSide headers', async () => {
+  stubSessionTab()
+  const { readFileSync } = await import('node:fs')
+  const { resolve } = await import('node:path')
+  const css = readFileSync(resolve(process.cwd(), 'src/components/sessions/sessions.css'), 'utf8')
+  expect(css).not.toContain('.zn-chat-header-main:not(:hover):not(:focus-within) .zn-hover-copy-btn')
+
+  const writeText = vi.fn(async () => {})
+  const prevClipboard = navigator.clipboard
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+
+  const { ChatSide } = await import('./ChatSide')
+  const { clearChatLayout, useChatLayout } = await import('./layout')
+  const { default: SessionTab } = await import('./SessionTab')
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  try {
+    useChatLayout.setState({ sides: { sideCopy: 'dock' }, visible: 'sideCopy' })
+    await act(async () => {
+      root.render(
+        createElement('div', null,
+          createElement(SessionTab, { paneId: 'main', sessionKey: 'mainCopy' }),
+          createElement(ChatSide),
+        ),
+      )
+    })
+    await act(async () => { await vi.dynamicImportSettled() })
+    const buttons = [...host.querySelectorAll<HTMLButtonElement>('[data-copy-session-id]')]
+    expect(buttons).toHaveLength(2)
+    for (const btn of buttons) {
+      expect(btn.classList.contains('zn-hover-copy-btn')).toBe(false)
+      expect(btn.classList.contains('zn-merged-wide')).toBe(false)
+    }
+    await act(async () => {
+      buttons[0].click()
+      await Promise.resolve()
+    })
+    expect(writeText).toHaveBeenCalledTimes(1)
+  } finally {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: prevClipboard })
     act(() => root.unmount())
     host.remove()
     clearChatLayout()
@@ -1953,7 +2024,7 @@ it('formats ACP quota remaining-time units like Neovim (D/H/M) from reset_at and
         },
       },
     }))
-    expect(host.querySelector('.zn-chat-status')?.textContent).toContain('3H 82% · 5D 91%')
+    expect(host.querySelector('.zn-chat-status')?.textContent).toContain('3H 82%·5D 91%')
     act(() => c.receive({
       type: 'session.meta_updated',
       sessionKey: c.key,
@@ -1968,7 +2039,7 @@ it('formats ACP quota remaining-time units like Neovim (D/H/M) from reset_at and
         },
       },
     }))
-    expect(host.querySelector('.zn-chat-status')?.textContent).toContain('45M 82% · weekly 91%')
+    expect(host.querySelector('.zn-chat-status')?.textContent).toContain('45M 82%·weekly 91%')
   })
 })
 
@@ -2250,7 +2321,8 @@ it('renders settled ChildPreview messages and inline tools from /preview?limit=8
     expect(titleEl.getAttribute('title')).toBe('Fix ChildPreview trace cards and compact header layout across viewports')
     expect(header.querySelector('[data-child-status]')?.textContent).toBe('完成')
     expect(header.querySelector('[data-child-backend]')?.textContent).toBe('Antigravity · gemini-3-pro')
-    expect(header.querySelector('[data-child-context]')?.textContent).toBe('上下文 43%')
+    expect(header.querySelector('[data-child-context]')?.textContent).toBe('43%')
+    expect(header.querySelector('[data-child-context] svg')).not.toBeNull()
     expect(header.textContent).toContain('G2')
     expect(preview.querySelectorAll('details')).toHaveLength(0)
     expect(preview.querySelector('[data-child-trace-btn]')).toBeNull()
@@ -2308,7 +2380,8 @@ it('renders all live ChildPreview tools flattened in order without icon duplicat
       messages: [],
     }))
     expect(preview.querySelector('header')!.children).toHaveLength(2)
-    expect(preview.querySelector('[data-child-context]')?.textContent).toBe('上下文 18%')
+    expect(preview.querySelector('[data-child-context]')?.textContent).toBe('18%')
+    expect(preview.querySelector('[data-child-context] svg')).not.toBeNull()
     act(() => c.receive({
       ...frame,
       type: 'child.preview.delta',
@@ -2490,7 +2563,7 @@ it('routes queued sends to QueuedMessagesBar without polluting messages, aligns 
       messages: [{ id: 'u1', cycle: 1, role: 'user', content: '执行中' }],
       meta: { queue: { count: 1, items: [{ id: 'q1', text: '排队项一', created_at: 100 }] } },
     }))
-    expect(host.querySelector('.zn-chat-status')?.textContent).toContain('排队 1')
+    expect(host.querySelector('[data-footer-queue]')?.textContent).toBe('1')
     expect(host.querySelector('[data-queued-bar]')?.textContent).toContain('排队项一')
     expect(host.querySelectorAll('.zn-chat-message')).toHaveLength(1)
 
@@ -2522,7 +2595,7 @@ it('routes queued sends to QueuedMessagesBar without polluting messages, aligns 
       await submitPromise
     })
     expect(channel.state.getState().info.queue).toMatchObject({ count: 2, pending: 2 })
-    expect(host.querySelector('.zn-chat-status')?.textContent).toContain('排队 2')
+    expect(host.querySelector('[data-footer-queue]')?.textContent).toBe('2')
 
     // Remove q1 sends chat.queue_remove and rolls back on failure.
     const removeBtn = host.querySelector<HTMLButtonElement>('[data-queued-item="q1"] .zn-queued-remove')!
@@ -2924,6 +2997,391 @@ it('shows taskTitle temporarily for running meeting members and restores role na
     expect(row3.textContent).not.toContain('修复 Hunk 按钮右对齐')
   } finally {
     act(() => root.unmount())
+    host.remove()
+  }
+})
+
+it('opens portal HoverCard on footer focus, opens meeting roster on meetingContext click, and expands queued bar on queue click', () =>
+  withChat('web:meeting:footer-clicks', async (host, c) => {
+    act(() => c.receive({
+      type: 'session.hydrated',
+      sessionKey: c.key,
+      seq: 1,
+      messages: [],
+      meta: {
+        session_mode: 'meeting',
+        is_group: true,
+        backend: { kind: 'acp', service: 'Antigravity', model: 'gemini-3-pro' },
+        context: { used: 84000, limit: 200000, percent: 42 },
+        meetingContext: { usedBytes: 85000, limitBytes: 120000, percent: 71, source: 'manager_context_window', thresholdPercent: 80 },
+        queue: {
+          count: 4,
+          pending: 4,
+          items: [
+            { id: 'q1', text: 'item 1' },
+            { id: 'q2', text: 'item 2' },
+            { id: 'q3', text: 'item 3' },
+            { id: 'q4', text: 'item 4' },
+          ],
+        },
+      },
+    }))
+    const mtgBtn = host.querySelector<HTMLButtonElement>('button[data-meeting-context]')!
+    expect(mtgBtn).not.toBeNull()
+    expect(mtgBtn.querySelector('[data-tone="warn"]')?.textContent).toBe('71%')
+
+    // Hover opens HoverCard in document.body with explicit zIndex=200 & opaque background.
+    await act(async () => {
+      mtgBtn.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      await new Promise((r) => setTimeout(r, 220))
+    })
+    const card = document.body.querySelector<HTMLElement>('[data-hover-card]')
+    expect(card).not.toBeNull()
+    expect(card!.parentElement).toBe(document.body)
+    expect(card!.style.zIndex).toBe('200')
+    expect(card!.style.backgroundColor).toBe('rgb(var(--z-bg))')
+    expect(card!.textContent).toContain('点击展开会议成员')
+
+    // Click opens the meeting roster sidebar.
+    expect(host.querySelector('aside[aria-label="会议成员"]')).toBeNull()
+    act(() => mtgBtn.click())
+    expect(host.querySelector('aside[aria-label="会议成员"]')).not.toBeNull()
+
+    // Clicking queue count expands collapsed >3-item QueuedMessagesBar.
+    const queueBtn = host.querySelector<HTMLButtonElement>('button[data-footer-queue]')!
+    expect(queueBtn.textContent).toBe('4')
+    const bar = host.querySelector<HTMLElement>('[data-queued-bar]')!
+    expect(bar.querySelectorAll('[data-queued-item]')).toHaveLength(0)
+    await act(async () => {
+      queueBtn.click()
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    expect(bar.querySelectorAll('[data-queued-item]')).toHaveLength(4)
+  }))
+
+it('merges ChatSide and SessionTab into one header with switcher, more menu, floating grip, mode toggle, collapse, moveMain and close', async () => {
+  stubSessionTab()
+  const { ChatSide } = await import('./ChatSide')
+  const { clearChatLayout, useChatLayout } = await import('./layout')
+  const { useSessionTitles, useSummaries } = await import('./summary')
+  const prevPane = useStore.getState()
+  const prevInnerW = window.innerWidth
+  const openNoteSpy = vi.spyOn(useStore.getState(), 'openNoteInPane').mockImplementation(async (paneId, tab) => {
+    useStore.setState({ paneLayout: { ...makeLeaf(), id: paneId, tabs: [tab], activeTab: tab } })
+  })
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  try {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 })
+    useSessionTitles.setState({ sideA: '合并单栏会话', sideB: '备选会话' })
+    useSummaries.setState({
+      sideA: { execution_state: 'idle', checkout_branch: 'master' },
+      sideB: { execution_state: 'running', checkout_branch: 'feat/x' },
+    })
+    // Docked mode with 2 sessions
+    useChatLayout.setState({ sides: { sideA: 'dock', sideB: 'dock' }, visible: 'sideA' })
+    await act(async () => {
+      root.render(createElement(ChatSide))
+    })
+    await act(async () => {
+      await vi.dynamicImportSettled()
+    })
+    const aside = host.querySelector<HTMLElement>('[data-chat-side="dock"]')!
+    expect(aside).not.toBeNull()
+    expect(aside.querySelectorAll('header')).toHaveLength(1)
+    expect(aside.querySelector('header[data-merged="true"]')).not.toBeNull()
+    expect(aside.querySelector('select')).toBeNull()
+    expect(aside.querySelector('[data-side-grip]')).toBeNull()
+
+    // Switcher popover lists both sessions and switches active session
+    const switcher = aside.querySelector<HTMLButtonElement>('[data-side-switcher]')!
+    expect(switcher).not.toBeNull()
+    act(() => switcher.click())
+    const optionB = document.body.querySelector<HTMLButtonElement>('[data-side-session-option="sideB"]')!
+    expect(optionB).not.toBeNull()
+    act(() => optionB.click())
+    expect(useChatLayout.getState().visible).toBe('sideB')
+
+    await act(async () => {
+      await vi.dynamicImportSettled()
+    })
+    const activeAside = host.querySelector<HTMLElement>('[data-chat-side="dock"]')!
+    // More menu opens with width/appearance controls and metadata rows; HoverCard closes on pointerdown and stays suppressed while open
+    const moreBtn = activeAside.querySelector<HTMLButtonElement>('[data-side-more]')!
+    expect(moreBtn).not.toBeNull()
+    await act(async () => {
+      moreBtn.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      await new Promise((r) => setTimeout(r, 220))
+    })
+    expect(document.body.querySelector('[data-hover-card]')).not.toBeNull()
+    act(() => {
+      moreBtn.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    })
+    expect(document.body.querySelector('[data-hover-card]')).toBeNull()
+    act(() => moreBtn.click())
+    expect(document.body.querySelector('[data-hover-card]')).toBeNull()
+    const moreMenu = document.body.querySelector<HTMLElement>('[data-anchored-popover]')!
+    expect(moreMenu).not.toBeNull()
+    expect(moreMenu.textContent).toContain('宽度档位')
+    expect(moreMenu.textContent).toContain('状态')
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+
+    // Toggle dock -> floating overlay (shows grip-vertical drag handle)
+    const modeToggle = activeAside.querySelector<HTMLButtonElement>('[data-side-mode-toggle]')!
+    await act(async () => {
+      modeToggle.click()
+    })
+    expect(useChatLayout.getState().sides.sideB).toBe('overlay')
+    const floatAside = host.querySelector<HTMLElement>('[data-chat-side="overlay"][data-chat-floating="true"]')!
+    expect(floatAside).not.toBeNull()
+    expect(floatAside.querySelectorAll('header')).toHaveLength(1)
+    expect(floatAside.querySelector('[data-side-grip]')).not.toBeNull()
+    expect(floatAside.querySelector('[data-side-grip] svg')?.getAttribute('viewBox')).toBe('0 0 24 24')
+    expect(floatAside.querySelector('[data-side-grip] svg')?.getAttribute('stroke-width')).toBe('1.75')
+
+    // Default/reset right offset accounts for pinned right ActivityBar, and resets to 16px when hidden, left, or zenMode.
+    const { useActivityBarPrefs } = await import('../../lib/activity-bar-prefs')
+    expect(floatAside.style.right).toBe('16px')
+    act(() => {
+      useActivityBarPrefs.setState({ position: 'right', hidden: false, size: 'medium', style: 'icon-text' })
+      useChatLayout.setState({ overlayPos: { x: 100, y: 40 } })
+    })
+    expect(floatAside.style.left).toBe('100px')
+    act(() => {
+      floatAside.querySelector<HTMLButtonElement>('[data-side-grip]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+    expect(floatAside.style.right).toBe('88px')
+    act(() => useActivityBarPrefs.setState({ hidden: true }))
+    expect(floatAside.style.right).toBe('16px')
+    act(() => {
+      useActivityBarPrefs.setState({ hidden: false })
+      useStore.setState({ zenMode: true })
+    })
+    expect(floatAside.style.right).toBe('16px')
+    act(() => {
+      useStore.setState({ zenMode: false })
+      useActivityBarPrefs.setState({ position: 'left', hidden: false, size: 'medium', style: 'icon-text' })
+    })
+    expect(floatAside.style.right).toBe('16px')
+
+    // Collapse preserves collapsed state
+    const collapseBtn = floatAside.querySelector<HTMLButtonElement>('[data-side-collapse]')!
+    act(() => collapseBtn.click())
+    expect(useChatLayout.getState()).toMatchObject({ visible: null, collapsed: 'sideB' })
+
+    // Reopen and move back to main editor
+    act(() => useChatLayout.setState({ visible: 'sideB', collapsed: undefined }))
+    await act(async () => {
+      await vi.dynamicImportSettled()
+    })
+    const reopened = host.querySelector<HTMLElement>('[data-chat-side="overlay"]')!
+    await act(async () => {
+      reopened.querySelector<HTMLButtonElement>('[data-side-move-main]')!.click()
+    })
+    expect(openNoteSpy).toHaveBeenCalledOnce()
+    expect(Object.hasOwn(useChatLayout.getState().sides, 'sideB')).toBe(false)
+
+    // Single remaining session hides switcher chevron; close removes it
+    act(() => useChatLayout.setState({ visible: 'sideA' }))
+    await act(async () => {
+      await vi.dynamicImportSettled()
+    })
+    const singleAside = host.querySelector<HTMLElement>('[data-chat-side="dock"]')!
+    expect(singleAside.querySelector('[data-side-switcher]')).toBeNull()
+    act(() => singleAside.querySelector<HTMLButtonElement>('[data-chat-side-close]')!.click())
+    expect(useChatLayout.getState().visible).toBeNull()
+    expect(useChatLayout.getState().sides).toEqual({})
+  } finally {
+    openNoteSpy.mockRestore()
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevInnerW })
+    act(() => root.unmount())
+    host.remove()
+    clearChatLayout()
+    useStore.setState(prevPane, true)
+  }
+})
+
+it('renders WorktreeBadge with unified 24x24 stroke-width=1.75 Glyph git-branch', async () => {
+  const { WorktreeBadge } = await import('./SessionIndicator')
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  try {
+    act(() => {
+      root.render(
+        createElement(WorktreeBadge, {
+          badge: {
+            label: 'master',
+            title: 'master',
+            path: '/repo',
+            isPrimary: true,
+            isDifferentFromActive: false,
+            removed: false,
+          },
+        }),
+      )
+    })
+    const svg = host.querySelector('svg')!
+    expect(svg.getAttribute('viewBox')).toBe('0 0 24 24')
+    expect(svg.getAttribute('stroke-width')).toBe('1.75')
+  } finally {
+    act(() => root.unmount())
+  }
+})
+
+it('renders SessionsPanel rows in en-US using locale-neutral sessionGroup keys and localized origin filter', async () => {
+  stubSessionTab()
+  const { setLocale } = await import('@shared/i18n')
+  const { SessionsPanel } = await import('./SessionsPanel')
+  const feed = await import('../supervisor/feed')
+  const prevSpy = vi.spyOn(feed, 'useSupervisor').mockReturnValue({
+    global: false,
+    base: '/api/maxa/supervisor/v1',
+    overview: { fleet: [] } as unknown as ReturnType<typeof feed.useSupervisor>['overview'],
+  })
+  const prevFetch = globalThis.fetch
+  vi.stubGlobal('fetch', vi.fn(async () =>
+    Response.json({
+      items: [
+        { session_key: 'web:chat:en1', title: 'Alpha Running', execution_state: 'running', archived: false },
+        { session_key: 'web:chat:en2', title: 'Beta Idle', execution_state: 'idle', archived: false },
+      ],
+      has_more: false,
+      total_count: 2,
+    }),
+  ))
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  try {
+    setLocale('en-US')
+    await act(async () => {
+      root.render(createElement(SessionsPanel))
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    expect(host.textContent).toContain('Alpha Running')
+    expect(host.textContent).toContain('Beta Idle')
+    const originSel = host.querySelector<HTMLSelectElement>('select[aria-label="Origin filter"]')
+    expect(originSel).not.toBeNull()
+    expect(originSel?.textContent).toContain('Pipeline')
+    expect(originSel?.textContent).toContain('Derived')
+  } finally {
+    setLocale('zh-CN')
+    prevSpy.mockRestore()
+    globalThis.fetch = prevFetch
+    act(() => root.unmount())
+    host.remove()
+  }
+})
+
+it('updates SessionFooter backend, manager, and shared meeting icons dynamically from role and meeting metadata', async () => {
+  const { SessionFooter } = await import('./SessionFooter')
+  const { applyRoleIcons, useMeetingIcons, useRoleCatalog, useRoleIcons, useManagerRoles, useSummaries } = await import('./summary')
+  const prevCatalog = useRoleCatalog.getState()
+  const prevRoleIcons = useRoleIcons.getState()
+  const prevManagerRoles = useManagerRoles.getState()
+  const prevMeetingIcons = useMeetingIcons.getState()
+  const prevSummaries = useSummaries.getState()
+
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const baseInfo = {
+    backend: { kind: 'acp' as const, service: 'Agy', model: 'Gemini Neon' },
+    context: { used: 20, limit: 100, percent: 20 },
+  }
+  try {
+    act(() => {
+      applyRoleIcons([
+        { role_id: 'architect', icon: 'shield-check' },
+        { role_id: 'frontend-engineer', icon: 'palette' },
+        { role_id: 'group-manager', icon: 'gavel' },
+      ])
+      useMeetingIcons.setState(
+        new Map([
+          ['default', 'globe'],
+          ['review', 'calendar-clock'],
+        ]),
+        true,
+      )
+    })
+
+    // Single chat: architect -> frontend-engineer -> unknown role fallback
+    await act(async () => {
+      root.render(createElement(SessionFooter, { info: baseInfo, meeting: false, role: 'architect', report: () => {} }))
+    })
+    expect(host.querySelector('[data-footer-backend] [data-role-icon]')?.getAttribute('data-role-icon')).toBe('shield-check')
+
+    await act(async () => {
+      root.render(createElement(SessionFooter, { info: baseInfo, meeting: false, role: 'frontend-engineer', report: () => {} }))
+    })
+    expect(host.querySelector('[data-footer-backend] [data-role-icon]')?.getAttribute('data-role-icon')).toBe('palette')
+
+    await act(async () => {
+      root.render(createElement(SessionFooter, { info: baseInfo, meeting: false, role: 'unknown-role', report: () => {} }))
+    })
+    expect(host.querySelector('[data-footer-backend] [data-role-icon]')?.getAttribute('data-role-icon')).toBe('bot')
+
+    // Meeting: manager icon matches backend icon and updates with manager role; shared context icon tracks meeting_type
+    const meetingInfo = {
+      ...baseInfo,
+      meetingContext: { usedBytes: 25, limitBytes: 100, percent: 25 },
+    }
+    await act(async () => {
+      root.render(
+        createElement(SessionFooter, {
+          info: meetingInfo,
+          meeting: true,
+          role: 'group-manager',
+          meetingType: 'default',
+          report: () => {},
+        }),
+      )
+    })
+    expect(host.querySelector('[data-footer-backend] [data-role-icon]')?.getAttribute('data-role-icon')).toBe('gavel')
+    expect(host.querySelector('[data-footer-manager-ctx] [data-role-icon]')?.getAttribute('data-role-icon')).toBe('gavel')
+    expect(host.querySelector('[data-footer-meeting-ctx] [data-meeting-icon]')?.getAttribute('data-meeting-icon')).toBe('globe')
+
+    // Switching meeting type and manager role updates all three icons immediately
+    await act(async () => {
+      root.render(
+        createElement(SessionFooter, {
+          info: meetingInfo,
+          meeting: true,
+          role: 'architect',
+          meetingType: 'review',
+          report: () => {},
+        }),
+      )
+    })
+    expect(host.querySelector('[data-footer-backend] [data-role-icon]')?.getAttribute('data-role-icon')).toBe('shield-check')
+    expect(host.querySelector('[data-footer-manager-ctx] [data-role-icon]')?.getAttribute('data-role-icon')).toBe('shield-check')
+    expect(host.querySelector('[data-footer-meeting-ctx] [data-meeting-icon]')?.getAttribute('data-meeting-icon')).toBe('calendar-clock')
+
+    // Unmapped manager role falls back to gavel in meeting mode
+    await act(async () => {
+      root.render(
+        createElement(SessionFooter, {
+          info: meetingInfo,
+          meeting: true,
+          role: 'custom-unmapped-host',
+          meetingType: 'unknown-type',
+          report: () => {},
+        }),
+      )
+    })
+    expect(host.querySelector('[data-footer-backend] [data-role-icon]')?.getAttribute('data-role-icon')).toBe('gavel')
+    expect(host.querySelector('[data-footer-meeting-ctx] [data-meeting-icon]')?.getAttribute('data-meeting-icon')).toBe('users')
+  } finally {
+    act(() => {
+      useRoleCatalog.setState(prevCatalog, true)
+      useRoleIcons.setState(prevRoleIcons, true)
+      useManagerRoles.setState(prevManagerRoles, true)
+      useMeetingIcons.setState(prevMeetingIcons, true)
+      useSummaries.setState(prevSummaries, true)
+      root.unmount()
+    })
     host.remove()
   }
 })

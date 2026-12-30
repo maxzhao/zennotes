@@ -114,8 +114,54 @@ const paths = {
   refresh: 'M4 9A8 8 0 0 1 18 6l2 3m0-5v5h-5m5 6a8 8 0 0 1-14 3l-2-3m0 5v-5h5',
   pin: 'M8 4h8l-1 7 3 3H6l3-3ZM12 14v7',
   send: 'M2 10 22 3l-7 19-4-9zM11 13 22 3',
+  gauge: 'M12 14l4-4 M3.34 19a10 10 0 1 1 17.32 0',
+  wallet: 'M19 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3 M21 10h-5a2 2 0 0 0 0 4h5z',
+  'panel-right-dock': 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M15 4v16 M10 9l3 3-3 3',
+  'pip-float': 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M13 11h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1Z',
+  'width-cycle': 'M4 12h16 M8 8l-4 4 4 4 M16 8l4 4-4 4',
+  sliders: 'M4 7h6 M14 7h6 M4 17h10 M18 17h2 M12 5a2 2 0 1 0 0 4a2 2 0 1 0 0-4Z M16 15a2 2 0 1 0 0 4a2 2 0 1 0 0-4Z',
+  'cloud-sync': 'M6.5 19H18a4 4 0 0 0 .5-7.97A6 6 0 0 0 7 9.5a4.5 4.5 0 0 0-.5 9.5Z M9.5 14l2.5-2.5L14.5 14 M12 11.5V16',
+  'cloud-off': 'M2 2l20 20 M5.78 5.78A6 6 0 0 0 5 9a4.5 4.5 0 0 0 .5 9H16 M21.4 15.8A4 4 0 0 0 18.5 11a6 6 0 0 0-8.1-4.8',
+  'stage-hunk': 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M12 8v8 M8 12h8',
+  'unstage-hunk': 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M8 12h8',
+  'discard-hunk': 'M3 12a9 9 0 1 0 3-6.7L3 8 M3 3v5h5 M9.5 9.5l5 5 M14.5 9.5l-5 5',
+  'comment-add': 'M21 14a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z M12 7v6 M9 10h6',
+  'git-branch': 'M6 3.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5Z M6 15.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5Z M18 5.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5Z M6 8.5v7 M18 10.5c0 3.5-6 3-12 5',
+  'git-fork': 'M6 3.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5Z M18 3.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5Z M12 15.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5Z M6 8.5V10a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V8.5 M12 13v2.5',
+  history: 'M3 12a9 9 0 1 0 3-6.7L3 8 M3 3v5h5 M12 7v5l3 2',
+  'wifi-off': 'M2 2l20 20 M8.5 16.5a5 5 0 0 1 7 0 M5 13a10 10 0 0 1 5.2-2.7 M15.8 10.8A10 10 0 0 1 19 13 M2 9a15 15 0 0 1 4.2-2.8 M10.7 5.1A15 15 0 0 1 22 9 M12 19.2a0.8 0.8 0 1 0 0 1.6a0.8 0.8 0 1 0 0-1.6Z',
+  'rotate-ccw': 'M3 12a9 9 0 1 0 3-6.7L3 8 M3 3v5h5',
+  'panel-bottom-close': 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M3 15h18 M9 9l3 3 3-3',
+  'panel-bottom-open': 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M3 15h18 M9 11l3-3 3 3',
+  'square-stop': 'M8 6h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z',
+  'chevron-down': 'm6 9 6 6 6-6',
+  'chevron-right': 'm9 6 6 6-6 6',
+  'chevron-left': 'm15 6-6 6 6 6',
+  'arrow-right': 'M5 12h14 m-7-7 7 7-7 7',
+  crosshair: 'M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16Z M22 12h-4 M6 12H2 M12 6V2 M12 22v-4',
+  'align-left': 'M4 6h16 M4 12h11 M4 18h14',
+  'alert-circle': 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18Z M12 8v4 M12 16h.01',
+  hand: 'M18 11V6a2 2 0 0 0-4 0 M14 10V4a2 2 0 0 0-4 0v6 M10 10.5V6a2 2 0 0 0-4 0v8a6 6 0 0 0 12 0v-3a2 2 0 0 0-2-2z',
+  'zoom-in': 'M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14Z m9 16-3.5-3.5 M11 8v6 M8 11h6',
+  'zoom-out': 'M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14Z m9 16-3.5-3.5 M8 11h6',
+  copy: 'M11 9h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2Z M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1',
+  close: 'm18 6-12 12 M6 6l12 12',
+  link: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71 M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71',
+  'move-to-main': 'M13 4h6a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6 M12 12 3 3 M3 9V3h6',
+  'panel-left-close': 'M5 4v16 M20 12H9 M13 8l-4 4 4 4',
+  'panel-left-open': 'M5 4v16 M9 12h11 M16 8l4 4-4 4',
+  'panel-right-open': 'M19 4v16 M15 12H4 M8 8l-4 4 4 4',
+  'panel-right-collapse': 'M19 4v16 M4 12h11 M11 8l4 4-4 4',
+  'grip-vertical':
+    'M9 5.2a0.8 0.8 0 1 0 0 1.6a0.8 0.8 0 1 0 0-1.6Z M15 5.2a0.8 0.8 0 1 0 0 1.6a0.8 0.8 0 1 0 0-1.6Z M9 11.2a0.8 0.8 0 1 0 0 1.6a0.8 0.8 0 1 0 0-1.6Z M15 11.2a0.8 0.8 0 1 0 0 1.6a0.8 0.8 0 1 0 0-1.6Z M9 17.2a0.8 0.8 0 1 0 0 1.6a0.8 0.8 0 1 0 0-1.6Z M15 17.2a0.8 0.8 0 1 0 0 1.6a0.8 0.8 0 1 0 0-1.6Z',
+  'more-horizontal':
+    'M5 11.2a0.8 0.8 0 1 0 0 1.6a0.8 0.8 0 1 0 0-1.6Z M12 11.2a0.8 0.8 0 1 0 0 1.6a0.8 0.8 0 1 0 0-1.6Z M19 11.2a0.8 0.8 0 1 0 0 1.6a0.8 0.8 0 1 0 0-1.6Z',
 }
-export function Glyph({ name, size = 18 }: { name: keyof typeof paths; size?: number }) {
+export type GlyphName = keyof typeof paths
+export function glyphPath(name: GlyphName): string {
+  return paths[name]
+}
+export function Glyph({ name, size = 18 }: { name: GlyphName; size?: number }) {
   return (
     <svg
       aria-hidden="true"

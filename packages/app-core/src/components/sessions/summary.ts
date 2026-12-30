@@ -86,7 +86,9 @@ function updatedSummary(
   const saveId = meta.saveId ?? meta.leaf_save_id
   if (meetingIcon) next.meeting_icon = meetingIcon
   if (meetingType) next.meeting_type = meetingType
-  if (generation) next.handoff_generation = generation
+  if (typeof generation === 'number' && Number.isSafeInteger(generation) && generation >= 1) {
+    next.handoff_generation = Math.max(old.handoff_generation ?? 0, generation)
+  }
   if (typeof saveId === 'string' && saveId.trim() && !saveId.trim().startsWith('pending:')) {
     next.leaf_save_id = saveId.trim()
   }

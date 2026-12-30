@@ -43,16 +43,18 @@ export function RoleIcon({
   role,
   icon,
   size = 14,
+  fallback = 'bot',
 }: {
   sessionKey?: string
   role?: string | null
   icon?: string
   size?: number
+  fallback?: Parameters<typeof roleGlyph>[1]
 }) {
   const tabRole = useSummaries((state) => (sessionKey ? state[sessionKey]?.role : undefined))
   const name = (role || tabRole || '').replace(/^@/, '')
   const token = useRoleIcons((icons) => icons.get(name))
-  const glyph = roleGlyph(icon || token)
+  const glyph = roleGlyph(icon || token, fallback)
   return (
     <span
       data-role-icon={glyph}
@@ -129,15 +131,17 @@ export function Generation({
 }) {
   useLiveLocale()
 
-  const generation =
-    useSummaries((s) => (sessionKey ? s[sessionKey]?.handoff_generation : undefined)) ?? value ?? 1
+  const summaryGen =
+    useSummaries((s) => (sessionKey ? s[sessionKey]?.handoff_generation : undefined)) ?? 0
+  const generation = Math.max(summaryGen, value ?? 0, 1)
   if (!Number.isSafeInteger(generation) || generation < 2) return null
   return (
     <span
-      className="shrink-0 rounded-full bg-paper-300/70 px-1.5 font-mono text-[11px] text-ink-600"
+      className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-paper-300/70 px-1.5 font-mono text-[11px] text-ink-600"
       title={tr('sessions.sessionGeneration01Handoffs', {0: generation, 1: generation - 1})}
     >
-      {header ? tr('sessions.generation0', {0: generation}) : `G${generation}`}
+      <Glyph name="history" size={10} />
+      <span>{header ? tr('sessions.generation0', {0: generation}) : `G${generation}`}</span>
     </span>
   )
 }
@@ -160,23 +164,9 @@ export function WorktreeBadge({
       title={badge.title}
       aria-label={badge.title}
     >
-      <svg
-        aria-hidden="true"
-        width={iconSize}
-        height={iconSize}
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        className="shrink-0 opacity-80"
-      >
-        <circle cx="4.5" cy="3.5" r="1.5" />
-        <circle cx="4.5" cy="12.5" r="1.5" />
-        <circle cx="11.5" cy="5.5" r="1.5" />
-        <path d="M4.5 5v6M11.5 7c0 2.5-3 2.5-7 3.5" />
-      </svg>
+      <span className="inline-flex shrink-0 opacity-80">
+        <Glyph name="git-branch" size={iconSize} />
+      </span>
       <span className="truncate">{badge.label}</span>
     </span>
   )

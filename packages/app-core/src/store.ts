@@ -8209,6 +8209,7 @@ export const useStore = create<Store>((set, get) => {
   },
 
   applyChange: async (ev, options) => {
+    if (ev.scope === 'git_changed' || ev.type === 'git_changed') return
     if (folderMutationBlocks(ev.path)) return
     // The live feed's unlink handling, shared with the resync path below:
     // a deleted note's tab closes wherever it is open.

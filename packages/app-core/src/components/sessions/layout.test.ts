@@ -87,3 +87,23 @@ it('does not reopen a hidden side session or restore it under another workspace'
   workspace.content = '/first'
   expect((await reload()).useChatLayout.getState()).toMatchObject({ sides: { example: 'overlay' }, visible: null })
 })
+
+it('persists and clamps overlayWidth and overlayPos safely within viewport bounds', async () => {
+  const { useChatLayout, clampOverlayWidth, clampOverlayPos, OVERLAY_WIDTH_MIN, OVERLAY_MARGIN } = await reload()
+  expect(clampOverlayWidth(120, 1200)).toBe(OVERLAY_WIDTH_MIN)
+  expect(clampOverlayWidth(2000, 1000)).toBe(1000 - OVERLAY_MARGIN * 2)
+  expect(clampOverlayPos({ x: -50, y: -20 }, 420, 500, 1200, 800)).toEqual({
+    x: OVERLAY_MARGIN,
+    y: OVERLAY_MARGIN,
+  })
+  expect(clampOverlayPos({ x: 9999, y: 9999 }, 420, 500, 1200, 800)).toEqual({
+    x: 1200 - 420 - OVERLAY_MARGIN,
+    y: 800 - 240 - OVERLAY_MARGIN,
+  })
+  useChatLayout.setState({ overlayWidth: 380, overlayPos: { x: 140, y: 48 } })
+  const restored = await reload()
+  expect(restored.useChatLayout.getState()).toMatchObject({
+    overlayWidth: 380,
+    overlayPos: { x: 140, y: 48 },
+  })
+})
