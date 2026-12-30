@@ -363,6 +363,8 @@ export interface ChatCompletion {
     category?: string
     executionMode: 'insert' | 'action'
   }[]
+  total?: number
+  truncated?: boolean
 }
 export interface AskQuestion {
   id: string
@@ -418,6 +420,16 @@ export interface SessionUsageInfo {
   loading?: boolean
   updatedAt?: number
 }
+export interface QueuedMessageItem {
+  id: string
+  text: string
+  created_at?: number
+}
+export interface SessionQueueInfo {
+  pending?: number
+  count?: number
+  items?: QueuedMessageItem[]
+}
 export interface SessionInfo {
   backend?: SessionBackendInfo
   usage?: SessionUsageInfo
@@ -426,7 +438,7 @@ export interface SessionInfo {
   saveId?: string
   context?: { used?: number; limit?: number; percent?: number }
   cacheTtl?: number
-  queue?: { pending: number }
+  queue?: SessionQueueInfo
   loopActive?: boolean
 }
 /** Gateway snapshots combine disk session attributes with live host metadata. */
@@ -494,6 +506,7 @@ export type ChatAction =
       allowConcurrent?: boolean
     }
   | { op: 'chat.cancel'; mode: 'hard' | 'soft'; targetNodeId?: string; targetSaveId?: string }
+  | { op: 'chat.queue_remove'; id: string }
   | { op: 'child.preview.subscribe'; targetNodeId: string; childSaveId?: string }
   | { op: 'child.preview.unsubscribe'; targetNodeId?: string }
   | { op: 'completion.query'; line: string; col: number }

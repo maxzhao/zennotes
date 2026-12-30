@@ -69,9 +69,95 @@ import { openChatFileInTab, resolveChatFileTabTarget, type ChatLinkAction } from
 import { roleTag } from '../Meetings'
 import './sessions.css'
 
+const LONG_PRESS_MS = 450
+const LONG_PRESS_MOVE_PX = 10
+
+function SuggestionButton({
+  label,
+  sendText,
+  onSend,
+  onFill,
+}: {
+  label: string
+  sendText: string
+  onSend: (text: string) => void
+  onFill: (text: string) => void
+}) {
+  useLiveLocale()
+  const timerRef = useRef<number>()
+  const startRef = useRef<{ x: number; y: number; pointerId: number } | null>(null)
+  const suppressClickRef = useRef(false)
+  const cancelPress = useCallback(() => {
+    if (timerRef.current !== undefined) {
+      window.clearTimeout(timerRef.current)
+      timerRef.current = undefined
+    }
+    startRef.current = null
+  }, [])
+  useEffect(() => cancelPress, [cancelPress])
+  return (
+    <div className="group/sug relative max-w-full">
+      <button
+        type="button"
+        className="zn-chat-header-btn zn-suggestion-btn max-w-[12rem] px-2.5 py-1 text-xs"
+        onPointerDown={(e) => {
+          if (!e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return
+          suppressClickRef.current = false
+          cancelPress()
+          startRef.current = { x: e.clientX, y: e.clientY, pointerId: e.pointerId }
+          timerRef.current = window.setTimeout(() => {
+            timerRef.current = undefined
+            startRef.current = null
+            suppressClickRef.current = true
+            onFill(sendText)
+          }, LONG_PRESS_MS)
+        }}
+        onPointerMove={(e) => {
+          const start = startRef.current
+          if (!start || e.pointerId !== start.pointerId) return
+          if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > LONG_PRESS_MOVE_PX) {
+            cancelPress()
+          }
+        }}
+        onPointerUp={cancelPress}
+        onPointerCancel={cancelPress}
+        onPointerLeave={cancelPress}
+        onContextMenu={(e) => {
+          e.preventDefault()
+        }}
+        onClick={(e) => {
+          if (suppressClickRef.current) {
+            suppressClickRef.current = false
+            e.preventDefault()
+            e.stopPropagation()
+            return
+          }
+          if (e.ctrlKey || e.metaKey) {
+            e.preventDefault()
+            e.stopPropagation()
+            onFill(sendText)
+            return
+          }
+          onSend(sendText)
+        }}
+      >
+        <span className="block truncate">{label}</span>
+      </button>
+      <div
+        role="tooltip"
+        className="pointer-events-none absolute bottom-full left-0 z-20 mb-1.5 hidden w-max max-w-xs break-words rounded-lg border border-paper-300 bg-paper-100 px-2.5 py-1.5 text-xs text-ink-900 shadow-lg group-hover/sug:block group-focus-within/sug:block"
+      >
+        <div>{tr('sessions.willSend', { 0: sendText })}</div>
+        <div className="mt-0.5 text-[11px] text-ink-500">{tr('sessions.suggestionFillHint')}</div>
+      </div>
+    </div>
+  )
+}
+
 interface Bindings {
   channel: SessionChannel
   select: SelectItem
+  fillComposer: (text: string) => void
   onOpenFileLink: (action: ChatLinkAction) => void
   projectRoot?: string | null
   byId: Map<string, TimelineMessage>
@@ -87,6 +173,7 @@ function Bubble() {
   const {
     channel: c,
     select,
+    fillComposer,
     onOpenFileLink,
     projectRoot,
     byId,
@@ -147,13 +234,11 @@ function Bubble() {
   }
   const optimistic = msg.optimistic
   const optimisticLabel =
-    optimistic === 'queued'
-      ? tr('sessions.queued')
-      : optimistic === 'sending'
-        ? preparing
-          ? tr('sessions.preparingRuntime')
-          : tr('sessions.submitting')
-        : null
+    optimistic === 'sending'
+      ? preparing
+        ? tr('sessions.preparingRuntime')
+        : tr('sessions.submitting')
+      : null
   return (
     <MessagePrimitive.Root
       className="zn-chat-message group"
@@ -215,21 +300,13 @@ function Bubble() {
           data-reply-suggestions=""
         >
           {extractedSuggestions.suggestions.map((item, idx) => (
-            <div key={`${item.label}:${idx}`} className="group/sug relative max-w-full">
-              <button
-                type="button"
-                className="zn-chat-header-btn max-w-[12rem] px-2.5 py-1 text-xs"
-                onClick={() => void c.submit(item.sendText, [], 'send').catch(c.report)}
-              >
-                <span className="block truncate">{item.label}</span>
-              </button>
-              <div
-                role="tooltip"
-                className="pointer-events-none absolute bottom-full left-0 z-20 mb-1.5 hidden w-max max-w-xs break-words rounded-lg border border-paper-300 bg-paper-100 px-2.5 py-1.5 text-xs text-ink-900 shadow-lg group-hover/sug:block group-focus-within/sug:block"
-              >
-                {tr('sessions.willSend', { 0: item.sendText })}
-              </div>
-            </div>
+            <SuggestionButton
+              key={`${item.label}:${idx}`}
+              label={item.label}
+              sendText={item.sendText}
+              onSend={(text) => void c.submit(text, [], 'send').catch(c.report)}
+              onFill={fillComposer}
+            />
           ))}
         </div>
       )}
@@ -480,10 +557,25 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
     window.addEventListener('zen:active-chat-action', onAction)
     return () => window.removeEventListener('zen:active-chat-action', onAction)
   }, [c, hasTree, roster, chatPrefs])
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const fillComposer = useCallback((text: string) => {
+    const root = scrollRef.current?.closest('.zn-chat')
+    if (root) {
+      root.dispatchEvent(
+        new CustomEvent('chat-compose', {
+          cancelable: true,
+          detail: { insert: true, fillText: text },
+        }),
+      )
+    } else {
+      composer.current?.fill(text)
+    }
+  }, [])
   const value = useMemo(
     () => ({
       channel: c,
       select,
+      fillComposer,
       onOpenFileLink,
       projectRoot,
       byId: new Map(transcript.messages.map((m) => [String(m.id), m])),
@@ -495,6 +587,7 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
     [
       c,
       select,
+      fillComposer,
       onOpenFileLink,
       projectRoot,
       transcript.messages,
@@ -504,7 +597,6 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
       chatPrefs.showTurnNumbers,
     ],
   )
-  const scrollRef = useRef<HTMLDivElement>(null)
   const readerPosRef = useRef<number | null>(null)
   const chat = useMemo<React.ContextType<typeof ChatVim>>(() => ({
     mode: setMode, delivery: setDelivery,

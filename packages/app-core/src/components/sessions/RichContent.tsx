@@ -7,6 +7,7 @@ import { EditorView } from '@codemirror/view'
 import { EditorState } from '@codemirror/state'
 import { MergeView } from '@codemirror/merge'
 import { renderMarkdown } from '../../lib/markdown'
+import { writeClipboardText } from '../../lib/clipboard-text'
 import { renderMermaidSvg } from '../../lib/mermaid-render'
 import { attachInlineDiagramPanZoom } from '../../lib/inline-diagram-pan-zoom'
 import { scanBlocks, type Block } from '../../lib/mdxcn/blocks'
@@ -335,6 +336,154 @@ export function extractBundleCandidates(text: string): string[] {
   return Array.from(byVaultRel.values())
 }
 
+interface ChatTableEntry {
+  html: string
+  markdown: string
+}
+
+const WIDE_CHAR_RE = /[\u1100-\u115f\u2e80-\u9fff\uac00-\ud7a3\uff00-\uff60\uffe0-\uffe6]/
+
+function visualWidth(text: string): number {
+  const normalized = text.replace(/\s+/g, ' ').trim()
+  let width = 0
+  for (const ch of normalized) {
+    width += WIDE_CHAR_RE.test(ch) ? 1.85 : 1
+  }
+  return width
+}
+
+function escapeMdCell(text: string): string {
+  return text.replace(/\r?\n/g, '<br>').replace(/\|/g, '\\|').trim()
+}
+
+export function tableToMarkdown(table: HTMLTableElement): string {
+  const rows = Array.from(table.querySelectorAll('tr'))
+  if (!rows.length) return ''
+  const matrix = rows.map((row) =>
+    Array.from(row.querySelectorAll('th, td')).map((cell) => escapeMdCell(cell.textContent ?? '')),
+  )
+  const colCount = matrix.reduce((max, r) => Math.max(max, r.length), 0)
+  if (!colCount) return ''
+  const padRow = (r: string[]) => Array.from({ length: colCount }, (_, i) => r[i] ?? '')
+  const header = padRow(matrix[0])
+  const sep = Array.from({ length: colCount }, () => '---')
+  const body = matrix.slice(1).map(padRow)
+  return [
+    `| ${header.join(' | ')} |`,
+    `| ${sep.join(' | ')} |`,
+    ...body.map((r) => `| ${r.join(' | ')} |`),
+  ].join('\n')
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value))
+}
+
+function enhanceChatTables(
+  fragment: DocumentFragment,
+  labels: { copy: string; expand: string },
+): ChatTableEntry[] {
+  const tables: ChatTableEntry[] = []
+  const nodes = Array.from(fragment.querySelectorAll<HTMLTableElement>('table'))
+  for (const table of nodes) {
+    if (table.closest('.zn-chat-table-wrap')) continue
+    const existingColgroup = table.querySelector(':scope > colgroup')
+    if (!existingColgroup) {
+      const headerRow = table.querySelector('thead tr') ?? table.querySelector('tr')
+      const allRows = Array.from(table.querySelectorAll('tr'))
+      const bodyRows = headerRow ? allRows.filter((r) => r !== headerRow).slice(0, 50) : allRows.slice(0, 50)
+      const colCount = allRows.reduce(
+        (max, row) => Math.max(max, row.querySelectorAll('th, td').length),
+        0,
+      )
+      if (colCount > 0) {
+        const colgroup = document.createElement('colgroup')
+        const colKinds: ('short' | 'medium' | 'long')[] = []
+        for (let c = 0; c < colCount; c++) {
+          const headerCell = headerRow?.querySelectorAll('th, td')[c]
+          const headerLen = visualWidth(headerCell?.textContent ?? '')
+          let maxLen = headerLen
+          let totalLen = 0
+          let nonEmpty = 0
+          for (const row of bodyRows) {
+            const cell = row.querySelectorAll('th, td')[c]
+            if (!cell) continue
+            const w = visualWidth(cell.textContent ?? '')
+            if (w > 0) {
+              nonEmpty++
+              totalLen += w
+              if (w > maxLen) maxLen = w
+            }
+          }
+          const avgLen = nonEmpty ? totalLen / nonEmpty : headerLen
+          const col = document.createElement('col')
+          let kind: 'short' | 'medium' | 'long'
+          let widthPx: number
+          if (maxLen <= 12 && headerLen <= 12) {
+            kind = 'short'
+            widthPx = Math.round(clamp(Math.max(headerLen, maxLen) * 9 + 26, 60, 140))
+          } else if (maxLen <= 32) {
+            kind = 'medium'
+            widthPx = Math.round(clamp(Math.max(headerLen, avgLen, maxLen * 0.8) * 8.5 + 26, 112, 240))
+          } else {
+            kind = 'long'
+            widthPx = Math.round(clamp(Math.max(avgLen, 26) * 8.5 + 26, 220, 360))
+          }
+          col.style.width = `${widthPx}px`
+          colgroup.appendChild(col)
+          colKinds.push(kind)
+        }
+        table.insertBefore(colgroup, table.firstChild)
+        for (const row of allRows) {
+          Array.from(row.querySelectorAll('th, td')).forEach((cell, idx) => {
+            if (colKinds[idx]) cell.setAttribute('data-col', colKinds[idx])
+          })
+        }
+      }
+    }
+    const idx = tables.length
+    tables.push({ html: table.outerHTML, markdown: tableToMarkdown(table) })
+
+    const wrap = document.createElement('div')
+    wrap.className = 'zn-chat-table-wrap'
+    wrap.setAttribute('data-chat-table-idx', String(idx))
+
+    const toolbar = document.createElement('div')
+    toolbar.className = 'zn-chat-table-toolbar'
+    const copyBtn = document.createElement('button')
+    copyBtn.type = 'button'
+    copyBtn.className = 'zn-chat-table-btn'
+    copyBtn.textContent = labels.copy
+    copyBtn.setAttribute('data-chat-table-action', 'copy')
+    copyBtn.setAttribute('data-table-idx', String(idx))
+    copyBtn.setAttribute('aria-label', labels.copy)
+    const expandBtn = document.createElement('button')
+    expandBtn.type = 'button'
+    expandBtn.className = 'zn-chat-table-btn'
+    expandBtn.textContent = labels.expand
+    expandBtn.setAttribute('data-chat-table-action', 'expand')
+    expandBtn.setAttribute('data-table-idx', String(idx))
+    expandBtn.setAttribute('aria-label', labels.expand)
+    toolbar.append(copyBtn, expandBtn)
+
+    const existingScroll = table.parentElement?.classList.contains('zen-table-scroll')
+      ? table.parentElement
+      : null
+    if (existingScroll?.parentNode) {
+      existingScroll.parentNode.insertBefore(wrap, existingScroll)
+      existingScroll.classList.add('zn-chat-table-scroll')
+      wrap.append(toolbar, existingScroll)
+    } else if (table.parentNode) {
+      const scroll = document.createElement('div')
+      scroll.className = 'zn-chat-table-scroll'
+      table.parentNode.insertBefore(wrap, table)
+      scroll.appendChild(table)
+      wrap.append(toolbar, scroll)
+    }
+  }
+  return tables
+}
+
 export type SelectItem = (quote: string, send: boolean) => void
 export const RichText = memo(function RichText({
   text,
@@ -354,8 +503,12 @@ export const RichText = memo(function RichText({
   useLiveLocale()
 
   const root = useRef<HTMLDivElement>(null)
+  const copyFeedbackTimers = useRef<Map<HTMLElement, number>>(new Map())
   const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string; relPath?: string } | null>(null)
   const [expandedDiagram, setExpandedDiagram] = useState<ViewerDiagram | null>(null)
+  const [expandedTable, setExpandedTable] = useState<ChatTableEntry | null>(null)
+  const [tableWrap, setTableWrap] = useState(true)
+  const [modalTableCopied, setModalTableCopied] = useState(false)
   const themeId = useStore((s) => s.themeId)
   const themeMode = useStore((s) => s.themeMode)
   const mathRenderer = useStore((s) => s.mathRenderer)
@@ -365,6 +518,12 @@ export const RichText = memo(function RichText({
   const renderDiagramsEnabled = useChatDisplayPrefs((s) => s.renderMermaid)
   const deferDiagrams = streaming || !renderDiagramsEnabled
   const themeKey = `${themeId}:${themeMode}`
+  const copyTableLabel = tr('sessions.copyTable')
+  const expandTableLabel = tr('sessions.expandTable')
+  useEffect(() => () => {
+    for (const timer of copyFeedbackTimers.current.values()) window.clearTimeout(timer)
+    copyFeedbackTimers.current.clear()
+  }, [])
   const render = useMemo(() => {
     // Sanitize before insertion. The note renderer already sanitizes HTML; in a chat,
     // additionally never load remote media or permit note-specific active embeds.
@@ -435,9 +594,13 @@ export const RichText = memo(function RichText({
       item.setAttribute('role', 'button')
       item.setAttribute('tabindex', '0')
     })
+    const tables = enhanceChatTables(template.content, {
+      copy: copyTableLabel,
+      expand: expandTableLabel,
+    })
     const bundleCandidates = extractBundleCandidates(text)
-    return { html: template.innerHTML, actions, bundleCandidates }
-  }, [text, channel, !!onSelect, deferDiagrams, streaming, mathRenderer])
+    return { html: template.innerHTML, actions, bundleCandidates, tables }
+  }, [text, channel, !!onSelect, deferDiagrams, streaming, mathRenderer, copyTableLabel, expandTableLabel])
 
   const indexedBundles = useMemo(() => {
     if (!render.bundleCandidates.length) return { found: [] as string[], toProbe: [] as string[] }
@@ -576,6 +739,31 @@ export const RichText = memo(function RichText({
 
   function handleClick(target: EventTarget, event?: { preventDefault(): void }) {
     if (!(target instanceof Element)) return
+    const tableBtn = target.closest<HTMLElement>('[data-chat-table-action]')
+    if (tableBtn) {
+      event?.preventDefault()
+      const action = tableBtn.getAttribute('data-chat-table-action')
+      const idx = Number(tableBtn.getAttribute('data-table-idx'))
+      const entry = render.tables[idx]
+      if (!entry) return
+      if (action === 'copy') {
+        if (writeClipboardText(entry.markdown)) {
+          tableBtn.textContent = tr('sessions.copied')
+          const prev = copyFeedbackTimers.current.get(tableBtn)
+          if (prev !== undefined) window.clearTimeout(prev)
+          const timer = window.setTimeout(() => {
+            copyFeedbackTimers.current.delete(tableBtn)
+            if (tableBtn.isConnected) tableBtn.textContent = tr('sessions.copyTable')
+          }, 1500)
+          copyFeedbackTimers.current.set(tableBtn, timer)
+        }
+      } else if (action === 'expand') {
+        setTableWrap(true)
+        setModalTableCopied(false)
+        setExpandedTable(entry)
+      }
+      return
+    }
     const expandBtn = target.closest<HTMLElement>('[data-chat-diagram-expand]')
     if (expandBtn) {
       event?.preventDefault()
@@ -686,6 +874,42 @@ export const RichText = memo(function RichText({
           themeKey={themeKey}
           onClose={() => setExpandedDiagram(null)}
         />
+      )}
+      {expandedTable && (
+        <MediaViewerModal
+          title={tr('sessions.tablePreview')}
+          onClose={() => setExpandedTable(null)}
+          headerActions={
+            <>
+              <button
+                type="button"
+                aria-pressed={tableWrap}
+                className="rounded-md border border-paper-300 bg-paper-100 px-2.5 py-1 hover:bg-paper-200"
+                onClick={() => setTableWrap((prev) => !prev)}
+              >
+                {tableWrap ? tr('sessions.tableNoWrap') : tr('sessions.tableWrap')}
+              </button>
+              <button
+                type="button"
+                className="rounded-md border border-paper-300 bg-paper-100 px-2.5 py-1 hover:bg-paper-200"
+                onClick={() => {
+                  if (writeClipboardText(expandedTable.markdown)) {
+                    setModalTableCopied(true)
+                    window.setTimeout(() => setModalTableCopied(false), 1500)
+                  }
+                }}
+              >
+                {modalTableCopied ? tr('sessions.copied') : tr('sessions.copyTable')}
+              </button>
+            </>
+          }
+        >
+          <div
+            className="zn-chat-table-modal-scroll min-h-0 flex-1 overflow-auto p-4"
+            data-wrap={tableWrap ? 'true' : 'false'}
+            dangerouslySetInnerHTML={{ __html: expandedTable.html }}
+          />
+        </MediaViewerModal>
       )}
     </>
   )

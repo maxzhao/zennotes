@@ -47,6 +47,70 @@ function save(key: string, value?: number) {
     /* storage unavailable */
   }
 }
+const QUEUE_COLLAPSE_THRESHOLD = 3
+
+export function QueuedMessagesBar({ channel }: { channel: SessionChannel }) {
+  useLiveLocale()
+  const items = useZustandStore(channel.state, (s) => s.queuedMessages)
+  const pendingIds = useZustandStore(channel.state, (s) => s.pendingQueueIds)
+  const removingIds = useZustandStore(channel.state, (s) => s.removingQueueIds)
+  const online = useZustandStore(channel.state, (s) => s.network === 'online')
+  const [expanded, setExpanded] = useState(false)
+  useEffect(() => {
+    if (items.length <= QUEUE_COLLAPSE_THRESHOLD) setExpanded(false)
+  }, [items.length])
+  if (!items.length) return null
+  const collapsible = items.length > QUEUE_COLLAPSE_THRESHOLD
+  const showRows = !collapsible || expanded
+  return (
+    <section
+      className="zn-queued-bar"
+      aria-label={tr('sessions.queuedMessagesCount', { 0: items.length })}
+      data-queued-bar=""
+    >
+      {collapsible && (
+        <button
+          type="button"
+          className="zn-queued-summary"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((prev) => !prev)}
+        >
+          <span>{tr('sessions.queuedMessagesCount', { 0: items.length })}</span>
+          <span className="text-accent">
+            {expanded ? tr('sessions.collapseQueuedMessages') : tr('sessions.expandQueuedMessages')}
+          </span>
+        </button>
+      )}
+      {showRows && (
+        <ul className="zn-queued-list">
+          {items.map((item) => {
+            const preview = item.text.replace(/\s+/g, ' ').trim() || tr('sessions.attachments')
+            const busy = !online || pendingIds.includes(item.id) || removingIds.includes(item.id)
+            return (
+              <li key={item.id} className="zn-queued-row" data-queued-item={item.id}>
+                <span className="zn-queued-badge">{tr('sessions.queued')}</span>
+                <span className="zn-queued-preview" title={item.text || preview}>
+                  {preview}
+                </span>
+                <button
+                  type="button"
+                  className="zn-queued-remove"
+                  aria-label={tr('sessions.removeQueuedMessage')}
+                  title={tr('sessions.removeQueuedMessage')}
+                  disabled={busy}
+                  onClick={() => void channel.removeQueued(item.id)}
+                >
+                  ×
+                </button>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </section>
+  )
+}
+
 export function ComposerDock({
   channel,
   handle,
@@ -69,6 +133,7 @@ export function ComposerDock({
   const collapsed = manual || automatic || (vimMode && reading)
   const insertOnExpand = useRef(false)
   const focusOnExpand = useRef(false)
+  const fillOnExpand = useRef<string | null>(null)
   // Keep auto-collapse separate from manual preference so turning the setting off
   // or a failed send clearing sentMessageId never hides an editable draft.
   useEffect(() => {
@@ -83,7 +148,16 @@ export function ComposerDock({
     })
   }, [channel, autoCollapse])
   useLayoutEffect(() => {
-    if (!collapsed && focusOnExpand.current) {
+    if (collapsed) return
+    if (fillOnExpand.current != null) {
+      const text = fillOnExpand.current
+      fillOnExpand.current = null
+      focusOnExpand.current = false
+      insertOnExpand.current = false
+      handle.current?.fill(text)
+      return
+    }
+    if (focusOnExpand.current) {
       focusOnExpand.current = false
       handle.current?.focus(insertOnExpand.current)
       insertOnExpand.current = false
@@ -112,11 +186,17 @@ export function ComposerDock({
     const root = container.current?.closest('.zn-chat')
     const expand = (event: Event) => {
       event.preventDefault()
-      const insert =
-        event instanceof CustomEvent && event.detail && typeof event.detail.insert === 'boolean'
-          ? event.detail.insert
-          : true
-      if (!collapsed) { handle.current?.focus(insert); return }
+      const detail = event instanceof CustomEvent && event.detail && typeof event.detail === 'object'
+        ? (event.detail as { insert?: unknown; fillText?: unknown })
+        : undefined
+      const insert = typeof detail?.insert === 'boolean' ? detail.insert : true
+      const fillText = typeof detail?.fillText === 'string' ? detail.fillText : null
+      if (!collapsed) {
+        if (fillText != null) handle.current?.fill(fillText)
+        else handle.current?.focus(insert)
+        return
+      }
+      fillOnExpand.current = fillText
       insertOnExpand.current = insert
       focusOnExpand.current = true
       setReading(false)
@@ -125,7 +205,7 @@ export function ComposerDock({
     }
     root?.addEventListener('chat-compose', expand)
     return () => root?.removeEventListener('chat-compose', expand)
-  }, [collapsed, handle])
+  }, [collapsed, handle, channel.key])
   const grip = useRef<{ y: number; height: number; next: number }>()
   function resize(value: number) {
     const next = Math.round(Math.max(44, Math.min(value, window.innerHeight * 0.48)))
@@ -149,6 +229,7 @@ export function ComposerDock({
   }
   return (
     <footer className="zn-chat-width zn-composer-dock pb-2">
+      <QueuedMessagesBar channel={channel} />
       <div className="flex items-center justify-end gap-2 text-xs text-ink-500">
         {!collapsed && (
           <button

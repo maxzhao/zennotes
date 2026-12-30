@@ -19,24 +19,247 @@ import {
   acceptCompletion,
   autocompletion,
   completionStatus,
+  startCompletion,
+  type Completion,
+  type CompletionResult,
   type CompletionSource,
 } from '@codemirror/autocomplete'
 import type { ChatCompletion, Delivery } from '@zennotes/bridge-contract/web-chat'
+import { scoreMatch } from '../../lib/fuzzy-score'
 import { Glyph } from '../supervisor/Glyph'
 import { PlusIcon } from '../icons'
 import { canCancel, canSend, liveExecution, type SessionChannel } from './channel'
 
 const draftInsert = new WeakSet<SessionChannel>()
 const encoder = new TextEncoder()
+const COMPLETION_DEBOUNCE_MS = 100
+const BRACKET_TOKEN_RE = /(?:^|[^A-Za-z0-9_])(#[A-Za-z0-9_-]+(?::[A-Za-z0-9_/-]+)?\[[^\]]*)$/
+const MENTION_TOKEN_RE = /(?:^|[^A-Za-z0-9_])([@#][^\s]*)$/
+const SLASH_TOKEN_RE = /(?:^|\s)(\/[\w_:-]*)$/
+const URL_CHUNK_RE = /^(?:https?:\/\/|www\.|mailto:)/i
+const HASH_EXPANSION_PREFIX_RE = /^(?:[a-z0-9_-]+(?::[a-z0-9_/-]*)?\[|[a-z0-9_-]+:)/i
+
+export function crossesHashExpansionBoundary(fetchedQuery: string, nextQuery: string): boolean {
+  const prevPrefix = (HASH_EXPANSION_PREFIX_RE.exec(fetchedQuery)?.[0] ?? '').toLowerCase()
+  const nextPrefix = (HASH_EXPANSION_PREFIX_RE.exec(nextQuery)?.[0] ?? '').toLowerCase()
+  return nextPrefix !== '' && nextPrefix !== prevPrefix
+}
+
+export interface CompletionToken {
+  trigger: '@' | '#' | '/'
+  start: number
+  text: string
+  query: string
+}
+
 export function utf16Offset(text: string, bytes: number) {
   return new TextDecoder('utf-8', { fatal: true }).decode(encoder.encode(text).slice(0, bytes)).length
 }
+
+export function extractCompletionToken(line: string, cursorUtf16: number): CompletionToken | null {
+  const before = line.slice(0, cursorUtf16)
+  if (!before) return null
+  const bracket = BRACKET_TOKEN_RE.exec(before)
+  if (bracket) {
+    const text = bracket[1]
+    return {
+      trigger: '#',
+      start: before.length - text.length,
+      text,
+      query: text.slice(1),
+    }
+  }
+  const chunkStart = before.search(/\S+$/)
+  const chunk = chunkStart >= 0 ? before.slice(chunkStart) : ''
+  if (URL_CHUNK_RE.test(chunk)) return null
+  const mention = MENTION_TOKEN_RE.exec(before)
+  if (mention) {
+    const text = mention[1]
+    const trigger = text[0] as '@' | '#'
+    return {
+      trigger,
+      start: before.length - text.length,
+      text,
+      query: text.slice(1),
+    }
+  }
+  const slash = SLASH_TOKEN_RE.exec(before)
+  if (slash) {
+    const text = slash[1]
+    return {
+      trigger: '/',
+      start: before.length - text.length,
+      text,
+      query: text.slice(1),
+    }
+  }
+  return null
+}
+
+export function fuzzyMatchIndices(query: string, text: string): number[] {
+  if (!query || !text) return []
+  const q = query.toLowerCase()
+  const t = text.toLowerCase()
+  const direct = t.indexOf(q)
+  if (direct >= 0) {
+    return Array.from({ length: q.length }, (_, idx) => direct + idx)
+  }
+  const matched: number[] = []
+  let i = 0
+  for (let j = 0; j < t.length && i < q.length; j++) {
+    if (t[j] === q[i]) {
+      matched.push(j)
+      i++
+    }
+  }
+  return i === q.length ? matched : []
+}
+
+export function indicesToRanges(indices: readonly number[], offset = 0): number[] {
+  if (!indices.length) return []
+  const ranges: number[] = []
+  let start = indices[0] + offset
+  let end = start + 1
+  for (let i = 1; i < indices.length; i++) {
+    const pos = indices[i] + offset
+    if (pos === end) {
+      end = pos + 1
+    } else {
+      ranges.push(start, end)
+      start = pos
+      end = pos + 1
+    }
+  }
+  ranges.push(start, end)
+  return ranges
+}
+
+type ChatCompletionItem = ChatCompletion['items'][number]
+
+export interface FilteredCompletionItem {
+  item: ChatCompletionItem
+  matched: number[]
+}
+
+export function filterCompletionItems(
+  items: ChatCompletionItem[],
+  token: Pick<CompletionToken, 'trigger' | 'query'>,
+  strictClientFilter: boolean,
+): FilteredCompletionItem[] {
+  const q = token.query.trim()
+  if (!q) {
+    return items.map((item) => ({ item, matched: [] }))
+  }
+  const scored: { item: ChatCompletionItem; matched: number[]; score: number; index: number }[] = []
+  items.forEach((item, index) => {
+    const hasTriggerPrefix = item.label.startsWith(token.trigger)
+    const labelBody = hasTriggerPrefix ? item.label.slice(1) : item.label
+    const offset = hasTriggerPrefix ? 1 : 0
+    const labelScore = scoreMatch(q, labelBody)
+    const detailScore = item.detail ? scoreMatch(q, item.detail) * 0.6 : 0
+    const best = Math.max(labelScore, detailScore)
+    if (strictClientFilter && best <= 0) return
+    const rawMatched = labelScore > 0 ? fuzzyMatchIndices(q, labelBody) : []
+    scored.push({
+      item,
+      matched: indicesToRanges(rawMatched, offset),
+      score: best,
+      index,
+    })
+  })
+  scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index))
+  return scored.map(({ item, matched }) => ({ item, matched }))
+}
+
 function completion(c: SessionChannel, upload: () => void): CompletionSource {
+  let requestSeq = 0
+  let latestAppliedSeq = 0
+
+  const makeResult = (
+    from: number,
+    to: number,
+    fetchedToken: CompletionToken,
+    rawItems: ChatCompletionItem[],
+    truncated: boolean,
+    activeToken: CompletionToken,
+    strictClientFilter: boolean,
+  ): CompletionResult | null => {
+    const filtered = filterCompletionItems(rawItems, activeToken, strictClientFilter)
+    if (!filtered.length) return null
+    const matchedByOption = new WeakMap<Completion, readonly number[]>()
+    const options: Completion[] = filtered.map(({ item, matched }) => {
+      const option: Completion = {
+        label: item.label,
+        type: fetchedToken.trigger === '@' ? 'role' : undefined,
+        detail: item.detail,
+        apply(view: EditorView, _option, start: number, end: number) {
+          const draft = view.state.doc
+          const apply = (insert: string) => {
+            if (view.state.doc !== draft || view.composing) return
+            view.dispatch({
+              changes: { from: start, to: end, insert },
+              selection: { anchor: start + insert.length },
+              userEvent: 'input.complete',
+            })
+          }
+          if (fetchedToken.trigger !== '/') return apply(item.insertText)
+          if (item.label === '/upload') {
+            apply('')
+            upload()
+            return
+          }
+          void c
+            .slash(item.label)
+            .then((res) => apply(res.mode === 'insert' ? (res.text ?? item.insertText) : ''))
+            .catch(c.report)
+        },
+      }
+      if (matched.length) matchedByOption.set(option, matched)
+      return option
+    })
+    return {
+      from,
+      to,
+      filter: false,
+      options,
+      getMatch: (option) => matchedByOption.get(option) ?? [],
+      update: truncated
+        ? undefined
+        : (_current, curFrom, _curTo, nextCtx) => {
+            if (nextCtx.view?.composing) return null
+            const nextLine = nextCtx.state.doc.lineAt(nextCtx.pos)
+            const nextToken = extractCompletionToken(nextLine.text, nextCtx.pos - nextLine.from)
+            if (!nextToken || nextToken.trigger !== fetchedToken.trigger) return null
+            if (nextLine.from + nextToken.start !== curFrom) return null
+            if (
+              nextToken.query.length < fetchedToken.query.length ||
+              !nextToken.query.toLowerCase().startsWith(fetchedToken.query.toLowerCase()) ||
+              (fetchedToken.trigger === '#' &&
+                crossesHashExpansionBoundary(fetchedToken.query, nextToken.query))
+            ) {
+              return null
+            }
+            return makeResult(
+              curFrom,
+              nextCtx.pos,
+              fetchedToken,
+              rawItems,
+              truncated,
+              nextToken,
+              nextToken.query.length > fetchedToken.query.length,
+            )
+          },
+    }
+  }
+
   return async (ctx) => {
     if (ctx.view?.composing || c.state.getState().network !== 'online') return null
-    const line = ctx.state.doc.lineAt(ctx.pos),
-      prefix = line.text.slice(0, ctx.pos - line.from)
-    if (!/[#@/]/.test(prefix)) return null
+    const line = ctx.state.doc.lineAt(ctx.pos)
+    const cursor = ctx.pos - line.from
+    const token = extractCompletionToken(line.text, cursor)
+    if (!token) return null
+    const prefix = line.text.slice(0, cursor)
+    const seq = ++requestSeq
     ctx.addEventListener('abort', () => {}, { onDocChange: true })
     try {
       const result = await c.rpc<ChatCompletion>({
@@ -44,42 +267,20 @@ function completion(c: SessionChannel, upload: () => void): CompletionSource {
         line: line.text,
         col: encoder.encode(prefix).length,
       })
-      if (ctx.aborted || ctx.view?.composing || !result?.items?.length) return null
-      const from = line.from + utf16Offset(line.text, result.replaceFrom),
-        to = line.from + utf16Offset(line.text, result.replaceTo)
-      return {
-        from,
-        to,
-        filter: false,
-        options: result.items.map((item) => ({
-          label: item.label,
-          type: result.trigger === '@' ? 'role' : undefined,
-          detail: item.detail,
-          apply(view: EditorView, _option, start: number, end: number) {
-            const draft = view.state.doc
-            const apply = (insert: string) => {
-              if (view.state.doc !== draft || view.composing) return
-              view.dispatch({
-                changes: { from: start, to: end, insert },
-                selection: { anchor: start + insert.length },
-                userEvent: 'input.complete',
-              })
-            }
-            if (result.trigger !== '/') return apply(item.insertText)
-            if (item.label === '/upload') {
-              apply('')
-              upload()
-              return
-            }
-            void c
-              .slash(item.label)
-              .then((res) => apply(res.mode === 'insert' ? (res.text ?? item.insertText) : ''))
-              .catch(c.report)
-          },
-        })),
-      }
+      if (seq < latestAppliedSeq || seq !== requestSeq || ctx.aborted || ctx.view?.composing) return null
+      latestAppliedSeq = seq
+      if (!result?.items?.length) return null
+      const from = line.from + utf16Offset(line.text, result.replaceFrom)
+      const to = line.from + utf16Offset(line.text, result.replaceTo)
+      const effectiveTrigger = (
+        result.trigger === '@' || result.trigger === '#' || result.trigger === '/'
+          ? result.trigger
+          : token.trigger
+      )
+      const fetchedToken: CompletionToken = { ...token, trigger: effectiveTrigger }
+      return makeResult(from, to, fetchedToken, result.items, result.truncated === true, fetchedToken, false)
     } catch (e) {
-      if (!ctx.aborted) c.report(e)
+      if (seq === requestSeq && !ctx.aborted) c.report(e)
       return null
     }
   }
@@ -118,6 +319,7 @@ export function StopControls({ channel }: { channel: SessionChannel }) {
 export interface ComposerHandle {
   focus: (insert?: boolean) => void
   insert: (value: string) => void
+  fill: (value: string) => void
   saveSelection: () => void
 }
 export function Composer({
@@ -182,6 +384,32 @@ export function Composer({
   useEffect(() => {
     const hint = new Compartment()
     const hintText = () => placeholder(t("sessions.compose"))
+    let retriggerTimer: number | undefined
+    let syncingDraft = false
+    const clearRetrigger = () => {
+      if (retriggerTimer !== undefined) {
+        window.clearTimeout(retriggerTimer)
+        retriggerTimer = undefined
+      }
+    }
+    const scheduleRetrigger = (view: EditorView) => {
+      clearRetrigger()
+      if (syncingDraft || view.composing || !view.hasFocus || c.state.getState().network !== 'online') return
+      if (completionStatus(view.state) !== null) return
+      const pos = view.state.selection.main.head
+      const line = view.state.doc.lineAt(pos)
+      if (!extractCompletionToken(line.text, pos - line.from)) return
+      retriggerTimer = window.setTimeout(() => {
+        retriggerTimer = undefined
+        if (editor.current !== view || view.composing || !view.hasFocus) return
+        if (c.state.getState().network !== 'online' || completionStatus(view.state) !== null) return
+        const head = view.state.selection.main.head
+        const currentLine = view.state.doc.lineAt(head)
+        if (extractCompletionToken(currentLine.text, head - currentLine.from)) {
+          startCompletion(view)
+        }
+      }, COMPLETION_DEBOUNCE_MS)
+    }
     const view = (editor.current = new EditorView({
       parent: mount.current!,
       doc: c.draft,
@@ -193,7 +421,14 @@ export function Composer({
         hint.of(hintText()),
         EditorView.contentAttributes.of({ 'aria-label': tr('sessions.message'), 'aria-multiline': 'true' }),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged) c.draft = update.state.doc.toString()
+          if (update.docChanged) {
+            c.draft = update.state.doc.toString()
+            const skip = update.transactions.some(
+              (tr) => tr.isUserEvent('input.complete') || tr.isUserEvent('undo') || tr.isUserEvent('redo'),
+            )
+            if (skip) clearRetrigger()
+            else scheduleRetrigger(update.view)
+          }
         }),
         tooltips({ parent: document.body, position: 'fixed' }),
         autocompletion({
@@ -224,13 +459,15 @@ export function Composer({
               },
             },
           ],
-          activateOnTypingDelay: 100,
+          activateOnTypingDelay: COMPLETION_DEBOUNCE_MS,
           interactionDelay: 0,
           tooltipClass: () => 'zn-chat-completions',
           aboveCursor: true,
         }),
       ],
     }))
+    const onCompositionEnd = () => scheduleRetrigger(view)
+    view.contentDOM.addEventListener('compositionend', onCompositionEnd)
     const detach = vimMode
       ? composerKeys(view, {
           running: () => liveExecution(c.state.getState()),
@@ -257,11 +494,16 @@ export function Composer({
       const current = view.state.doc.toString()
       if (current === nextDraft) return
       if (force || nextDraft === '' || current === '') {
-        view.dispatch({
-          changes: { from: 0, to: view.state.doc.length, insert: nextDraft },
-          selection: { anchor: nextDraft.length },
-          scrollIntoView: true,
-        })
+        syncingDraft = true
+        try {
+          view.dispatch({
+            changes: { from: 0, to: view.state.doc.length, insert: nextDraft },
+            selection: { anchor: nextDraft.length },
+            scrollIntoView: true,
+          })
+        } finally {
+          syncingDraft = false
+        }
         if (!view.dom.closest('[hidden]')) view.focus()
       }
     })
@@ -312,8 +554,34 @@ export function Composer({
           view.focus()
         }
       },
+      fill(text) {
+        if (!text || view.composing) return
+        const current = view.state.doc.toString()
+        const next =
+          current.trim().length === 0
+            ? text
+            : current.endsWith('\n')
+              ? `${current}${text}`
+              : `${current}\n${text}`
+        syncingDraft = true
+        try {
+          view.dispatch({
+            changes: { from: 0, to: view.state.doc.length, insert: next },
+            selection: { anchor: next.length },
+            scrollIntoView: true,
+          })
+        } finally {
+          syncingDraft = false
+        }
+        if (!view.dom.closest('[hidden]')) {
+          view.focus()
+          if (vimMode) insertMode(view)
+        }
+      },
     }
     return () => {
+      clearRetrigger()
+      view.contentDOM.removeEventListener('compositionend', onCompositionEnd)
       detach?.()
       if (vimMode && c.draft && getCM(view)?.state.vim?.insertMode) draftInsert.add(c)
       else draftInsert.delete(c)

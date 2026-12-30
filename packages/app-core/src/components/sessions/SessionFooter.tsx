@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import type { Quota } from '@zennotes/bridge-contract/supervisor'
 import type { SessionBackendInfo, SessionInfo, SessionUsageInfo, SessionUsageWindow } from '@zennotes/bridge-contract/web-chat'
 import { refreshQuota, useSupervisor } from '../supervisor/feed'
+import { queueCount } from './channel'
 
 const periods = ['5h', 'weekly'] as const
 
@@ -131,7 +132,8 @@ export function SessionFooter({ info, meeting, mode, report }: {
       setRefreshing(false)
     }
   }
-  if (!mode && !label && !context && !usage && info.cacheTtl == null && !info.queue) return null
+  const queuePending = queueCount(info.queue)
+  if (!mode && !label && !context && !usage && info.cacheTtl == null && queuePending == null) return null
   return (
     <div role="status" className="zn-status-bar zn-chat-status overflow-x-auto overflow-y-hidden whitespace-nowrap tabular-nums">
       {mode && <span className="font-mono text-ink-400">{mode}</span>}
@@ -150,7 +152,7 @@ export function SessionFooter({ info, meeting, mode, report }: {
           onClick={() => void refresh()}>{refreshing ? '…' : '↻'}</button>}
       </span>}
       {info.cacheTtl != null && <span>{tr('sessions.cache')} {info.cacheTtl}s</span>}
-      {info.queue?.pending != null && <span>{tr('sessions.queue')} {info.queue.pending}</span>}
+      {queuePending != null && <span>{tr('sessions.queue')} {queuePending}</span>}
     </div>
   )
 }

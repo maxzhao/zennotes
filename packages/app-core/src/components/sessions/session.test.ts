@@ -2463,6 +2463,9 @@ it('optimistically clears composer and renders user bubble immediately, deduplic
     expect(channel.state.getState().messages.filter((m) => m.content === '乐观消息一')).toHaveLength(1)
     expect(host.querySelector('.zn-chat-message[data-optimistic]')).toBeNull()
 
+    // Return to idle before testing a failed direct send.
+    act(() => channel.receive({ type: 'activity.cleared', sessionKey: channel.key, seq: 4 }))
+
     // 4. Failure removes optimistic bubble and restores draft back into the mounted editor.
     act(() => editor.dispatch({ changes: { from: 0, insert: '会失败的消息' } }))
     act(() => { content.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
@@ -2474,6 +2477,391 @@ it('optimistically clears composer and renders user bubble immediately, deduplic
     expect(channel.state.getState().messages.some((m) => m.content === '会失败的消息')).toBe(false)
     expect(channel.draft).toBe('会失败的消息')
     expect(editor.state.doc.toString()).toBe('会失败的消息')
+  }))
+
+it('routes queued sends to QueuedMessagesBar without polluting messages, aligns count/pending, collapses >3, and removes via chat.queue_remove', () =>
+  withChat('queued-bar', async (host, channel) => {
+    const scrollSpy = vi.spyOn(channel, 'scrollToBottom')
+    act(() => channel.receive({
+      type: 'session.hydrated',
+      sessionKey: channel.key,
+      seq: 1,
+      executionState: 'running',
+      messages: [{ id: 'u1', cycle: 1, role: 'user', content: '执行中' }],
+      meta: { queue: { count: 1, items: [{ id: 'q1', text: '排队项一', created_at: 100 }] } },
+    }))
+    expect(host.querySelector('.zn-chat-status')?.textContent).toContain('排队 1')
+    expect(host.querySelector('[data-queued-bar]')?.textContent).toContain('排队项一')
+    expect(host.querySelectorAll('.zn-chat-message')).toHaveLength(1)
+
+    // Queued submit must NOT insert into view.messages or scroll to bottom.
+    let submitPromise!: Promise<boolean>
+    act(() => { submitPromise = channel.submit('排队项二', [], 'queue') })
+    expect(channel.state.getState().messages).toHaveLength(1)
+    expect(scrollSpy).not.toHaveBeenCalled()
+    expect(host.querySelector('[data-queued-bar]')?.textContent).toContain('排队项二')
+    const sendFrame = sockets[0].frames.at(-1)! as { op: string; reqId?: string; messageId?: string; delivery?: string; text?: string }
+    expect(sendFrame).toMatchObject({ op: 'chat.send', delivery: 'queue', text: '排队项二' })
+    await act(async () => {
+      channel.receive({
+        type: 'ack',
+        reqId: sendFrame.reqId,
+        ok: true,
+        result: {
+          ok: true,
+          queue: {
+            count: 2,
+            pending: 2,
+            items: [
+              { id: 'q1', text: '排队项一' },
+              { id: String(sendFrame.messageId), text: '排队项二' },
+            ],
+          },
+        },
+      })
+      await submitPromise
+    })
+    expect(channel.state.getState().info.queue).toMatchObject({ count: 2, pending: 2 })
+    expect(host.querySelector('.zn-chat-status')?.textContent).toContain('排队 2')
+
+    // Remove q1 sends chat.queue_remove and rolls back on failure.
+    const removeBtn = host.querySelector<HTMLButtonElement>('[data-queued-item="q1"] .zn-queued-remove')!
+    act(() => removeBtn.click())
+    const failRemove = sockets[0].frames.at(-1)!
+    expect(failRemove).toMatchObject({ op: 'chat.queue_remove', id: 'q1' })
+    expect(host.querySelector('[data-queued-item="q1"]')).toBeNull()
+    await act(async () => channel.receive({ type: 'error', reqId: failRemove.reqId, error: 'remove_failed' }))
+    expect(host.querySelector('[data-queued-item="q1"]')).not.toBeNull()
+
+    // >3 queued items default to collapsed summary bar and toggle open.
+    act(() => channel.receive({
+      type: 'session.meta_updated',
+      sessionKey: channel.key,
+      seq: 2,
+      meta: {
+        queue: {
+          count: 4,
+          items: [
+            { id: 'q1', text: '排队 1' },
+            { id: 'q2', text: '排队 2' },
+            { id: 'q3', text: '排队 3' },
+            { id: 'q4', text: '排队 4' },
+          ],
+        },
+      },
+    }))
+    const summary = host.querySelector<HTMLButtonElement>('.zn-queued-summary')!
+    expect(summary.getAttribute('aria-expanded')).toBe('false')
+    expect(summary.textContent).toContain('4 条消息排队中')
+    expect(host.querySelectorAll('.zn-queued-row')).toHaveLength(0)
+    act(() => summary.click())
+    expect(host.querySelectorAll('.zn-queued-row')).toHaveLength(4)
+  }))
+
+it('extracts active @/#/ completion tokens, fuzzy-matches/highlights results, triggers on rapid @arc, and discards out-of-order replies', async () => {
+  const { extractCompletionToken, fuzzyMatchIndices, filterCompletionItems } = await import('./Composer')
+  expect(extractCompletionToken('@arc', 4)).toEqual({ trigger: '@', start: 0, text: '@arc', query: 'arc' })
+  expect(extractCompletionToken('请让@arc 审查', 6)).toEqual({ trigger: '@', start: 2, text: '@arc', query: 'arc' })
+  expect(extractCompletionToken('#pip', 4)).toEqual({ trigger: '#', start: 0, text: '#pip', query: 'pip' })
+  expect(extractCompletionToken('#ability[web-fetch', 18)).toEqual({
+    trigger: '#',
+    start: 0,
+    text: '#ability[web-fetch',
+    query: 'ability[web-fetch',
+  })
+  expect(extractCompletionToken('user@example.com', 16)).toBeNull()
+  expect(extractCompletionToken('https://example.com/a#sec', 25)).toBeNull()
+  expect(extractCompletionToken('foo/bar', 7)).toBeNull()
+
+  expect(fuzzyMatchIndices('arc', 'architect')).toEqual([0, 1, 2])
+  expect(fuzzyMatchIndices('eng', 'frontend-engineer')).toEqual([9, 10, 11])
+  const filtered = filterCompletionItems(
+    [
+      { label: '@backend-engineer', insertText: '@backend-engineer ', detail: '后端工程师', executionMode: 'insert' },
+      { label: '@architect', insertText: '@architect ', detail: '架构师', executionMode: 'insert' },
+    ],
+    { trigger: '@', query: 'arc' },
+    true,
+  )
+  expect(filtered.map((f) => f.item.label)).toEqual(['@architect'])
+  expect(filtered[0].matched).toEqual([1, 4])
+  expect(filtered[0].matched.length % 2).toBe(0)
+
+  const subseq = filterCompletionItems(
+    [{ label: '@frontend-engineer', insertText: '@frontend-engineer ', detail: '前端工程师', executionMode: 'insert' }],
+    { trigger: '@', query: 'fe' },
+    true,
+  )
+  expect(subseq[0].matched).toEqual([1, 2, 6, 7])
+  expect(subseq[0].matched.length % 2).toBe(0)
+  const { indicesToRanges } = await import('./Composer')
+  expect(indicesToRanges([0, 8], 1)).toEqual([1, 2, 9, 10])
+  expect(indicesToRanges([])).toEqual([])
+
+  await withChat('completion-rapid', async (host, channel) => {
+    const { EditorView } = await import('@codemirror/view')
+    const content = host.querySelector<HTMLElement>('.zn-composer .cm-content')!
+    const editor = EditorView.findFromDOM(content)!
+    let resolveSlow!: (v: unknown) => void
+    let call = 0
+    const rpc = vi.spyOn(channel, 'rpc').mockImplementation((cmd) => {
+      call++
+      if (cmd.op === 'completion.query' && call === 1) {
+        return new Promise((resolve) => { resolveSlow = resolve })
+      }
+      return Promise.resolve({
+        trigger: '@',
+        replaceFrom: 0,
+        replaceTo: 4,
+        truncated: false,
+        items: [{ label: '@architect', insertText: '@architect ', detail: '架构师', executionMode: 'insert' }],
+      })
+    })
+    try {
+      act(() => {
+        editor.focus()
+        // First dispatch '@' (no userEvent input.type, simulating IME/rapid input); RPC #1 stays pending.
+        editor.dispatch({ changes: { from: 0, insert: '@' }, selection: { anchor: 1 } })
+      })
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 220))
+      })
+      expect(rpc).toHaveBeenCalledTimes(1)
+      // Now continue typing 'arc' before RPC #1 settles; RPC #2 resolves immediately.
+      act(() => {
+        editor.dispatch({ changes: { from: 1, insert: 'arc' }, selection: { anchor: 4 } })
+      })
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 220))
+      })
+      expect(rpc).toHaveBeenCalledTimes(2)
+      // Resolving stale RPC #1 later must not overwrite the '@architect' result from RPC #2.
+      act(() => {
+        resolveSlow?.({
+          trigger: '@',
+          replaceFrom: 0,
+          replaceTo: 1,
+          items: [{ label: '@stale-role', insertText: '@stale-role ', detail: '旧结果', executionMode: 'insert' }],
+        })
+      })
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 60))
+      })
+      const tooltip = document.body.querySelector<HTMLElement>('.cm-tooltip.cm-tooltip-autocomplete.zn-chat-completions')
+      expect(tooltip?.textContent).toContain('@architect')
+      expect(tooltip?.textContent).not.toContain('@stale-role')
+      const highlighted = Array.from(
+        tooltip!.querySelectorAll('.cm-completionMatchedText'),
+        (el) => el.textContent,
+      )
+      expect(highlighted).toEqual(['arc'])
+    } finally {
+      rpc.mockRestore()
+      document.querySelectorAll('.zn-chat-completions').forEach((el) => el.remove())
+    }
+  })
+})
+
+it('re-queries backend when # completion crosses role:/meeting:/pipeline: lazy expansion boundaries', async () => {
+  const { crossesHashExpansionBoundary } = await import('./Composer')
+  expect(crossesHashExpansionBoundary('', 'meeting:')).toBe(true)
+  expect(crossesHashExpansionBoundary('meeting', 'meeting:')).toBe(true)
+  expect(crossesHashExpansionBoundary('', 'role:')).toBe(true)
+  expect(crossesHashExpansionBoundary('role', 'role:')).toBe(true)
+  expect(crossesHashExpansionBoundary('', 'pipeline:')).toBe(true)
+  expect(crossesHashExpansionBoundary('pipeline', 'pipeline:')).toBe(true)
+  expect(crossesHashExpansionBoundary('Meeting', 'Meeting:')).toBe(true)
+  expect(crossesHashExpansionBoundary('ability', 'ability[')).toBe(true)
+  expect(crossesHashExpansionBoundary('meeting:default', 'meeting:default[')).toBe(true)
+  expect(crossesHashExpansionBoundary('', 'mee')).toBe(false)
+  expect(crossesHashExpansionBoundary('meeting:', 'meeting:default')).toBe(false)
+  expect(crossesHashExpansionBoundary('ability[foo', 'ability[foo:bar')).toBe(false)
+
+  const summaryItems = [
+    { label: '#meeting:<type>[/meeting.yaml]', insertText: '#meeting:', detail: '会议摘要', executionMode: 'insert' },
+    { label: '#role:<id>[/role.yaml]', insertText: '#role:', detail: '角色摘要', executionMode: 'insert' },
+    { label: '#pipeline:<blueprint>', insertText: '#pipeline:', detail: '流水线摘要', executionMode: 'insert' },
+  ]
+  const expandedByPrefix: Record<string, { label: string; insertText: string; detail: string; executionMode: 'insert' }[]> = {
+    '#meeting:': [
+      { label: '#meeting:default[/references/guide.md]', insertText: '#meeting:default[/references/guide.md]', detail: '默认会议参考', executionMode: 'insert' },
+    ],
+    '#role:': [
+      { label: '#role:explorer[/role.yaml]', insertText: '#role:explorer[/role.yaml]', detail: '探索者', executionMode: 'insert' },
+    ],
+    '#pipeline:': [
+      { label: '#pipeline:active-demo', insertText: '#pipeline:active-demo', detail: '活跃流水线', executionMode: 'insert' },
+    ],
+  }
+
+  for (const ns of ['meeting:', 'role:', 'pipeline:']) {
+    await withChat(`completion-lazy-${ns.slice(0, -1)}`, async (host, channel) => {
+      const { EditorView } = await import('@codemirror/view')
+      const content = host.querySelector<HTMLElement>('.zn-composer .cm-content')!
+      const editor = EditorView.findFromDOM(content)!
+      const queries: string[] = []
+      const rpc = vi.spyOn(channel, 'rpc').mockImplementation((cmd) => {
+        if (cmd.op !== 'completion.query') return Promise.resolve({})
+        const prefix = cmd.line.slice(0, cmd.col)
+        queries.push(prefix)
+        const key = Object.keys(expandedByPrefix).find((k) => prefix.startsWith(k))
+        return Promise.resolve({
+          trigger: '#',
+          replaceFrom: 0,
+          replaceTo: cmd.col,
+          truncated: false,
+          items: key ? expandedByPrefix[key] : summaryItems,
+        })
+      })
+      try {
+        act(() => {
+          editor.focus()
+          editor.dispatch({ changes: { from: 0, insert: '#' }, selection: { anchor: 1 }, userEvent: 'input.type' })
+        })
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 180))
+        })
+        expect(queries).toEqual(['#'])
+
+        // Typing "<ns>" (crossing the ':' boundary) must re-query backend even though '#' returned truncated: false.
+        act(() => {
+          editor.dispatch({ changes: { from: 1, insert: ns }, selection: { anchor: 1 + ns.length }, userEvent: 'input.type' })
+        })
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 180))
+        })
+        expect(queries).toEqual(['#', `#${ns}`])
+        const tooltip = document.body.querySelector<HTMLElement>('.cm-tooltip.cm-tooltip-autocomplete.zn-chat-completions')
+        expect(tooltip?.textContent).toContain(expandedByPrefix[`#${ns}`][0].label)
+
+        // Further narrowing inside the same namespace stays local without issuing another RPC.
+        act(() => {
+          editor.dispatch({
+            changes: { from: 1 + ns.length, insert: 'e' },
+            selection: { anchor: 2 + ns.length },
+            userEvent: 'input.type',
+          })
+        })
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 180))
+        })
+        expect(queries).toEqual(['#', `#${ns}`])
+      } finally {
+        rpc.mockRestore()
+        document.querySelectorAll('.zn-chat-completions').forEach((el) => el.remove())
+      }
+    })
+  }
+})
+
+it('enhances chat tables with wrapper, colgroup heuristics, copy, and wide modal wrap toggle', () =>
+  withChat('chat-table-c', async (host, channel) => {
+    const md = [
+      '| 状态 | 说明 |',
+      '| --- | --- |',
+      '| 通过 | 这是一段非常长的说明文字用来验证长列会自动分配宽列并在单元格内部自然换行而不会把短列挤压成竖排 |',
+    ].join('\n')
+    const writeText = vi.fn(() => Promise.resolve())
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const root = document.createElement('div')
+    document.body.appendChild(root)
+    const r = createRoot(root)
+    try {
+      act(() => r.render(createElement(RichText, { text: md, channel })))
+      const wrap = root.querySelector<HTMLElement>('.zn-chat-table-wrap')
+      const scroll = root.querySelector<HTMLElement>('.zn-chat-table-wrap > .zn-chat-table-scroll')
+      const table = scroll?.querySelector('table')
+      expect(wrap).not.toBeNull()
+      expect(table?.querySelectorAll(':scope > colgroup > col')).toHaveLength(2)
+      expect(table?.querySelector('th:first-child')?.getAttribute('data-col')).toBe('short')
+      expect(table?.querySelector('th:last-child')?.getAttribute('data-col')).toBe('long')
+
+      const copyBtn = wrap!.querySelector<HTMLButtonElement>('[data-chat-table-action="copy"]')!
+      act(() => copyBtn.click())
+      expect(writeText).toHaveBeenCalledWith(expect.stringContaining('| 状态 | 说明 |'))
+      expect(copyBtn.textContent).toBe('已复制')
+
+      const expandBtn = wrap!.querySelector<HTMLButtonElement>('[data-chat-table-action="expand"]')!
+      act(() => expandBtn.click())
+      const modalScroll = document.body.querySelector<HTMLElement>('.zn-chat-table-modal-scroll')
+      expect(modalScroll?.getAttribute('data-wrap')).toBe('true')
+      const wrapToggle = document.body.querySelector<HTMLButtonElement>('[aria-pressed="true"]')!
+      act(() => wrapToggle.click())
+      expect(modalScroll?.getAttribute('data-wrap')).toBe('false')
+    } finally {
+      act(() => r.unmount())
+      root.remove()
+    }
+  }))
+
+it('fills and expands composer on Ctrl/Meta+click and mobile long-press without direct sending', () =>
+  withChat('suggestion-fill', async (host, channel) => {
+    const { EditorView } = await import('@codemirror/view')
+    const content = host.querySelector<HTMLElement>('.zn-composer .cm-content')!
+    const editor = EditorView.findFromDOM(content)!
+    const submitSpy = vi.spyOn(channel, 'submit')
+
+    act(() => channel.receive({
+      type: 'session.hydrated',
+      sessionKey: channel.key,
+      seq: 1,
+      executionState: 'idle',
+      messages: [
+        {
+          id: 'a1',
+          cycle: 1,
+          role: 'assistant',
+          content: '请选择：\n\n```maxa-suggestions\n继续修复 | 继续处理下一项任务\n```',
+        },
+      ],
+    }))
+    const btn = host.querySelector<HTMLButtonElement>('.zn-suggestion-btn')!
+    expect(host.querySelector('[role="tooltip"]')?.textContent).toContain('Ctrl/⌘+点击或长按填入输入框')
+
+    // Collapse composer first to verify auto-expand on fill.
+    act(() => host.querySelector<HTMLButtonElement>('[aria-label="收起输入框"]')!.click())
+    const dockContainer = host.querySelector<HTMLElement>('.zn-composer-dock [id]')!
+    expect(dockContainer.hidden).toBe(true)
+
+    // Ctrl+click fills empty draft and expands composer without sending.
+    act(() => {
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }))
+    })
+    expect(submitSpy).not.toHaveBeenCalled()
+    expect(dockContainer.hidden).toBe(false)
+    expect(editor.state.doc.toString()).toBe('继续处理下一项任务')
+
+    // Meta+click appends on a new line when draft is non-empty.
+    act(() => {
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }))
+    })
+    expect(submitSpy).not.toHaveBeenCalled()
+    expect(editor.state.doc.toString()).toBe('继续处理下一项任务\n继续处理下一项任务')
+
+    // Moving finger >10px cancels long-press.
+    act(() => {
+      editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: '' } })
+      btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1, isPrimary: true, clientX: 10, clientY: 10 }))
+      btn.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 1, isPrimary: true, clientX: 30, clientY: 10 }))
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 480))
+    })
+    expect(editor.state.doc.toString()).toBe('')
+
+    // Long-press (~450ms) fills composer and suppresses trailing click direct-send.
+    act(() => {
+      btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 2, isPrimary: true, clientX: 10, clientY: 10 }))
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 480))
+    })
+    expect(editor.state.doc.toString()).toBe('继续处理下一项任务')
+    act(() => {
+      btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 2, isPrimary: true, clientX: 10, clientY: 10 }))
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    })
+    expect(submitSpy).not.toHaveBeenCalled()
   }))
 
 it('shows taskTitle temporarily for running meeting members and restores role name when idle', async () => {

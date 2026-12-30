@@ -31,8 +31,10 @@ import {
   type SettledMessage,
   type ClientCall,
   type LiveToolNode,
+  type QueuedMessageItem,
   type SessionInfo,
   type SessionMeta,
+  type SessionQueueInfo,
   type Delivery,
   type WorkerAsk,
 } from '@zennotes/bridge-contract/web-chat'
@@ -218,7 +220,7 @@ interface FormRequest {
   reject: (error: Error) => void
 }
 export interface TimelineMessage extends SettledMessage {
-  optimistic?: 'sending' | 'queued'
+  optimistic?: 'sending'
   pendingAttachments?: string[]
 }
 interface View {
@@ -227,6 +229,9 @@ interface View {
   children: ChildActivity[]
   session?: WebSession
   messages: TimelineMessage[]
+  queuedMessages: QueuedMessageItem[]
+  pendingQueueIds: string[]
+  removingQueueIds: string[]
   before?: number
   info: SessionInfo
   network: SessionNetwork
@@ -251,6 +256,9 @@ const initial: View = {
   seats: [],
   children: [],
   messages: [],
+  queuedMessages: [],
+  pendingQueueIds: [],
+  removingQueueIds: [],
   info: {},
   network: 'loading',
   refreshing: false,
@@ -261,6 +269,87 @@ const initial: View = {
   tools: [],
   sending: false,
   files: [],
+}
+export function queueCount(queue?: SessionQueueInfo): number | undefined {
+  if (!queue) return undefined
+  if (typeof queue.pending === 'number' && Number.isFinite(queue.pending)) return queue.pending
+  if (typeof queue.count === 'number' && Number.isFinite(queue.count)) return queue.count
+  if (Array.isArray(queue.items)) return queue.items.length
+  return undefined
+}
+function normalizeQueueItems(raw: unknown): QueuedMessageItem[] {
+  if (!Array.isArray(raw)) return []
+  const items: QueuedMessageItem[] = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue
+    const rec = entry as Partial<QueuedMessageItem>
+    if (typeof rec.id !== 'string' || !rec.id || typeof rec.text !== 'string') continue
+    items.push({
+      id: rec.id,
+      text: rec.text,
+      ...(typeof rec.created_at === 'number' && Number.isFinite(rec.created_at)
+        ? { created_at: rec.created_at }
+        : {}),
+    })
+  }
+  return items
+}
+function normalizeQueue(
+  metaQueue?: SessionQueueInfo,
+  prevQueue?: SessionQueueInfo,
+): SessionQueueInfo | undefined {
+  if (!metaQueue) return prevQueue
+  const hasItems = Array.isArray(metaQueue.items)
+  const items = hasItems ? normalizeQueueItems(metaQueue.items) : undefined
+  const rawCount =
+    typeof metaQueue.pending === 'number' && Number.isFinite(metaQueue.pending)
+      ? metaQueue.pending
+      : typeof metaQueue.count === 'number' && Number.isFinite(metaQueue.count)
+        ? metaQueue.count
+        : items
+          ? items.length
+          : queueCount(prevQueue)
+  const resolvedItems = hasItems ? items : rawCount === 0 ? [] : prevQueue?.items
+  const next: SessionQueueInfo = {}
+  if (rawCount != null) {
+    next.pending = rawCount
+    next.count = rawCount
+  }
+  if (resolvedItems !== undefined) next.items = resolvedItems
+  return next
+}
+function mergeQueuedWithPending(
+  incoming: QueuedMessageItem[],
+  prev: QueuedMessageItem[],
+  pendingQueueIds: string[],
+): QueuedMessageItem[] {
+  if (!pendingQueueIds.length) return incoming
+  const seen = new Set(incoming.map((m) => m.id))
+  const pendingSet = new Set(pendingQueueIds)
+  const extras = prev.filter((m) => pendingSet.has(m.id) && !seen.has(m.id))
+  return extras.length ? [...incoming, ...extras] : incoming
+}
+function projectQueuePatch(
+  view: View,
+  metaQueue?: SessionQueueInfo,
+): Pick<View, 'queuedMessages'> {
+  if (!metaQueue) return { queuedMessages: view.queuedMessages }
+  if (Array.isArray(metaQueue.items)) {
+    return {
+      queuedMessages: mergeQueuedWithPending(
+        normalizeQueueItems(metaQueue.items),
+        view.queuedMessages,
+        view.pendingQueueIds,
+      ),
+    }
+  }
+  const count = queueCount(metaQueue)
+  if (count === 0) {
+    return {
+      queuedMessages: mergeQueuedWithPending([], view.queuedMessages, view.pendingQueueIds),
+    }
+  }
+  return { queuedMessages: view.queuedMessages }
 }
 export function isMeeting(key: string, view?: View) {
   return (
@@ -416,7 +505,7 @@ function normalizeInfo(previous: SessionInfo, meta: SessionMeta = {}): SessionIn
     roleId: meta.roleId || meta.role_id || meta.role || meta.default_role || previous.roleId,
     saveId: meta.saveId || meta.leaf_save_id || previous.saveId,
     context: meta.context ?? previous.context,
-    queue: meta.queue ?? previous.queue,
+    queue: normalizeQueue(meta.queue, previous.queue),
     cacheTtl: meta.cacheTtl ?? meta.cache_ttl ?? previous.cacheTtl,
     loopActive: meta.loopActive ?? meta.loop_active ?? previous.loopActive,
   }
@@ -501,6 +590,7 @@ export function projectEvent(view: View, e: ChatEvent): Partial<View> {
           : (e.loopActive ?? stateExec ?? info.loopActive ?? view.running)
       return {
         ...hydrateHistory(view, e.messages, e.hasEarlier, e.oldestCycle),
+        ...projectQueuePatch(view, e.meta?.queue),
         tree: e.tree ? replaceTreePreservingContext(view.tree, e.tree) : view.tree,
         seats: e.group ? replaceSeatsPreservingContext(view.seats, mergeSeats([], groupSeats(e.group))) : view.seats,
         children: e.children
@@ -592,15 +682,21 @@ export function projectEvent(view: View, e: ChatEvent): Partial<View> {
           : view.children
       const baseMessages =
         message.role === 'user' ? dropMatchingOptimistic(view.messages, message) : view.messages
+      const remainingQueue =
+        message.role === 'user' && view.queuedMessages.some((q) => q.id === message.id)
+          ? view.queuedMessages.filter((q) => q.id !== message.id)
+          : view.queuedMessages
       return {
         children: remainingChildren,
         messages: merge(baseMessages, [message]),
+        ...(remainingQueue !== view.queuedMessages ? { queuedMessages: remainingQueue } : {}),
         stream: '',
         running: e.message.role === 'user' || view.running,
       }
     }
     case 'session.meta_updated':
       return {
+        ...projectQueuePatch(view, e.meta.queue),
         info: normalizeInfo(view.info, e.meta),
         running: e.meta.loopActive ?? e.meta.loop_active ?? (e.meta.execution_state ? executing(e.meta.execution_state) : view.running),
       }
@@ -622,7 +718,7 @@ type Reply = {
   type: 'ack' | 'completion.result' | 'slash.result' | 'error'
   reqId?: string
   sessionKey?: string
-  result?: { ok?: boolean; error?: string } & Partial<WorktreeBusy>
+  result?: { ok?: boolean; error?: string; queue?: SessionQueueInfo } & Partial<WorktreeBusy>
   error?: string
   ok?: boolean
 } & Partial<WorktreeBusy>
@@ -979,6 +1075,7 @@ export class SessionChannel {
     }
     if (
       (cmd.op === 'chat.cancel' && !canCancel(view)) ||
+      (cmd.op === 'chat.queue_remove' && !canSend(view)) ||
       (cmd.op === 'interaction.ask_reply' && !canAnswerAsk(view))
     )
       return Promise.reject(Error(tr('sessions.notPermittedInThisSession')))
@@ -1230,8 +1327,14 @@ export class SessionChannel {
       if (!confirmed || !canSend(view)) return false
     }
     const messageId = crypto.randomUUID()
+    const isQueued = delivery === 'queue'
     const optimisticId = `optimistic:${messageId}`
     const submittedFiles = [...files]
+    const optimisticQueueItem: QueuedMessageItem = {
+      id: messageId,
+      text,
+      created_at: Math.floor(Date.now() / 1000),
+    }
     const optimisticMessage: TimelineMessage = {
       id: optimisticId,
       cycle: 0,
@@ -1245,24 +1348,68 @@ export class SessionChannel {
     const preparing = view.network !== 'online' || view.hostState !== 'ready'
     const clearedDraft = this.draft === text && text ? text : ''
     if (clearedDraft) this.syncDraft('')
-    this.state.setState((s) => ({
-      sending: true,
-      preparing,
-      problem: undefined,
-      sentMessageId: messageId,
-      files: s.files.filter((f) => !submittedFiles.includes(f)),
-      messages: merge(s.messages, [optimisticMessage]),
-    }))
-    this.scrollToBottom()
+    this.state.setState((s) => {
+      if (isQueued) {
+        const queuedMessages = s.queuedMessages.some((m) => m.id === messageId)
+          ? s.queuedMessages
+          : [...s.queuedMessages, optimisticQueueItem]
+        const nextCount = queuedMessages.length
+        return {
+          sending: true,
+          preparing,
+          problem: undefined,
+          sentMessageId: messageId,
+          files: s.files.filter((f) => !submittedFiles.includes(f)),
+          queuedMessages,
+          pendingQueueIds: s.pendingQueueIds.includes(messageId)
+            ? s.pendingQueueIds
+            : [...s.pendingQueueIds, messageId],
+          info: {
+            ...s.info,
+            queue: { ...s.info.queue, pending: nextCount, count: nextCount, items: queuedMessages },
+          },
+        }
+      }
+      return {
+        sending: true,
+        preparing,
+        problem: undefined,
+        sentMessageId: messageId,
+        files: s.files.filter((f) => !submittedFiles.includes(f)),
+        messages: merge(s.messages, [optimisticMessage]),
+      }
+    })
+    if (!isQueued) this.scrollToBottom()
 
     const rollback = () => {
-      this.state.setState((s) => ({
-        sentMessageId: s.sentMessageId === messageId ? undefined : s.sentMessageId,
-        messages: s.messages.filter((m) => m.id !== optimisticId),
-        files: submittedFiles.length
-          ? [...submittedFiles.filter((f) => !s.files.includes(f)), ...s.files]
-          : s.files,
-      }))
+      this.state.setState((s) => {
+        if (isQueued) {
+          const queuedMessages = s.queuedMessages.filter((m) => m.id !== messageId)
+          const pendingQueueIds = s.pendingQueueIds.filter((id) => id !== messageId)
+          const nextCount = queuedMessages.length
+          return {
+            sentMessageId: s.sentMessageId === messageId ? undefined : s.sentMessageId,
+            queuedMessages,
+            pendingQueueIds,
+            info: {
+              ...s.info,
+              queue: s.info.queue || nextCount > 0
+                ? { ...s.info.queue, pending: nextCount, count: nextCount, items: queuedMessages }
+                : undefined,
+            },
+            files: submittedFiles.length
+              ? [...submittedFiles.filter((f) => !s.files.includes(f)), ...s.files]
+              : s.files,
+          }
+        }
+        return {
+          sentMessageId: s.sentMessageId === messageId ? undefined : s.sentMessageId,
+          messages: s.messages.filter((m) => m.id !== optimisticId),
+          files: submittedFiles.length
+            ? [...submittedFiles.filter((f) => !s.files.includes(f)), ...s.files]
+            : s.files,
+        }
+      })
       if (clearedDraft && !this.draft) {
         this.syncDraft(clearedDraft)
       }
@@ -1293,7 +1440,7 @@ export class SessionChannel {
       // Never transfer consent to a different occupant during a reconnect/upload.
       const current = blockingSession(this.key, this.state.getState().occupancy)
       if (current && current.session_key !== occupant?.session_key) throw Error(tr('sessions.worktreeStatusChangedSubmitAgain'))
-      await this.rpc({
+      const ack = await this.rpc<{ ok?: boolean; queue?: SessionQueueInfo }>({
         op: 'chat.send',
         ...(current && { allowConcurrent: true }),
         messageId,
@@ -1301,12 +1448,16 @@ export class SessionChannel {
         attachmentPaths: paths,
         delivery,
       })
-      if (delivery === 'queue') {
-        this.state.setState((s) => ({
-          messages: s.messages.map((m) =>
-            m.id === optimisticId ? { ...m, optimistic: 'queued' } : m,
-          ),
-        }))
+      if (isQueued) {
+        this.state.setState((s) => {
+          const pendingQueueIds = s.pendingQueueIds.filter((id) => id !== messageId)
+          if (ack && typeof ack === 'object' && ack.queue) {
+            const nextInfo = normalizeInfo(s.info, { queue: ack.queue })
+            const patch = projectQueuePatch({ ...s, pendingQueueIds }, ack.queue)
+            return { pendingQueueIds, info: nextInfo, ...patch }
+          }
+          return { pendingQueueIds }
+        })
       }
       return true
     } catch (e) {
@@ -1315,6 +1466,47 @@ export class SessionChannel {
       return false
     } finally {
       this.state.setState({ sending: false, preparing: false })
+    }
+  }
+  async removeQueued(id: string) {
+    if (!id) return false
+    const snapshot = this.state.getState()
+    if (snapshot.removingQueueIds.includes(id) || snapshot.pendingQueueIds.includes(id)) return false
+    const previousItems = snapshot.queuedMessages
+    const previousQueue = snapshot.info.queue
+    const nextItems = previousItems.filter((item) => item.id !== id)
+    const nextCount = nextItems.length
+    this.state.setState((s) => ({
+      removingQueueIds: [...s.removingQueueIds, id],
+      queuedMessages: nextItems,
+      info: {
+        ...s.info,
+        queue: { ...s.info.queue, pending: nextCount, count: nextCount, items: nextItems },
+      },
+    }))
+    try {
+      const ack = await this.rpc<{ ok?: boolean; queue?: SessionQueueInfo }>({
+        op: 'chat.queue_remove',
+        id,
+      })
+      this.state.setState((s) => {
+        const removingQueueIds = s.removingQueueIds.filter((itemId) => itemId !== id)
+        if (ack && typeof ack === 'object' && ack.queue) {
+          const info = normalizeInfo(s.info, { queue: ack.queue })
+          const patch = projectQueuePatch(s, ack.queue)
+          return { removingQueueIds, info, ...patch }
+        }
+        return { removingQueueIds }
+      })
+      return true
+    } catch (e) {
+      this.state.setState((s) => ({
+        removingQueueIds: s.removingQueueIds.filter((itemId) => itemId !== id),
+        queuedMessages: previousItems,
+        info: { ...s.info, queue: previousQueue },
+      }))
+      this.report(e)
+      return false
     }
   }
   async slash(command: string, args?: string) {
