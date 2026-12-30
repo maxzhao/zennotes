@@ -1,7 +1,8 @@
-import type { CheckoutOccupancy, HostState, WebSession } from './web-chat'
+import type { CheckoutOccupancy, HostState, QuotaPool, WebSession } from './web-chat'
 export type {
   CheckoutOccupancy,
   HostState,
+  QuotaPool,
   SessionCrossCheckoutDerived,
   SessionRuntimeChanged,
 } from './web-chat'
@@ -386,6 +387,7 @@ export interface SupervisorOverview {
   global_paused: boolean
   project_paused: Record<string, boolean>
   agy_quota: Quota
+  codex_quota?: CodexQuota
   idle_status?: IdleStatus
   roles_catalog?: { role_id: string; display_name: string; description: string; read_only: boolean; icon?: string; tags?: string[] }[]
   channel_health: ChannelHealth
@@ -739,38 +741,65 @@ export interface TelegramTopic {
   deep_link: string
   created_at: string
 }
+export type QuotaStatus = 'complete' | 'ok' | 'unavailable'
+export type QuotaProvider = 'antigravity' | 'codex' | 'all'
+export interface QuotaCredits {
+  has_credits?: boolean
+  unlimited?: boolean
+  balance?: string | number | null
+}
 export interface QuotaBucket {
   id: string
-  pool?: 'gemini' | '3p'
+  pool?: QuotaPool
   window: '5h' | 'weekly'
   remaining_fraction: number
   remaining_percent?: number
-  reset_at?: number | null
+  reset_at?: number | string | null
 }
 export type QuotaWindow = QuotaBucket
+export type QuotaPools = Partial<Record<QuotaPool, Partial<Record<'5h' | 'weekly', QuotaBucket>>>>
 export interface QuotaAccount {
   account_id: string
   is_default: boolean
-  status: 'complete' | 'unavailable'
+  status: QuotaStatus
   stale: boolean
   updated_at?: number | null
   last_attempt_at?: number
   last_error?: string | null
   last_error_message?: string | null
-  groups: { name: string; buckets: QuotaBucket[] }[]
-  pools?: Partial<Record<'gemini' | '3p', Partial<Record<'5h' | 'weekly', QuotaBucket>>>>
+  plan_type?: string | null
+  credits?: QuotaCredits | null
+  groups?: { name: string; buckets: QuotaBucket[] }[]
+  pools?: QuotaPools
 }
 export interface Quota extends Partial<
-  Pick<QuotaAccount, 'stale' | 'updated_at' | 'last_error' | 'last_error_message' | 'groups'>
+  Pick<
+    QuotaAccount,
+    'stale' | 'updated_at' | 'last_error' | 'last_error_message' | 'groups' | 'pools' | 'plan_type' | 'credits'
+  >
 > {
-  status: 'complete' | 'unavailable'
-  reason?: string
-  message?: string
+  status: QuotaStatus
+  age_seconds?: number | null
+  ttl_seconds?: number | null
+  reason?: string | null
+  message?: string | null
+  error?: string | null
   accounts?: QuotaAccount[]
   cached_at_ms?: number
   coalesced?: boolean
   default_account_id?: string | null
   deep_research?: { daily_used: number; daily_limit: number; monthly_used: number; monthly_limit: number }
+}
+export type CodexQuota = Quota
+export interface QuotaRefreshResponse extends Partial<Quota> {
+  agy_quota?: Quota
+  codex_quota?: CodexQuota
+}
+export interface QuotaUpdatedEvent extends Partial<Quota> {
+  type?: 'quota_updated'
+  agy_quota?: Quota
+  codex_quota?: CodexQuota
+  quota?: Quota
 }
 /** Keep workspace selection, credentials, cancellation and error mapping in the host transport. */
 export function supervisorClient(
@@ -784,7 +813,8 @@ export function supervisorClient(
   const { request, post, change } = transport
   const enc = encodeURIComponent
   return {
-    refreshQuota: () => post<Quota>(base + '/quota/refresh', {}),
+    refreshQuota: (body?: { provider?: QuotaProvider }) =>
+      post<QuotaRefreshResponse>(base + '/quota/refresh', body ?? {}),
     updateChannelSettings: (body: ChannelSettingsUpdate) =>
       change<ChannelSettingsResponse>(`${base}/channels/settings`, 'PUT', body),
     tags: (project_id?: string, enabled?: boolean) => {

@@ -115,6 +115,41 @@ function summarizeActiveSeats(nodes: SessionTreeNode[]): string {
   return `${seatNodeLabel(nodes[0])}正在处理`
 }
 
+function useRafStream(stream: string): string {
+  const [rendered, setRendered] = useState(stream)
+  const latestRef = useRef(stream)
+  const rafRef = useRef<number | null>(null)
+  latestRef.current = stream
+
+  useEffect(() => {
+    if (!stream || typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+      if (rafRef.current != null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafRef.current)
+        rafRef.current = null
+      }
+      setRendered(stream)
+      return
+    }
+    setRendered((prev) => (prev ? prev : stream))
+    if (rafRef.current != null) return
+    rafRef.current = window.requestAnimationFrame(() => {
+      rafRef.current = null
+      setRendered(latestRef.current)
+    })
+  }, [stream])
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current != null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafRef.current)
+        rafRef.current = null
+      }
+    }
+  }, [])
+
+  return stream ? rendered || stream : ''
+}
+
 export function RunningActivity({
   channel,
   tools,
@@ -137,6 +172,7 @@ export function RunningActivity({
   useEffect(() => {
     show(autoExpandTools)
   }, [autoExpandTools])
+  const displayStream = useRafStream(stream)
   let node = tools.at(-1)
   while (node?.members?.length) node = node.members.at(-1)
   const matchedIds = new Set<string>()
@@ -163,63 +199,77 @@ export function RunningActivity({
     mainLabel && childLabel
       ? `${mainLabel} · ${childLabel}`
       : mainLabel || activeSeatSummary || childLabel || tr('sessions.running2')
+  const hasProcessItems = toolSlots.length > 0 || unmatchedChildren.length > 0 || activeNodes.length > 0
   return (
-    <section className="zn-session-card text-xs" aria-label={tr('sessions.activity')}>
-      <button
-        type="button"
-        aria-expanded={expanded}
-        className="flex w-full items-center gap-3 text-left"
-        onClick={() => show(!expanded)}
-      >
-        <span className="min-w-0 flex-1 truncate" role="status" title={expanded ? undefined : collapsedLabel}>
-          {expanded ? tr('sessions.activity') : collapsedLabel}
-        </span>
-        <span className="shrink-0 text-ink-500">{expanded ? tr('sessions.hideActivity') : tr('sessions.showActivity')}</span>
-      </button>
-      {activeNodes.length > 0 && !stream && !tools.length && (
-        <div className="mt-2 flex flex-wrap gap-1.5" data-active-seats="">
-          {activeNodes.map((seat) => {
-            const label = seatNodeLabel(seat)
-            const status = seatStatus({
-              ...seat,
-              seatKind: seat.kind === 'subagent' ? 'member' : seat.kind,
-            })
-            return (
-              <button
-                key={seat.nodeId}
-                type="button"
-                disabled={!onOpenNode}
-                onClick={() => onOpenNode?.(seat.nodeId)}
-                className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-paper-400 bg-paper-100 px-2 py-1 text-xs text-ink-800 hover:bg-paper-300 disabled:cursor-default disabled:hover:bg-paper-100"
-              >
-                <RoleIcon role={seat.role} icon={seat.icon} size={13} />
-                <span className="truncate font-medium" title={label}>{label}</span>
-                <span className="shrink-0 text-ink-500">{status}</span>
-              </button>
-            )
-          })}
-        </div>
-      )}
-      {expanded && (
-        <div className="mt-2 max-h-[42vh] space-y-2 overflow-auto overscroll-contain">
-          {toolSlots.map(({ tool, matched }, i) => (
-            <div key={tool.callId || i} className="space-y-1.5">
-              <Activity channel={channel} node={tool} />
-              {matched.length > 0 && <ChildCards channel={channel} items={matched} />}
-            </div>
-          ))}
-          {unmatchedChildren.length > 0 && <ChildCards channel={channel} items={unmatchedChildren} />}
-          {stream && (
-            <div data-stream-body>
-              <RichText channel={channel} text={closeStream(stripSuggestionsTail(stream, true))} streaming />
+    <div className="space-y-3">
+      {(hasProcessItems || !displayStream) && (
+        <section className="zn-session-card text-xs" aria-label={tr('sessions.activity')}>
+          <button
+            type="button"
+            aria-expanded={expanded}
+            className="flex w-full items-center gap-3 text-left"
+            onClick={() => show(!expanded)}
+          >
+            <span className="min-w-0 flex-1 truncate" role="status" title={expanded ? undefined : collapsedLabel}>
+              {expanded ? tr('sessions.activity') : collapsedLabel}
+            </span>
+            <span className="shrink-0 text-ink-500">{expanded ? tr('sessions.hideActivity') : tr('sessions.showActivity')}</span>
+          </button>
+          {activeNodes.length > 0 && !displayStream && !tools.length && (
+            <div className="mt-2 flex flex-wrap gap-1.5" data-active-seats="">
+              {activeNodes.map((seat) => {
+                const label = seatNodeLabel(seat)
+                const status = seatStatus({
+                  ...seat,
+                  seatKind: seat.kind === 'subagent' ? 'member' : seat.kind,
+                })
+                return (
+                  <button
+                    key={seat.nodeId}
+                    type="button"
+                    disabled={!onOpenNode}
+                    onClick={() => onOpenNode?.(seat.nodeId)}
+                    className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-paper-400 bg-paper-100 px-2 py-1 text-xs text-ink-800 hover:bg-paper-300 disabled:cursor-default disabled:hover:bg-paper-100"
+                  >
+                    <RoleIcon role={seat.role} icon={seat.icon} size={13} />
+                    <span className="truncate font-medium" title={label}>{label}</span>
+                    <span className="shrink-0 text-ink-500">{status}</span>
+                  </button>
+                )
+              })}
             </div>
           )}
-          {!tools.length && !unmatchedChildren.length && !stream && !activeNodes.length && (
-            <span className="text-ink-500">{tr('sessions.waitingForNextStep')}</span>
+          {expanded && (
+            <div className="mt-2 max-h-[42vh] space-y-2 overflow-auto overscroll-contain">
+              {toolSlots.map(({ tool, matched }, i) => (
+                <div key={tool.callId || i} className="space-y-1.5">
+                  <Activity channel={channel} node={tool} />
+                  {matched.length > 0 && <ChildCards channel={channel} items={matched} />}
+                </div>
+              ))}
+              {unmatchedChildren.length > 0 && <ChildCards channel={channel} items={unmatchedChildren} />}
+              {!tools.length && !unmatchedChildren.length && !displayStream && !activeNodes.length && (
+                <span className="text-ink-500">{tr('sessions.waitingForNextStep')}</span>
+              )}
+            </div>
           )}
+        </section>
+      )}
+      {displayStream && (
+        <div
+          className="zn-stream-live zn-chat-body"
+          data-stream-body
+          style={{
+            maxWidth: '100%',
+            overflowWrap: 'anywhere',
+            fontSize: 'var(--chat-font-size, 15px)',
+            lineHeight: 'var(--chat-line-height, 1.65)',
+          }}
+        >
+          <RichText channel={channel} text={closeStream(stripSuggestionsTail(displayStream, true))} streaming />
         </div>
       )}
-    </section>
+    </div>
   )
 }
 

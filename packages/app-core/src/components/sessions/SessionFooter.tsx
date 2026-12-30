@@ -12,10 +12,22 @@ import { useSummaries } from './summary'
 
 const periods = ['5h', 'weekly'] as const
 
+function toResetSec(resetAt?: number | string | null): number | undefined {
+  if (typeof resetAt === 'number') {
+    if (!Number.isFinite(resetAt) || resetAt <= 0) return undefined
+    return resetAt > 1e12 ? resetAt / 1000 : resetAt
+  }
+  if (typeof resetAt === 'string' && resetAt.trim()) {
+    const parsed = Date.parse(resetAt)
+    if (Number.isFinite(parsed) && parsed > 0) return parsed / 1000
+  }
+  return undefined
+}
+
 // Mirror Neovim's `maxa.session.status.billing` countdown formatting exactly.
-export function formatQuotaCountdown(resetAt?: number | null, nowSec = Math.floor(Date.now() / 1000)): string {
-  if (typeof resetAt !== 'number' || !Number.isFinite(resetAt) || resetAt <= 0) return ''
-  const resetSec = resetAt > 1e12 ? resetAt / 1000 : resetAt
+export function formatQuotaCountdown(resetAt?: number | string | null, nowSec = Math.floor(Date.now() / 1000)): string {
+  const resetSec = toResetSec(resetAt)
+  if (resetSec == null) return ''
   const seconds = Math.max(0, resetSec - nowSec)
   let unit = 60
   let suffix = 'M'
@@ -29,19 +41,62 @@ export function formatQuotaCountdown(resetAt?: number | null, nowSec = Math.floo
   return `${Math.floor(seconds / unit)}${suffix}`
 }
 
+const ANTIGRAVITY_HINT_RE = /^(?:antigravity|agy)(?:$|[-_/])/
+
+export function resolveQuotaDriver(
+  backend?: SessionBackendInfo,
+  usagePool?: string,
+): 'codex' | 'antigravity' | undefined {
+  const provider = backend?.provider?.trim().toLowerCase() ?? ''
+  const service = backend?.service?.trim().toLowerCase() ?? ''
+  const pool = usagePool?.trim().toLowerCase() ?? ''
+  if (pool === 'codex') return 'codex'
+  if (pool === 'gemini' || pool === '3p') return 'antigravity'
+  if (provider) {
+    if (provider === 'codex' || provider.includes('codex')) return 'codex'
+    if (ANTIGRAVITY_HINT_RE.test(provider)) return 'antigravity'
+    return undefined
+  }
+  if (service) {
+    if (service === 'codex' || service.includes('codex')) return 'codex'
+    if (ANTIGRAVITY_HINT_RE.test(service)) return 'antigravity'
+    return undefined
+  }
+  const model = backend?.model?.toLowerCase() ?? ''
+  if (model.startsWith('gemini') || /^(claude|gpt)/.test(model)) return 'antigravity'
+  return undefined
+}
+
 // The supervisor cache is available even for sleeping hosts and locked history.
-export function supervisorUsage(backend: SessionBackendInfo, quota?: Quota): SessionUsageInfo | undefined {
+export function supervisorUsage(
+  backend: SessionBackendInfo,
+  quota?: Quota,
+  usagePool?: string,
+): SessionUsageInfo | undefined {
+  if (!quota) return
+  const driver = resolveQuotaDriver(backend, usagePool)
+  if (!driver) return
   const model = backend.model?.toLowerCase() ?? ''
-  const pool = model.startsWith('gemini') ? 'gemini' : /^(claude|gpt)/.test(model) ? '3p' : undefined
-  if (!pool || !quota) return
+  const pool =
+    driver === 'codex'
+      ? 'codex'
+      : model.startsWith('gemini')
+        ? 'gemini'
+        : /^(claude|gpt)/.test(model)
+          ? '3p'
+          : undefined
+  if (!pool) return
   const id = backend.account || quota.default_account_id
-  const account = quota.accounts?.find((a) => id ? a.account_id === id : a.is_default)
+  const account = quota.accounts?.find((a) => (id ? a.account_id === id : a.is_default))
   if (!account && (quota.accounts?.length || (id && id !== quota.default_account_id))) return
   const buckets = (account?.groups ?? quota.groups)?.flatMap((g) => g.buckets)
   const windows = periods.map((window) => {
-    const bucket = account?.pools?.[pool]?.[window] ?? buckets?.find(
-      (b) => b.id === `${pool}-${window}` || (b.pool === pool && b.window === window),
-    )
+    const bucket =
+      account?.pools?.[pool]?.[window] ??
+      (!account ? quota.pools?.[pool]?.[window] : undefined) ??
+      buckets?.find(
+        (b) => b.id === `${pool}-${window}` || (b.pool === pool && b.window === window),
+      )
     return {
       window,
       remainingPercent: bucket?.remaining_percent,
@@ -79,7 +134,7 @@ function Usage({ usage }: { usage?: SessionUsageInfo }) {
       ? windows.find((w) => (w.window || w.label) === period) ?? windows.filter((w) => !w.window)[i]
       : windows?.[period],
   )
-  const hasReset = buckets.some((b) => typeof b?.resetAt === 'number' && Number.isFinite(b.resetAt) && b.resetAt > 0)
+  const hasReset = buckets.some((b) => toResetSec(b?.resetAt) != null)
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000))
   useEffect(() => {
     if (!hasReset) return
@@ -185,8 +240,15 @@ export function SessionFooter({
   )
   const acp = backend?.kind === 'acp'
   const isEn = getLocale() === 'en-US'
+  const quotaDriver = acp ? resolveQuotaDriver(backend, info.usage?.pool) : undefined
+  const activeQuota =
+    quotaDriver === 'codex'
+      ? overview?.codex_quota
+      : quotaDriver === 'antigravity'
+        ? overview?.agy_quota
+        : undefined
   const usage = acp && (!info.usage || info.usage.stale || refreshed === info.usage)
-    ? supervisorUsage(backend, overview?.agy_quota) ?? info.usage
+    ? supervisorUsage(backend, activeQuota, info.usage?.pool) ?? info.usage
     : info.usage
   const serviceLabel = backend?.displayName || backend?.service || backend?.provider || backend?.kind
   const modelLabel = backend?.modelLabel || backend?.model

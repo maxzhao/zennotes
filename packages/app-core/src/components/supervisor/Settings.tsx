@@ -1,4 +1,4 @@
-import { t as tr } from '@shared/i18n'
+import { getLocale, t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
 import { useCleanup } from './ConfirmCleanupDialog'
 import { useHistoryFilters, LoadMoreBar, usePages } from './LoadMoreBar'
@@ -6,7 +6,11 @@ import { useEffect, useState } from 'react'
 import type {
   ChannelHealth,
   ChannelId,
+  Quota,
+  QuotaAccount,
   QuotaBucket,
+  QuotaCredits,
+  QuotaPool,
   StorageTarget,
   TagDefinition,
   TagInput,
@@ -584,6 +588,60 @@ function Overrule({ decision, close }: { decision: SupervisorDecision; close: ()
     </Modal>
   )
 }
+function toEpochMs(value?: number | string | null): number | null {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value <= 0) return null
+    return value > 1e12 ? value : value * 1000
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Date.parse(value)
+    if (Number.isFinite(parsed) && parsed > 0) return parsed
+  }
+  return null
+}
+function quotaHint(quota?: Quota): string | undefined {
+  return [quota?.last_error_message, quota?.message, quota?.reason].find(
+    (message): message is string => !!message && !/^[a-z0-9_]+$/i.test(message),
+  )
+}
+function quotaCachedAtMs(quota?: Quota): number | null {
+  if (!quota) return null
+  return quota.cached_at_ms ?? toEpochMs(quota.updated_at)
+}
+function resolveQuotaAccounts(quota: Quota | undefined, fallbackAccountId: string): QuotaAccount[] {
+  if (!quota) return []
+  if (quota.accounts?.length) return quota.accounts
+  if (quota.groups?.length || quota.pools) {
+    return [
+      {
+        account_id: quota.default_account_id ?? fallbackAccountId,
+        is_default: true,
+        groups: quota.groups ?? [],
+        pools: quota.pools,
+        plan_type: quota.plan_type,
+        credits: quota.credits,
+        status: quota.status,
+        stale: false,
+        last_error_message: quotaHint(quota),
+        last_error: quota.last_error,
+        updated_at: quota.updated_at,
+      },
+    ]
+  }
+  return []
+}
+function formatQuotaCredits(credits: QuotaCredits | null | undefined, isEn: boolean): string | null {
+  if (!credits) return null
+  if (credits.unlimited) return isEn ? 'Unlimited' : '无限'
+  if (credits.balance != null && String(credits.balance).trim() !== '') return String(credits.balance)
+  if (credits.has_credits === false) return isEn ? 'None' : '无'
+  return null
+}
+function quotaPoolLabel(pool: QuotaPool, isEn: boolean): string {
+  if (pool === 'gemini') return tr('supervisor.geminiPool')
+  if (pool === '3p') return tr('supervisor.claudeGPTThirdPartyPool')
+  return isEn ? 'Codex pool' : 'Codex 池'
+}
 function Bucket({ bucket, window }: { bucket?: QuotaBucket; window: '5h' | 'weekly' }) {
   useLiveLocale()
 
@@ -596,64 +654,51 @@ function Bucket({ bucket, window }: { bucket?: QuotaBucket; window: '5h' | 'week
       {label} {tr('supervisor.remaining')}{' '}
       {pct == null ? '—' : pct > 0 && pct < 0.05 ? '<0.1%' : `${pct.toFixed(pct > 0 && pct < 1 ? 1 : 0)}%`}
       {pct != null && <progress aria-label={tr('supervisor.0Remaining', {0: label})} max={100} value={pct} />}
-      <small>{tr('sessions.reset')} {when(reset == null ? null : reset * 1000)}</small>
+      <small>{tr('sessions.reset')} {when(toEpochMs(reset))}</small>
     </div>
   )
 }
-export function QuotaPanel() {
-  useLiveLocale()
-
-  const { base, busy, run, data } = usePlane()
-  const quota = data.agy_quota
-  const cachedAt = quota?.cached_at_ms ?? (quota?.updated_at != null ? quota.updated_at * 1000 : null)
-  const [refreshing, setRefreshing] = useState(false)
-  const hint = [quota?.last_error_message, quota?.message, quota?.reason].find(
-    (message) => message && !/^[a-z0-9_]+$/i.test(message),
-  )
-  const accounts = quota?.accounts?.length
-    ? quota.accounts
-    : quota?.groups?.length
-      ? [
-          {
-            account_id: quota.default_account_id ?? tr('supervisor.defaultAccount'),
-            is_default: true,
-            groups: quota.groups,
-            status: quota.status,
-            stale: false,
-            pools: undefined,
-            last_error_message: hint,
-            last_error: quota.last_error,
-            updated_at: quota.updated_at,
-          },
-        ]
-      : []
+function ProviderQuotaSection({
+  title,
+  provider,
+  quota,
+  pools,
+  isEn,
+  dimmed,
+}: {
+  title: string
+  provider: 'antigravity' | 'codex'
+  quota?: Quota
+  pools: readonly QuotaPool[]
+  isEn: boolean
+  dimmed: boolean
+}) {
+  const hint = quotaHint(quota)
+  const accounts = resolveQuotaAccounts(quota, tr('supervisor.defaultAccount'))
+  const cachedAt = quotaCachedAtMs(quota)
+  if (dimmed) {
+    return (
+      <details
+        className="sv-stack"
+        data-quota-provider={provider}
+        data-quota-configured="false"
+        style={{ opacity: 0.6 }}
+      >
+        <summary className="sv-row" style={{ cursor: 'pointer' }}>
+          <strong>{title}</strong>
+          <span className="sv-pill">{isEn ? 'Not configured' : '未配置'}</span>
+        </summary>
+        <small>{hint || (isEn ? 'This quota provider is not configured on Supervisor.' : '当前 Supervisor 未配置此配额源。')}</small>
+      </details>
+    )
+  }
   return (
-    <section className="sv-card">
+    <div className="sv-stack" data-quota-provider={provider} data-quota-configured="true">
       <div className="sv-row">
-        <h3 className="sv-grow">Antigravity / agy</h3>
+        <h4 className="sv-grow">{title}</h4>
         {cachedAt != null && (
           <small title={relativeTime(cachedAt)}>{tr('supervisor.cachedAt')} {when(cachedAt)}</small>
         )}
-        <button
-          type="button"
-          aria-busy={refreshing}
-          disabled={busy}
-          onClick={() =>
-            run(async () => {
-              setRefreshing(true)
-              try {
-                const result = await refreshQuota(base)
-                if (result.stale || result.status === 'unavailable')
-                  throw Error(tr('supervisor.quotaRefreshFailed0', {0: result.last_error_message || result.message || tr('supervisor.quotaProbeFailed')}))
-                return result.coalesced ? tr('supervisor.latestQuotaLoaded') : tr('supervisor.quotaRefreshed')
-              } finally {
-                setRefreshing(false)
-              }
-            })
-          }
-        >
-          {refreshing ? tr('supervisor.refreshing') : tr('supervisor.refreshNow')}
-        </button>
       </div>
       {quota?.stale && !accounts.some((a) => a.stale) && (
         <p className="sv-warn" role="alert">
@@ -663,14 +708,23 @@ export function QuotaPanel() {
       {!accounts.length && <p>{hint || tr('supervisor.quotaUnavailableTryLater')}</p>}
       {accounts.map((a) => {
         const buckets = a.groups?.flatMap((g) => g.buckets) ?? []
+        const planType = a.plan_type ?? quota?.plan_type
+        const creditsText = formatQuotaCredits(a.credits ?? quota?.credits, isEn)
+        const updatedMs = toEpochMs(a.updated_at)
         return (
           <div className="sv-stack" key={a.account_id}>
             <div className="sv-row">
               <strong>{a.account_id}</strong>
-              {(a.is_default || quota.default_account_id === a.account_id) && (
+              {(a.is_default || quota?.default_account_id === a.account_id) && (
                 <span className="sv-pill">{tr('supervisor.default')}</span>
               )}
-              {a.updated_at && <small>{tr('supervisor.validSnapshot')} {when(a.updated_at * 1000)}</small>}
+              {planType && <span className="sv-pill" data-quota-plan="">{planType}</span>}
+              {creditsText && (
+                <small data-quota-credits="">
+                  {isEn ? 'Credits' : '余额'} {creditsText}
+                </small>
+              )}
+              {updatedMs != null && <small>{tr('supervisor.validSnapshot')} {when(updatedMs)}</small>}
             </div>
             {(a.stale || a.status === 'unavailable') && (
               <p className="sv-warn" role="alert">
@@ -678,9 +732,9 @@ export function QuotaPanel() {
                 {a.last_error_message || hint || tr('supervisor.probeFailed')}
               </p>
             )}
-            {(['gemini', '3p'] as const).map((pool) => (
+            {pools.map((pool) => (
               <div key={pool} className="sv-pool">
-                <strong>{pool === 'gemini' ? tr('supervisor.geminiPool') : tr('supervisor.claudeGPTThirdPartyPool')}</strong>
+                <strong>{quotaPoolLabel(pool, isEn)}</strong>
                 {(['5h', 'weekly'] as const).map((window) => (
                   <Bucket
                     key={window}
@@ -698,6 +752,90 @@ export function QuotaPanel() {
           </div>
         )
       })}
+    </div>
+  )
+}
+export function QuotaPanel() {
+  useLiveLocale()
+
+  const { base, busy, run, data } = usePlane()
+  const isEn = getLocale() === 'en-US'
+  const agyQuota = data.agy_quota
+  const codexQuota = data.codex_quota
+  const timestamps = [quotaCachedAtMs(agyQuota), quotaCachedAtMs(codexQuota)].filter((t): t is number => t != null)
+  const cachedAt = timestamps.length ? Math.max(...timestamps) : null
+  const [refreshing, setRefreshing] = useState(false)
+  return (
+    <section className="sv-card">
+      <div className="sv-row">
+        <h3 className="sv-grow">{isEn ? 'Model Quotas' : '模型配额'}</h3>
+        {cachedAt != null && (
+          <small title={relativeTime(cachedAt)}>{tr('supervisor.cachedAt')} {when(cachedAt)}</small>
+        )}
+        <button
+          type="button"
+          aria-busy={refreshing}
+          disabled={busy}
+          onClick={() =>
+            run(async () => {
+              setRefreshing(true)
+              try {
+                const result = await refreshQuota(base)
+                if ('agy_quota' in result || 'codex_quota' in result) {
+                  const entries = [
+                    result.agy_quota ? { label: 'Antigravity', quota: result.agy_quota } : undefined,
+                    result.codex_quota ? { label: 'Codex', quota: result.codex_quota } : undefined,
+                  ].filter((item): item is { label: string; quota: Quota } => Boolean(item))
+                  const configured = entries.filter((e) => e.quota.reason !== 'quota_not_configured')
+                  const failed = configured.filter((e) => e.quota.stale || e.quota.status === 'unavailable')
+                  if (configured.length > 0 && failed.length === configured.length) {
+                    const first = failed[0].quota
+                    throw Error(
+                      tr('supervisor.quotaRefreshFailed0', {
+                        0: first.last_error_message || first.message || tr('supervisor.quotaProbeFailed'),
+                      }),
+                    )
+                  }
+                  if (failed.length > 0) {
+                    const summary = failed
+                      .map((e) => `${e.label}: ${quotaHint(e.quota) || tr('supervisor.quotaProbeFailed')}`)
+                      .join('；')
+                    return `${tr('supervisor.quotaRefreshed')}（${summary}）`
+                  }
+                  return entries.some((e) => e.quota.coalesced)
+                    ? tr('supervisor.latestQuotaLoaded')
+                    : tr('supervisor.quotaRefreshed')
+                }
+                if (result.stale || result.status === 'unavailable')
+                  throw Error(tr('supervisor.quotaRefreshFailed0', {0: result.last_error_message || result.message || tr('supervisor.quotaProbeFailed')}))
+                return result.coalesced ? tr('supervisor.latestQuotaLoaded') : tr('supervisor.quotaRefreshed')
+              } finally {
+                setRefreshing(false)
+              }
+            })
+          }
+        >
+          {refreshing ? tr('supervisor.refreshing') : tr('supervisor.refreshNow')}
+        </button>
+      </div>
+      <div className="sv-grid">
+        <ProviderQuotaSection
+          title="Antigravity / agy"
+          provider="antigravity"
+          quota={agyQuota}
+          pools={['gemini', '3p']}
+          isEn={isEn}
+          dimmed={agyQuota?.reason === 'quota_not_configured'}
+        />
+        <ProviderQuotaSection
+          title="OpenAI / codex"
+          provider="codex"
+          quota={codexQuota}
+          pools={['codex']}
+          isEn={isEn}
+          dimmed={!codexQuota || codexQuota.reason === 'quota_not_configured'}
+        />
+      </div>
     </section>
   )
 }

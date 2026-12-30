@@ -456,6 +456,7 @@ export interface SessionBackendInfo {
   preset?: string
   state?: string
 }
+export type QuotaPool = 'gemini' | '3p' | 'codex'
 export interface SessionUsageWindow {
   window?: string
   label?: string
@@ -463,12 +464,14 @@ export interface SessionUsageWindow {
   remainingFraction?: number
   percent?: number
   ratio?: number
-  resetAt?: number
+  resetAt?: number | string
 }
 export interface SessionUsageInfo {
   kind: 'acp_windows' | 'http_billing'
-  pool?: string
+  pool?: QuotaPool | (string & {})
   windows?: SessionUsageWindow[] | Partial<Record<'5h' | 'weekly', SessionUsageWindow>>
+  planType?: string
+  creditsBalance?: string | number | null
   balanceValue?: number
   balanceText?: string
   subscriptionText?: string

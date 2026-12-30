@@ -1840,6 +1840,114 @@ it('shows the quota POST immediately, ignores older overviews, and reloads on na
   expect(button('立即刷新').disabled).toBe(false)
 })
 
+it('renders Antigravity and Codex quota cards side-by-side, merges dual quota_updated SSE, and folds unconfigured providers', async () => {
+  const nowMs = Date.now()
+  const resetIso = '2026-12-30T19:00:00Z'
+  data.agy_quota = {
+    status: 'complete',
+    cached_at_ms: nowMs,
+    accounts: [
+      {
+        account_id: 'agy-main',
+        is_default: true,
+        status: 'complete',
+        stale: false,
+        groups: [],
+        pools: {
+          gemini: { '5h': { id: 'gemini-5h', pool: 'gemini', window: '5h', remaining_fraction: 0.72 } },
+        },
+      },
+    ],
+  }
+  data.codex_quota = {
+    status: 'ok',
+    stale: false,
+    updated_at: nowMs,
+    default_account_id: 'default',
+    pools: {
+      codex: {
+        '5h': { id: 'codex-5h', pool: 'codex', window: '5h', remaining_fraction: 0.88, remaining_percent: 88, reset_at: resetIso },
+        weekly: { id: 'codex-weekly', pool: 'codex', window: 'weekly', remaining_fraction: 0.95, remaining_percent: 95 },
+      },
+    },
+    accounts: [
+      {
+        account_id: 'default',
+        is_default: true,
+        status: 'ok',
+        stale: false,
+        updated_at: nowMs,
+        plan_type: 'plus',
+        credits: { has_credits: true, unlimited: false, balance: '30565.83' },
+        pools: {
+          codex: {
+            '5h': { id: 'codex-5h', pool: 'codex', window: '5h', remaining_fraction: 0.88, remaining_percent: 88, reset_at: resetIso },
+            weekly: { id: 'codex-weekly', pool: 'codex', window: 'weekly', remaining_fraction: 0.95, remaining_percent: 95 },
+          },
+        },
+      },
+    ],
+  }
+  await show('channels', true)
+  const agySection = host.querySelector('[data-quota-provider="antigravity"]')!
+  const codexSection = host.querySelector('[data-quota-provider="codex"]')!
+  expect(agySection.getAttribute('data-quota-configured')).toBe('true')
+  expect(codexSection.getAttribute('data-quota-configured')).toBe('true')
+  expect(agySection.textContent).toContain('Antigravity / agy')
+  expect(agySection.textContent).toContain('72%')
+  expect(codexSection.textContent).toContain('OpenAI / codex')
+  expect(codexSection.textContent).toContain('Codex 池')
+  expect(codexSection.textContent).toContain('88%')
+  expect(codexSection.textContent).toContain('95%')
+  expect(codexSection.querySelector('[data-quota-plan]')?.textContent).toBe('plus')
+  expect(codexSection.querySelector('[data-quota-credits]')?.textContent).toContain('30565.83')
+  expect(codexSection.textContent).toContain(new Date(resetIso).toLocaleString('zh-CN'))
+  expect(codexSection.textContent).toContain(new Date(nowMs).toLocaleString('zh-CN'))
+
+  // Dual SSE payload updates both providers independently.
+  const nextAgy = { ...data.agy_quota, cached_at_ms: nowMs + 5000, accounts: [{ ...data.agy_quota.accounts![0], pools: { gemini: { '5h': { id: 'gemini-5h', pool: 'gemini' as const, window: '5h' as const, remaining_fraction: 0.64 } } } }] }
+  const nextCodex = { ...data.codex_quota, updated_at: nowMs + 5000, accounts: [{ ...data.codex_quota.accounts![0], credits: { has_credits: true, unlimited: false, balance: '30100.00' }, pools: { codex: { '5h': { id: 'codex-5h', pool: 'codex' as const, window: '5h' as const, remaining_fraction: 0.51, remaining_percent: 51 } } } }] }
+  data.agy_quota = nextAgy
+  data.codex_quota = nextCodex
+  await act(async () => {
+    streams[0].dispatchEvent(
+      new MessageEvent('quota_updated', { data: JSON.stringify({ agy_quota: nextAgy, codex_quota: nextCodex }) }),
+    )
+  })
+  expect(host.querySelector('[data-quota-provider="antigravity"]')?.textContent).toContain('64%')
+  expect(host.querySelector('[data-quota-provider="codex"]')?.textContent).toContain('51%')
+  expect(host.querySelector('[data-quota-provider="codex"] [data-quota-credits]')?.textContent).toContain('30100.00')
+
+  // Single-provider SSE merges codex_quota without dropping agy_quota.
+  const newerCodex = { ...nextCodex, updated_at: nowMs + 10000, accounts: [{ ...nextCodex.accounts[0], pools: { codex: { '5h': { id: 'codex-5h', pool: 'codex' as const, window: '5h' as const, remaining_fraction: 0.42, remaining_percent: 42 } } } }] }
+  data.codex_quota = newerCodex
+  await act(async () => {
+    streams[0].dispatchEvent(
+      new MessageEvent('quota_updated', { data: JSON.stringify({ codex_quota: newerCodex }) }),
+    )
+  })
+  expect(host.querySelector('[data-quota-provider="antigravity"]')?.textContent).toContain('64%')
+  expect(host.querySelector('[data-quota-provider="codex"]')?.textContent).toContain('42%')
+
+  // Combined refresh succeeds gracefully when Codex is unconfigured and folds/dims it.
+  const unconfiguredCodex = { status: 'unavailable' as const, reason: 'quota_not_configured' }
+  data.codex_quota = unconfiguredCodex
+  http.mockImplementationOnce(async (url, init) => {
+    expect(url).toBe(base + '/quota/refresh')
+    expect(init?.method).toBe('POST')
+    return Response.json({ agy_quota: nextAgy, codex_quota: unconfiguredCodex })
+  })
+  await click('立即刷新')
+  expect(host.textContent).toContain('已刷新配额')
+  const foldedCodex = host.querySelector('details[data-quota-provider="codex"]') as HTMLDetailsElement
+  expect(foldedCodex).not.toBeNull()
+  expect(foldedCodex.open).toBe(false)
+  expect(foldedCodex.getAttribute('data-quota-configured')).toBe('false')
+  expect(foldedCodex.style.opacity).toBe('0.6')
+  expect(foldedCodex.textContent).toContain('未配置')
+  expect(foldedCodex.textContent).not.toContain('quota_not_configured')
+})
+
 it('guards trigger retention, exports only on request and confirms a full database upgrade', async () => {
   fixture = ({ pathname }) =>
     pathname.endsWith('/storage/stats')

@@ -779,6 +779,159 @@ it('uses only the matched ACP pool and account and publishes a refresh through t
     expect(bar.textContent).toContain('5h 80%·weekly —')
   }))
 
+it('isolates Codex quota from AGY 3p pool, supports ISO reset_at, and keeps SessionFooter free of credits', () =>
+  withChat('footer-codex', async (host, c) => {
+    const { currentOverview } = await import('../supervisor/feed')
+    const { formatQuotaCountdown, resolveQuotaDriver, supervisorUsage } = await import('./SessionFooter')
+    const agyQuota = {
+      status: 'complete' as const,
+      default_account_id: 'main',
+      accounts: [
+        {
+          account_id: 'main',
+          status: 'complete' as const,
+          is_default: true,
+          stale: false,
+          groups: [],
+          pools: {
+            '3p': {
+              '5h': { id: '3p-5h', pool: '3p' as const, window: '5h' as const, remaining_fraction: 0.1 },
+              weekly: { id: '3p-weekly', pool: '3p' as const, window: 'weekly' as const, remaining_fraction: 0.05 },
+            },
+          },
+        },
+      ],
+    }
+    const nowSec = Math.floor(Date.now() / 1000)
+    const fiveHourIso = new Date((nowSec + 3 * 3600 + 120) * 1000).toISOString()
+    const weeklyIso = new Date((nowSec + 5 * 86400 + 120) * 1000).toISOString()
+    const codexQuota = {
+      status: 'ok' as const,
+      stale: false,
+      updated_at: Date.now(),
+      default_account_id: 'default',
+      pools: {
+        codex: {
+          '5h': { id: 'codex-5h', pool: 'codex' as const, window: '5h' as const, remaining_fraction: 0.88, remaining_percent: 88, reset_at: fiveHourIso },
+          weekly: { id: 'codex-weekly', pool: 'codex' as const, window: 'weekly' as const, remaining_fraction: 0.95, remaining_percent: 95, reset_at: weeklyIso },
+        },
+      },
+      accounts: [
+        {
+          account_id: 'default',
+          is_default: true,
+          status: 'ok' as const,
+          stale: false,
+          updated_at: Date.now(),
+          plan_type: 'plus',
+          credits: { has_credits: true, unlimited: false, balance: '30565.83' },
+          pools: {
+            codex: {
+              '5h': { id: 'codex-5h', pool: 'codex' as const, window: '5h' as const, remaining_fraction: 0.88, remaining_percent: 88, reset_at: fiveHourIso },
+              weekly: { id: 'codex-weekly', pool: 'codex' as const, window: 'weekly' as const, remaining_fraction: 0.95, remaining_percent: 95, reset_at: weeklyIso },
+            },
+          },
+        },
+      ],
+    }
+
+    expect(formatQuotaCountdown(fiveHourIso, nowSec)).toBe('3H')
+    expect(resolveQuotaDriver({ provider: 'codex', model: 'gpt-6.3-astra' })).toBe('codex')
+    expect(resolveQuotaDriver({ service: 'Codex', model: 'gpt-5.4' })).toBe('codex')
+    expect(resolveQuotaDriver({ provider: 'openai', model: 'gpt-5.4' })).toBeUndefined()
+    expect(resolveQuotaDriver({ model: 'gpt-5.4' }, 'codex')).toBe('codex')
+    expect(resolveQuotaDriver({ provider: 'antigravity', model: 'gpt-oss-120b' })).toBe('antigravity')
+    expect(resolveQuotaDriver({ provider: 'agy_max', service: 'agy_max/chat', model: 'claude-opus-4-6' })).toBe('antigravity')
+    expect(resolveQuotaDriver({ provider: 'agy_max', service: 'agy_max/chat', model: 'gemini-3-pro' }, 'gemini')).toBe('antigravity')
+    expect(resolveQuotaDriver({ provider: 'agy_kallenbachlabarge', service: 'agy_kallenbachlabarge/chat', model: 'gpt-oss-120b' }, '3p')).toBe('antigravity')
+    expect(resolveQuotaDriver({ service: 'agy_max/chat', model: 'claude-opus-4-6' })).toBe('antigravity')
+    expect(resolveQuotaDriver({ provider: 'legacy', model: 'gemini-3-pro' })).toBeUndefined()
+
+    // Resolve multi-account agy_* providers from AGY quota.
+    expect(
+      supervisorUsage({ provider: 'agy_max', service: 'agy_max/chat', model: 'claude-opus-4-6', account: 'main' }, agyQuota),
+    ).toMatchObject({
+      kind: 'acp_windows',
+      pool: '3p',
+      windows: [
+        { window: '5h', remainingFraction: 0.1 },
+        { window: 'weekly', remainingFraction: 0.05 },
+      ],
+    })
+    expect(
+      supervisorUsage({ provider: 'agy_max', service: 'agy_max/chat', model: 'claude-opus-4-6', account: 'main' }, agyQuota, '3p'),
+    ).toMatchObject({
+      kind: 'acp_windows',
+      pool: '3p',
+    })
+
+    // Never bleed Codex or non-AGY gpt-* sessions into AGY 3p pool.
+    expect(supervisorUsage({ provider: 'codex', model: 'gpt-5.4', account: 'main' }, agyQuota)).toBeUndefined()
+    expect(supervisorUsage({ service: 'Codex', model: 'gpt-5.4', account: 'main' }, agyQuota)).toBeUndefined()
+    expect(supervisorUsage({ provider: 'openai', model: 'gpt-5.4', account: 'main' }, agyQuota)).toBeUndefined()
+    expect(supervisorUsage({ model: 'gpt-5.4', account: 'main' }, agyQuota, 'codex')).toBeUndefined()
+
+    // Resolve Codex quota by account, default account, and top-level pools.
+    expect(supervisorUsage({ provider: 'codex', model: 'gpt-6.3-astra', account: 'default' }, codexQuota)).toMatchObject({
+      kind: 'acp_windows',
+      pool: 'codex',
+      windows: [
+        { window: '5h', remainingPercent: 88, resetAt: fiveHourIso },
+        { window: 'weekly', remainingPercent: 95, resetAt: weeklyIso },
+      ],
+    })
+    expect(supervisorUsage({ provider: 'codex', model: 'gpt-6.3-astra', account: 'other' }, codexQuota)).toBeUndefined()
+    expect(
+      supervisorUsage({ provider: 'codex', model: 'o3-mini' }, { ...codexQuota, accounts: undefined })?.pool,
+    ).toBe('codex')
+
+    // Hydrate Codex session with only AGY 3p in overview: must NOT show AGY 10%/5%.
+    act(() => c.receive({
+      type: 'session.hydrated',
+      sessionKey: c.key,
+      seq: 1,
+      messages: [],
+      meta: {
+        backend: { kind: 'acp', provider: 'codex', service: 'Codex', model: 'gpt-6.3-astra', account: 'main' },
+      },
+    }))
+    const bar = host.querySelector('.zn-chat-status')!
+    const request = vi.mocked(fetch).mockClear().mockResolvedValueOnce(Response.json({ agy_quota: agyQuota }))
+    await act(async () => bar.querySelector<HTMLButtonElement>('[aria-label="刷新配额"]')!.click())
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(bar.textContent).not.toContain('10%')
+    expect(bar.textContent).not.toContain('5%')
+
+    // Refresh combined { agy_quota, codex_quota } and bind account 'default': shows Codex windows without credits balance.
+    act(() => c.state.setState({
+      info: {
+        backend: { kind: 'acp', provider: 'codex', service: 'Codex', model: 'gpt-6.3-astra', account: 'default' },
+        usage: { kind: 'acp_windows', pool: 'codex', stale: true, planType: 'plus', creditsBalance: '30565.83' },
+      },
+    }))
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ agy_quota: agyQuota, codex_quota: codexQuota }))
+    await act(async () => bar.querySelector<HTMLButtonElement>('[aria-label="刷新配额"]')!.click())
+    expect(currentOverview()?.codex_quota?.accounts?.[0].plan_type).toBe('plus')
+    expect(bar.textContent).toContain('3H 88%·5D 95%')
+    expect(bar.textContent).not.toContain('30565.83')
+    expect(bar.textContent).not.toContain('plus')
+
+    // Multi-account agy_* session consumes overview.agy_quota both without and with usage.pool.
+    act(() => c.state.setState({
+      info: {
+        backend: { kind: 'acp', provider: 'agy_max', service: 'agy_max/chat', model: 'claude-opus-4-6', account: 'main' },
+      },
+    }))
+    expect(bar.textContent).toContain('5h 10%·weekly 5%')
+    act(() => c.state.setState({
+      info: {
+        backend: { kind: 'acp', provider: 'agy_max', service: 'agy_max/chat', model: 'claude-opus-4-6', account: 'main' },
+        usage: { kind: 'acp_windows', pool: '3p', stale: true },
+      },
+    }))
+    expect(bar.textContent).toContain('5h 10%·weekly 5%')
+  }))
+
 it('uses the document status frame without intrinsic height or a second set of dividers', () =>
   withChat('status-frame', async (host) => {
     const footer = host.querySelector<HTMLElement>('.zn-chat-status[role=status]')!

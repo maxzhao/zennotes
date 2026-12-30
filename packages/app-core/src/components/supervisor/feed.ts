@@ -29,7 +29,16 @@ import {
   type WorktreeBusy,
 } from '@zennotes/bridge-contract/web-chat'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { supervisorClient, type Quota, type SupervisorOverview, type SupervisorProject } from '@zennotes/bridge-contract/supervisor'
+import {
+  supervisorClient,
+  type CodexQuota,
+  type Quota,
+  type QuotaProvider,
+  type QuotaRefreshResponse,
+  type QuotaUpdatedEvent,
+  type SupervisorOverview,
+  type SupervisorProject,
+} from '@zennotes/bridge-contract/supervisor'
 import { webWorkspace } from '../../lib/web-workspace'
 import { idleTransportMs, observeForeground, resumeCooldownMs, staleAfterHiddenMs } from '../../lib/foreground-resume'
 
@@ -273,20 +282,72 @@ export function resetReadReportPaths() {
 }
 
 // A late overview must not undo a newer quota POST or SSE snapshot.
+function quotaTimestampMs(q: Quota) {
+  if (q.cached_at_ms != null) return q.cached_at_ms
+  if (q.updated_at == null) return 0
+  return q.updated_at > 1e12 ? q.updated_at : q.updated_at * 1000
+}
 function latestQuota(previous: Quota | undefined, next: Quota) {
-  const time = (q: Quota) => q.cached_at_ms ?? (q.updated_at ?? 0) * 1000
-  return previous && time(previous) > time(next) ? previous : next
+  if (next.reason === 'quota_not_configured') return next
+  return previous && quotaTimestampMs(previous) > quotaTimestampMs(next) ? previous : next
 }
-function publishQuota(quota: Quota) {
+function isQuotaPayload(value: unknown): value is Quota {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    'status' in value &&
+    typeof (value as Quota).status === 'string' &&
+    ['complete', 'ok', 'unavailable'].includes((value as Quota).status)
+  )
+}
+function extractQuotaUpdate(payload: QuotaRefreshResponse | QuotaUpdatedEvent | Quota | unknown): {
+  agy_quota?: Quota
+  codex_quota?: CodexQuota
+} {
+  if (!payload || typeof payload !== 'object') return {}
+  const record = payload as QuotaUpdatedEvent
+  if ('agy_quota' in record || 'codex_quota' in record) {
+    return {
+      agy_quota: isQuotaPayload(record.agy_quota) ? record.agy_quota : undefined,
+      codex_quota: isQuotaPayload(record.codex_quota) ? record.codex_quota : undefined,
+    }
+  }
+  const single = record.quota ?? record
+  return isQuotaPayload(single) ? { agy_quota: single } : {}
+}
+function publishQuota(payload: QuotaRefreshResponse | QuotaUpdatedEvent | Quota) {
   const { overview } = snapshot
-  if (!overview || !quota || !['complete', 'unavailable'].includes(quota.status)) return
-  const current = overview.agy_quota
-  const next = latestQuota(current, quota)
-  if (next === current) return
-  publish({ ...snapshot, overview: { ...overview, agy_quota: { deep_research: current?.deep_research, ...next } } })
+  if (!overview) return
+  const patch = extractQuotaUpdate(payload)
+  let nextAgy = overview.agy_quota
+  let nextCodex = overview.codex_quota
+  let changed = false
+  if (patch.agy_quota) {
+    const candidate = latestQuota(overview.agy_quota, patch.agy_quota)
+    if (candidate !== overview.agy_quota) {
+      nextAgy = { deep_research: overview.agy_quota?.deep_research, ...candidate }
+      changed = true
+    }
+  }
+  if (patch.codex_quota) {
+    const candidate = latestQuota(overview.codex_quota, patch.codex_quota)
+    if (candidate !== overview.codex_quota) {
+      nextCodex = candidate
+      changed = true
+    }
+  }
+  if (!changed) return
+  publish({
+    ...snapshot,
+    overview: {
+      ...overview,
+      agy_quota: nextAgy,
+      ...(nextCodex !== undefined ? { codex_quota: nextCodex } : {}),
+    },
+  })
 }
-export async function refreshQuota(base: string) {
-  const result = await api(base).refreshQuota()
+export async function refreshQuota(base: string, provider?: QuotaProvider) {
+  const result = await api(base).refreshQuota(provider ? { provider } : undefined)
   if (base === snapshot.base) publishQuota(result)
   // ServiceScope.run also forces a full overview on successful mutations.
   return result
@@ -537,6 +598,7 @@ function observe(scope: Snapshot) {
       stopTitles ??= observeTabTitles(scope.base, signal)
       lastOverview = Date.now()
       if (overview.agy_quota) overview.agy_quota = latestQuota(snapshot.overview?.agy_quota, overview.agy_quota)
+      if (overview.codex_quota) overview.codex_quota = latestQuota(snapshot.overview?.codex_quota, overview.codex_quota)
       const nextOverview = withoutSettled(overview, scope.global)
       reconcileStaleSummaries(nextOverview, beforeSummaries, scope.global)
       publish({ ...scope, overview: nextOverview })
@@ -561,7 +623,7 @@ function observe(scope: Snapshot) {
               else if (instanceEvents.includes(update.type)) instancesChanged = true
               const key = update.session_key ?? update.card?.session_key ?? update.card?.prompt?.session_key
               if (update.type === 'quota_updated') {
-                publishQuota(update.agy_quota ?? update.quota ?? update)
+                publishQuota(update)
                 runtimeVersion++
                 void refresh()
                 return
