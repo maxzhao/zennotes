@@ -3010,33 +3010,34 @@ it('opens the linked session and sets a jump target from a pending approval card
   await act(async () => {
     crossBtn!.click()
   })
-  expect(navigateWorkspace).toHaveBeenCalledWith(webWorkspace.globalURL)
-  const saved = sessionStorage.getItem('zen:pending-maxa-link-jump:v1')
-  expect(saved).toBeTruthy()
-  expect(JSON.parse(saved!)).toMatchObject({
-    uri: 'maxa://chat/web%3Aglobal%3Asess-g?msg=msg-g-9&req=worker_ask%3Ajump-global',
-    destinationPath: new URL(webWorkspace.globalURL, location.origin).pathname,
-  })
+  expect(navigateWorkspace).toHaveBeenCalledWith(
+    `${webWorkspace.globalURL}#chat/web%3Aglobal%3Asess-g?msg=msg-g-9&req=worker_ask%3Ajump-global`,
+    { newTab: true },
+  )
+  expect(sessionStorage.getItem('zen:pending-maxa-link-jump:v1')).toBeNull()
 
-  // Landing on the destination workspace consumes the stashed jump target.
+  // Cold-start landing on the destination workspace via the hash route jumps straight to the session.
   open.mockClear()
   const prevPath = location.pathname
+  const prevHash = location.hash
   const prevScope = webWorkspace.scope
   Object.assign(webWorkspace, { scope: 'global' })
-  history.replaceState(null, '', new URL(webWorkspace.globalURL, location.origin).pathname)
+  history.replaceState(
+    null,
+    '',
+    `${new URL(webWorkspace.globalURL, location.origin).pathname}#chat/web%3Aglobal%3Asess-g?msg=msg-g-9&req=worker_ask%3Ajump-global`,
+  )
   try {
-    const jumped = takePendingMaxaLinkJump()
-    expect(jumped).not.toBeNull()
-    navigateMaxaLink(jumped!.target, { source: 'pending', dedupKey: jumped!.dedupKey })
+    navigateMaxaLink(location.hash, { source: 'hash' })
     expect(useSessionJumpTarget.getState().target).toMatchObject({
       sessionKey: 'web:global:sess-g',
       messageId: 'msg-g-9',
       requestId: 'worker_ask:jump-global',
     })
-    expect(sessionStorage.getItem('zen:pending-maxa-link-jump:v1')).toBeNull()
+    expect(takePendingMaxaLinkJump()).toBeNull()
   } finally {
     Object.assign(webWorkspace, { scope: prevScope })
-    history.replaceState(null, '', prevPath)
+    history.replaceState(null, '', prevPath + prevHash)
     const remaining = useSessionJumpTarget.getState().target
     if (remaining) clearSessionJumpTarget(remaining.nonce)
   }

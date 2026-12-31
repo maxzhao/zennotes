@@ -256,6 +256,8 @@ function remoteAssetUrl(assetPath: string): string | null {
 }
 
 const api: ZenBridge = {
+  getBacklinksByUri: (uri: string) =>
+    Promise.resolve({ uri, canonical: uri, count: 0, references: [] }),
   getCapabilities: (): ZenCapabilities => DESKTOP_CAPABILITIES,
   getAppInfo: (): ZenAppInfo => ({ ...DESKTOP_APP_INFO, ...getInstallInfo() }),
   platform: (): Promise<NodeJS.Platform> => ipcRenderer.invoke(IPC.APP_PLATFORM),

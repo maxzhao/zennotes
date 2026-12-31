@@ -62,6 +62,7 @@ export interface NavigateMaxaLinkResult {
     | 'extension_unavailable'
     | 'project_unreachable'
     | 'pending_extensions'
+    | 'pending_supervisor'
 }
 
 export interface MaxaExtensionHostBridge {
@@ -71,7 +72,7 @@ export interface MaxaExtensionHostBridge {
     view: string,
     preferGlobal: boolean,
   ): { found: boolean; isGlobalTarget: boolean; slot: 'tab' | 'sidebar' | 'workbench' } | null
-  openView(path: string): void
+  openView(path: string, hash?: string): void
 }
 
 let extensionHostBridge: MaxaExtensionHostBridge | null = null
@@ -252,8 +253,12 @@ function activeProjectContext(opts: NavigateMaxaLinkOptions): {
   return { projectId, checkout: tree?.path ?? null, project }
 }
 
-function openSplitFromChat(chatSessionKey: string, tabPath: string): void {
+function openSplitFromChat(chatSessionKey: string, tabPath: string, nextHash?: string): void {
   const state = useStore.getState()
+  state.recordNoteJump?.(tabPath, nextHash)
+  if (nextHash && typeof location !== 'undefined' && location.hash !== nextHash) {
+    replaceExtensionHash(nextHash)
+  }
   const panes = allLeaves(state.paneLayout)
   const existing = panes.find((p) => p.tabs.includes(tabPath))
   if (existing) {
@@ -297,9 +302,37 @@ function performCrossWorkspaceNavigation(
   target: MaxaLinkTarget,
   opts: NavigateMaxaLinkOptions,
 ): NavigateMaxaLinkResult {
-  if (opts.newTab) {
+  if (opts.newTab !== false) {
+    const fullUrl = destinationWithNewTabAnchor(destination, target)
     opts.onBeforeNavigate?.()
-    void navigateWorkspace(destinationWithNewTabAnchor(destination, target), { newTab: true })
+    void navigateWorkspace(fullUrl, { newTab: true }).catch((err) => {
+      const blocked =
+        err instanceof Error &&
+        (err.name === 'PopupBlockedError' || err.message === 'POPUP_BLOCKED')
+      if (blocked) {
+        useToastStore.getState().addToast(
+          '浏览器拦截了新标签页打开，请允许弹窗或选择在当前页打开',
+          'info',
+          {
+            label: '当前页打开',
+            onClick: () => {
+              void navigateWorkspace(fullUrl, { newTab: false }).catch((fallbackErr) => {
+                useToastStore.getState().addToast(
+                  `打开目标工作区失败：${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`,
+                  'error',
+                )
+              })
+            },
+          },
+          10000,
+        )
+        return
+      }
+      useToastStore.getState().addToast(
+        `打开目标工作区失败：${err instanceof Error ? err.message : String(err)}`,
+        'error',
+      )
+    })
     return { ok: true, reason: 'cross_workspace' }
   }
   const currentTarget: MaxaLinkTarget = {
@@ -401,11 +434,10 @@ function dispatchExtensionTarget(
   // Regular tab views keep a query-free tab key and read search reactively from location.hash;
   // workbench views carry ?search so replaceExtensionTabInLeaf updates them in place.
   const tabPath = resolved.slot === 'workbench' || isWorkbenchExtensionTabPath(baseTab) ? fullTab : baseTab
-  if (location.hash !== hash) replaceExtensionHash(hash)
   if (opts.source === 'chat' && opts.chatSessionKey && resolved.slot !== 'workbench') {
-    openSplitFromChat(opts.chatSessionKey, tabPath)
+    openSplitFromChat(opts.chatSessionKey, tabPath, hash)
   } else {
-    extensionHostBridge.openView(tabPath)
+    extensionHostBridge.openView(tabPath, hash)
   }
   return { ok: true }
 }
@@ -523,6 +555,10 @@ export function navigateMaxaLink(
       }
       const ctx = activeProjectContext(opts)
       if (!ctx.projectId || ctx.projectId === '__global__' || !ctx.checkout) {
+        const sup = currentSupervisor()
+        if (opts.source === 'hash' && !sup.global && !sup.overview) {
+          return { ok: false, reason: 'pending_supervisor' }
+        }
         toast(`请在项目工作区内打开代码文件：${payload.path}`, 'info')
         return { ok: false, reason: 'missing_project_context' }
       }
@@ -573,6 +609,10 @@ export function navigateMaxaLink(
       const ctx = activeProjectContext(opts)
       const isGlobalVault = webWorkspace.scope === 'global' || ctx.projectId === '__global__'
       if (payload.plane === 'code' && (isGlobalVault || !ctx.projectId || !ctx.checkout)) {
+        const sup = currentSupervisor()
+        if (opts.source === 'hash' && !isGlobalVault && !sup.global && !sup.overview) {
+          return { ok: false, reason: 'pending_supervisor' }
+        }
         toast(`请在项目工作区内查看代码 Diff：${payload.path}`, 'info')
         return { ok: false, reason: 'missing_project_context' }
       }

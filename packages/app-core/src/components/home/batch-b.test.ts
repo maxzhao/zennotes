@@ -1067,18 +1067,13 @@ describe('Batch B (#7 notifications & #1 home dashboard)', () => {
     expect(writes.length).toBe(writesBefore)
 
     openDailyReportNote('reports/daily/2026-12-27.md', { dedupKey: 'dk' })
-    expect(navigateWorkspace).toHaveBeenCalledWith('/zen/')
-    history.replaceState(null, '', '/zen/')
-    const jumpedReport = takePendingMaxaLinkJump()
-    expect(jumpedReport).toMatchObject({
-      dedupKey: 'dk',
-      target: {
-        workspace: { kind: 'current' },
-        payload: { kind: 'note', path: 'reports/daily/2026-12-27.md' },
-      },
-    })
+    expect(navigateWorkspace).toHaveBeenCalledWith(
+      new URL('/zen/?open=reports%2Fdaily%2F2026-12-27.md', location.origin).href,
+      { newTab: true },
+    )
+    expect(takePendingMaxaLinkJump()).toBeNull()
 
-    // Major 4: global scope clicking project pipeline & .md minutes stashes jump to project workspace
+    // Major 4: global scope clicking project pipeline & .md minutes opens a new tab with cold-start URL
     Object.assign(webWorkspace, {
       scope: 'global',
       projectId: null,
@@ -1090,23 +1085,22 @@ describe('Batch B (#7 notifications & #1 home dashboard)', () => {
       { kind: 'pipeline', ref: 'p1' },
       { projectId: 'p1', data: mockOverview },
     )
-    expect(navigateWorkspace).toHaveBeenCalledWith('/zen/p/alpha/')
-    history.replaceState(null, '', '/zen/p/alpha/')
-    expect(takePendingMaxaLinkJump()?.target).toEqual({
-      workspace: { kind: 'current' },
-      payload: { kind: 'ext', global: false, name: 'pipeline-admin', view: 'workbench', search: '' },
-    })
+    expect(navigateWorkspace).toHaveBeenCalledWith(
+      '/zen/p/alpha/#ext/pipeline-admin/workbench',
+      { newTab: true },
+    )
+    expect(takePendingMaxaLinkJump()).toBeNull()
 
     vi.mocked(navigateWorkspace).mockClear()
     openNoticeTarget(
       { kind: 'minutes', ref: 'meetings/review.md' },
       { projectId: 'p1', data: mockOverview },
     )
-    expect(navigateWorkspace).toHaveBeenCalledWith('/zen/p/alpha/')
-    expect(takePendingMaxaLinkJump()?.target).toEqual({
-      workspace: { kind: 'current' },
-      payload: { kind: 'note', path: 'meetings/review.md' },
-    })
+    expect(navigateWorkspace).toHaveBeenCalledWith(
+      new URL('/zen/p/alpha/?open=meetings%2Freview.md', location.origin).href,
+      { newTab: true },
+    )
+    expect(takePendingMaxaLinkJump()).toBeNull()
     history.replaceState(null, '', '/')
   })
 

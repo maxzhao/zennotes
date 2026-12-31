@@ -12,10 +12,12 @@ import {
   isExtensionTabPath,
   isWorkbenchExtensionTabPath,
   parseExtensionHash,
+  parseExtensionTab,
   replaceExtensionHash,
   replaceExtensionTabInLeaf,
 } from './lib/extension-path'
-import { parseProjectTab } from '@shared/workbench'
+import { parseProjectDiffTab, parseProjectTab } from '@shared/workbench'
+import { isScheduleTabPath } from '@shared/schedule'
 import { confirmChoiceApp } from './lib/confirm-requests'
 import {
   hasDirtyProjectFiles,
@@ -1858,6 +1860,7 @@ function discoverFolders(s: Store, folders: FolderEntry[], assets: AssetMeta[] =
 
 export interface NoteJumpLocation {
   path: string
+  hash?: string
   editorSelectionAnchor: number
   editorSelectionHead: number
   editorScrollTop: number
@@ -1925,7 +1928,7 @@ function getVisiblePreviewScrollElement(): HTMLElement | null {
  * (`zen://asset/Foo.csv`), which EditorPane renders as a database grid. Both
  * must round-trip through the note jump history so Ctrl+O returns to the grid.
  */
-function isDatabaseSurfaceTabPath(path: string | null | undefined): path is string {
+function isDatabaseSurfaceTabPath(path: string | null | undefined): boolean {
   if (!path) return false
   if (isDatabaseTabPath(path)) return true
   return isAssetTabPath(path) && isDatabaseCsvPath(assetPathFromTab(path) ?? '')
@@ -1938,10 +1941,37 @@ function isDatabaseSurfaceTabPath(path: string | null | undefined): path is stri
  * user navigates to on purpose and expects the jumplist to return to (#633).
  * Other virtual tabs (plain assets, help, trash…) stay excluded.
  */
+function currentJumpHash(path: string | null | undefined): string {
+  if (!path || !isExtensionTabPath(path) || isWorkbenchExtensionTabPath(path)) return ''
+  if (typeof location === 'undefined' || !location.hash) return ''
+  const route = parseExtensionHash(location.hash)
+  const base = extensionTabBasePath(path)
+  if (!route || !base) return ''
+  const routeBase = `ext:${route.global ? 'global:' : ''}${route.name}/${route.view}`
+  const tabParsed = parseExtensionTab(base)
+  if (
+    routeBase === base ||
+    (tabParsed && tabParsed.global && !route.global && route.name === tabParsed.name && route.view === tabParsed.view)
+  ) {
+    return location.hash
+  }
+  return ''
+}
+
 function isJumpHistoryTabPath(path: string | null | undefined): path is string {
   if (!path) return false
   if (!isWorkspaceVirtualTabPath(path)) return true
-  return isDatabaseSurfaceTabPath(path) || isTasksTabPath(path) || isTagsTabPath(path)
+  return (
+    isDatabaseSurfaceTabPath(path) ||
+    isTasksTabPath(path) ||
+    isTagsTabPath(path) ||
+    !!parseProjectTab(path) ||
+    !!parseProjectDiffTab(path) ||
+    isChatTabPath(path) ||
+    isExtensionTabPath(path) ||
+    isWorkspaceTool(path) ||
+    isScheduleTabPath(path)
+  )
 }
 
 function captureNoteJumpLocation(state: {
@@ -1949,13 +1979,16 @@ function captureNoteJumpLocation(state: {
   editorViewRef: EditorView | null
 }): NoteJumpLocation | null {
   if (!isJumpHistoryTabPath(state.selectedPath)) return null
-  // Panel surfaces (Tasks, Tags, a database grid) render no editor, so a
-  // lingering editorViewRef belongs to some other note; capturing its scroll
-  // would smuggle meaningless numbers into the entry and defeat the
-  // consecutive-duplicate dedup. Only the place itself is worth recording.
+  // Panel surfaces (Tasks, Tags, a database grid, code/diff/chat/extension tabs)
+  // render no vault note editor, so a lingering editorViewRef belongs to some
+  // other note; capturing its scroll would smuggle meaningless numbers into the
+  // entry and defeat consecutive-duplicate dedup. Only the place (plus any
+  // active extension query hash) is worth recording.
   if (isWorkspaceVirtualTabPath(state.selectedPath)) {
+    const hash = currentJumpHash(state.selectedPath)
     return {
       path: state.selectedPath,
+      ...(hash ? { hash } : {}),
       editorSelectionAnchor: 0,
       editorSelectionHead: 0,
       editorScrollTop: 0,
@@ -2348,6 +2381,7 @@ function sameNoteJumpLocation(a: NoteJumpLocation | null, b: NoteJumpLocation | 
   if (!a || !b) return false
   return (
     a.path === b.path &&
+    (a.hash ?? '') === (b.hash ?? '') &&
     a.editorSelectionAnchor === b.editorSelectionAnchor &&
     a.editorSelectionHead === b.editorSelectionHead &&
     a.editorScrollTop === b.editorScrollTop &&
@@ -2385,9 +2419,13 @@ function noteHistoryAfterJump(
     noteBackstack: NoteJumpLocation[]
     noteForwardstack: NoteJumpLocation[]
   },
-  nextPath: string
+  nextPath: string,
+  nextHash?: string
 ): { noteBackstack: NoteJumpLocation[]; noteForwardstack: NoteJumpLocation[] } {
-  if (!isJumpHistoryTabPath(state.selectedPath) || state.selectedPath === nextPath) {
+  const currentPath = state.selectedPath
+  const samePath = currentPath === nextPath
+  const sameDest = samePath && (nextHash === undefined || currentJumpHash(currentPath) === nextHash)
+  if (!isJumpHistoryTabPath(currentPath) || sameDest) {
     return { noteBackstack: state.noteBackstack, noteForwardstack: state.noteForwardstack }
   }
   return {
@@ -3686,6 +3724,7 @@ interface Store {
   ) => Promise<void>
   /** Reload the vault's Typst preamble notes (tag-driven math definitions). */
   refreshTypstPreambles: () => Promise<void>
+  recordNoteJump: (nextPath: string, nextHash?: string) => void
   jumpToPreviousNote: () => Promise<void>
   jumpToNextNote: () => Promise<void>
   toggleRecentNote: () => Promise<void>
@@ -5427,8 +5466,14 @@ export const useStore = create<Store>((set, get) => {
       const nextLayout =
         updateLeaf(latest.paneLayout, leafNow.id, (l) => leafWithAddedTab(l, relPath)) ??
         latest.paneLayout
+      const { noteBackstack: nextBackstack, noteForwardstack: nextForwardstack } =
+        historyMode === 'push'
+          ? noteHistoryAfterJump(latest, relPath)
+          : { noteBackstack: latest.noteBackstack, noteForwardstack: latest.noteForwardstack }
       set({
         paneLayout: nextLayout,
+        noteBackstack: nextBackstack,
+        noteForwardstack: nextForwardstack,
         loadingNote: false,
         pendingJumpLocation: null,
         ...activeFieldsFrom(nextLayout, latest.activePaneId, latest.noteContents, latest.noteDirty)
@@ -5564,15 +5609,33 @@ export const useStore = create<Store>((set, get) => {
     set({ loadingNote: true })
     while (source.length > 0) {
       const target = source.pop() ?? null
-      if (!target || target.path === get().selectedPath || !isJumpHistoryTabPath(target.path)) {
+      if (!target || !isJumpHistoryTabPath(target.path)) {
         continue
       }
-      // A virtual surface in the history — a database grid a record page was
-      // opened from, or the Tasks/Tags view (#633). Reopen the tab instead of
-      // loading note content, and record the current location on the opposite
-      // stack so the jump stays reversible.
+      const currentPath = get().selectedPath
+      const sameLocation =
+        target.path === currentPath &&
+        (target.hash ?? '') === currentJumpHash(currentPath)
+      if (sameLocation) {
+        continue
+      }
+      // A virtual surface in the history — a database grid, Tasks/Tags (#633),
+      // project code/diff, chat, approvals, schedule, or extension view. Reopen
+      // the tab instead of loading note content, and record the current location
+      // on the opposite stack so the jump stays reversible.
       if (isWorkspaceVirtualTabPath(target.path)) {
+        const targetPath = target.path
         const latest = get()
+        const targetBase = isWorkbenchExtensionTabPath(targetPath)
+          ? extensionTabBasePath(targetPath)
+          : null
+        const targetLeaf =
+          allLeaves(latest.paneLayout).find(
+            (l) =>
+              l.tabs.includes(targetPath) ||
+              (targetBase !== null && l.tabs.some((t) => extensionTabBasePath(t) === targetBase))
+          ) ?? findLeaf(latest.paneLayout, latest.activePaneId)
+        const targetLeafId = targetLeaf?.id ?? latest.activePaneId
         const opposite =
           direction === 'back' ? latest.noteForwardstack : latest.noteBackstack
         const nextOpposite = appendNoteJumpHistory(opposite, captureNoteJumpLocation(latest))
@@ -5584,11 +5647,30 @@ export const useStore = create<Store>((set, get) => {
         })
         // Tasks/Tags go through focusTabInPane, which carries each panel's
         // reopen semantics (focus claim, task refresh) and records no history
-        // of its own; database surfaces keep their selectNote path.
-        if (isDatabaseSurfaceTabPath(target.path)) {
-          await selectNoteImpl(target.path, 'preserve')
+        // of its own; database surfaces keep their selectNote path; workbench
+        // extension tabs replace in place and keep location.hash aligned.
+        if (isDatabaseSurfaceTabPath(targetPath)) {
+          await selectNoteImpl(targetPath, 'preserve')
+        } else if (isWorkbenchExtensionTabPath(targetPath)) {
+          if (typeof location !== 'undefined' && typeof history !== 'undefined') {
+            const nextHash = `#ext/${targetPath.slice(4)}`
+            if (location.hash !== nextHash) replaceExtensionHash(nextHash)
+          }
+          await get().openNoteInPane(targetLeafId, targetPath)
         } else {
-          await get().focusTabInPane(latest.activePaneId, target.path)
+          if (
+            isExtensionTabPath(targetPath) &&
+            typeof location !== 'undefined' &&
+            typeof history !== 'undefined'
+          ) {
+            const nextHash = target.hash ?? ''
+            if (nextHash && location.hash !== nextHash) {
+              replaceExtensionHash(nextHash)
+            } else if (!nextHash && currentJumpHash(targetPath)) {
+              replaceExtensionHash('')
+            }
+          }
+          await get().focusTabInPane(targetLeafId, targetPath)
         }
         return
       }
@@ -5597,7 +5679,9 @@ export const useStore = create<Store>((set, get) => {
         const content = await readNoteContent(target.path, get())
         if (!isCurrent() || noteReadCacheKey(get(), target.path) !== scope) return
         const latest = get()
-        const leaf = findLeaf(latest.paneLayout, latest.activePaneId)
+        const leaf =
+          allLeaves(latest.paneLayout).find((l) => l.tabs.includes(target.path)) ??
+          findLeaf(latest.paneLayout, latest.activePaneId)
         if (!leaf) continue
         const currentSnapshot = captureNoteJumpLocation(latest)
         const opposite =
@@ -5616,7 +5700,8 @@ export const useStore = create<Store>((set, get) => {
           pendingJumpLocation: target,
           noteBackstack: direction === 'back' ? source : nextOpposite,
           noteForwardstack: direction === 'back' ? nextOpposite : source,
-          ...activeFieldsFrom(nextLayout, latest.activePaneId, contents, dirty)
+          activePaneId: leaf.id,
+          ...activeFieldsFrom(nextLayout, leaf.id, contents, dirty)
         })
         return
       } catch (err) {
@@ -7935,6 +8020,14 @@ export const useStore = create<Store>((set, get) => {
       }
     }
     set({ typstPreambleNotes: loaded })
+  },
+
+  recordNoteJump: (nextPath, nextHash) => {
+    const state = get()
+    const next = noteHistoryAfterJump(state, nextPath, nextHash)
+    if (next.noteBackstack !== state.noteBackstack || next.noteForwardstack !== state.noteForwardstack) {
+      set(next)
+    }
   },
 
   jumpToPreviousNote: async () => {

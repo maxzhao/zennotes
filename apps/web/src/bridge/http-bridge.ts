@@ -1,7 +1,7 @@
 import { BundleError } from '@zennotes/bridge-contract/bundles'
 import { webWorkspace, installWorkspaceLeaveGuard } from '@zennotes/app-core/host'
 import { installWebClipboard, writeWebClipboardText } from './clipboard'
-import { VersionConflictError, type WriteOptions, type LinkReference, type TranslationResult, type PeerProject } from '@zennotes/bridge-contract/maxa'
+import { VersionConflictError, type WriteOptions, type LinkReference, type UriBacklinksResult, type TranslationResult, type PeerProject } from '@zennotes/bridge-contract/maxa'
 import {
   ScheduleVersionConflictError,
   type AvailabilityConfig,
@@ -507,6 +507,9 @@ function getLinks(kind: 'outgoing' | 'backlinks' | 'unresolved', path?: string):
   return jsonRequest<LinkReference[]>('/links/' + kind + (path ? '?path=' + encodeURIComponent(path) : ''))
 }
 function getOrphans(): Promise<{ path: string }[]> { return jsonRequest('/links/orphans') }
+function getBacklinksByUri(uri: string): Promise<UriBacklinksResult> {
+  return jsonRequest<UriBacklinksResult>('/maxa/links/by-uri?uri=' + encodeURIComponent(uri))
+}
 function translationCacheStatus(path: string): Promise<TranslationResult> {
   return jsonRequest('/translate/status?path=' + encodeURIComponent(path))
 }
@@ -1596,7 +1599,7 @@ export const httpBridge: ZenBridge = {
   createBundlePreviewUrl: target => bundleRequest('/preview-url', target),
   mutateBundleReview: input => bundleRequest('/review', input),
   mutateBundleMarks: input => bundleRequest('/marks', input),
-  getLinks, getOrphans, translateNote, translationCacheStatus, createCanvas, listPeerProjects,
+  getLinks, getOrphans, getBacklinksByUri, translateNote, translationCacheStatus, createCanvas, listPeerProjects,
   createScheduleEvent: (event) => jsonRequest<ScheduleMeetingItem>('/maxa/schedule/events', {method:'POST',body:{...event}}),
   getSchedule, patchScheduleTask, patchScheduleMeeting, deleteScheduleEvent, getScheduleAvailability, putScheduleAvailability,
   // Workflows and custom templates are the capabilities the SERVER decides;

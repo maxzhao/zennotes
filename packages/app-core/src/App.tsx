@@ -4,9 +4,10 @@ import { activityBarThickness, useActivityBarPrefs } from './lib/activity-bar-pr
 import { ExtensionRuntime } from './components/ExtensionHost'
 import { ProjectIdentity, useHostProject } from './components/WorkspaceIdentity'
 import { webWorkspace } from './lib/web-workspace'
-import { parseMaxaLink } from '@shared/maxa-links'
+import { isInternalHashRoute, parseMaxaLink } from '@shared/maxa-links'
 import { useMaxaPanels } from './lib/maxa-panels'
 import { navigateMaxaLink } from './lib/navigate-maxa-link'
+import { openWikilinkTarget } from './lib/wikilink-navigation'
 import { requestSettingsTarget } from './lib/settings-navigation'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -634,15 +635,31 @@ function App(): JSX.Element {
         if (state.workspaceTransitioning || !state.workspaceRestored || state.workspaceLoginRequired || state.workspaceSetupError) return
         const requested = state.notes.some((note) => note.path === path) ? path : assetTabPath(path)
         const tab = canonicalBundleTab(requested, state.bundleVault === vault ? state.bundleIndex : loadingBundles)
+        const rawHash = window.location.hash
+        const noteAnchor =
+          rawHash && !isInternalHashRoute(rawHash) && requested === path
+            ? (() => {
+                try {
+                  return decodeURIComponent(rawHash.slice(1)).trim()
+                } catch {
+                  return rawHash.slice(1).trim()
+                }
+              })()
+            : ''
         // Keep HTML entry aliases distinct from an explicit manifest open.
         await state.openNoteInTab(requested)
         if (cancelled || useStore.getState().vault !== vault || useStore.getState().workspaceTransitioning) return
         if (useStore.getState().selectedPath !== tab) throw new Error(`Could not open file: ${path}`)
+        if (noteAnchor) {
+          await openWikilinkTarget(requested, `#${noteAnchor}`)
+          if (cancelled || useStore.getState().vault !== vault || useStore.getState().workspaceTransitioning) return
+        }
         useStore.getState().setFocusedPanel('editor')
         // A successful launch must not override the next saved tab on reload.
         const url = new URL(location.href)
         if (url.searchParams.get('open') === path) {
           url.searchParams.delete('open')
+          if (noteAnchor && url.hash === rawHash) url.hash = ''
           history.replaceState(history.state, '', url)
         }
         webOpenRequestRef.current = 'done'

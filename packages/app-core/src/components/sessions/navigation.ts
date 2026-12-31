@@ -125,6 +125,7 @@ export function selectTree(projectId: string, checkout?: string) {
 export function focus(path: string) {
   useStore.setState({ projectDirectoryOpen: false })
   const state = useStore.getState()
+  state.recordNoteJump?.(path)
   const pane = allLeaves(state.paneLayout).find((l) => l.tabs.includes(path))
   void state.openNoteInPane(pane?.id ?? state.activePaneId, path)
   closeKnowledgeDrawer()

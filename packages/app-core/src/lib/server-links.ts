@@ -1,11 +1,28 @@
 import { useEffect, useState } from 'react'
-import type { LinkReference } from '@zennotes/bridge-contract/maxa'
+import type { LinkReference, UriBacklinksResult } from '@zennotes/bridge-contract/maxa'
 import { useStore } from '../store'
 import { useToastStore } from './toast'
 import { openWikilinkTarget } from './wikilink-navigation'
 import { assetTabPath } from './asset-tabs'
 import { offerCreateNoteFromLink } from './create-note-from-link'
 import { shouldBlockNonNoteLink, tryOpenProjectCodeLink } from './navigate-maxa-link'
+
+export function emptyUriBacklinks(uri: string): UriBacklinksResult {
+  return { uri, canonical: uri, count: 0, references: [] }
+}
+
+export async function fetchBacklinksByUri(uri: string): Promise<UriBacklinksResult> {
+  const getter = window.zen?.getBacklinksByUri
+  if (!getter) return emptyUriBacklinks(uri)
+  const result = await getter(uri)
+  if (!result || !Array.isArray(result.references)) return emptyUriBacklinks(uri)
+  return {
+    uri: result.uri ?? uri,
+    canonical: result.canonical ?? uri,
+    count: typeof result.count === 'number' ? result.count : result.references.length,
+    references: result.references,
+  }
+}
 
 export function useServerLinks(
   kind: 'outgoing' | 'backlinks' | 'unresolved',

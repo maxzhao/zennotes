@@ -7,6 +7,8 @@
  * Cmd/Ctrl-click) and the rendered preview can all share it.
  */
 
+import { isMaxaLinkScheme, parseMaxaLink } from '@shared/maxa-links'
+
 export interface InternalNoteLink {
   /** Vault-relative path of the resolved note. */
   path: string
@@ -15,6 +17,11 @@ export interface InternalNoteLink {
    *  Callers hand it to `openWikilinkTarget` (as `#<anchor>`) so the anchor
    *  KIND is decided in one place, not per click surface. (#601) */
   anchor: string | null
+}
+
+export interface InternalLinkWorkspaceContext {
+  scope: 'legacy' | 'global' | 'project'
+  slug?: string | null
 }
 
 interface NoteRef {
@@ -77,18 +84,71 @@ function matchNote(notes: NoteRef[], target: string): string | null {
   return baseMatches.length === 1 ? baseMatches[0].path : null
 }
 
+const MAXA_PIPELINE_LINK_RE = /^maxa:\/\/(?:(?:global|p\/[a-z0-9-]+)\/)?pipeline\//i
+const PIPELINE_SLUG_RE = /^[a-z0-9-]+$/
+
+function matchExactVaultNote(notes: NoteRef[], target: string, allowOmitMd: boolean): string | null {
+  const visible = notes.filter((n) => n.folder !== 'trash')
+  const candidates = allowOmitMd && !/\.md$/i.test(target) ? [`${target}.md`, target] : [target]
+  for (const cand of candidates) {
+    const exact = visible.find((n) => lc(n.path) === lc(cand))
+    if (exact) return exact.path
+  }
+  return null
+}
+
+function resolveSameVaultMaxaLink(
+  raw: string,
+  notes: NoteRef[],
+  workspace?: InternalLinkWorkspaceContext
+): InternalNoteLink | null {
+  const parsed = parseMaxaLink(raw)
+  if (!parsed) return null
+  const ws = parsed.workspace
+  const sameWorkspace =
+    ws.kind === 'current' ||
+    (ws.kind === 'global' && workspace?.scope === 'global') ||
+    (ws.kind === 'project' && workspace?.scope === 'project' && !!workspace.slug && workspace.slug === ws.slug)
+  if (!sameWorkspace) return null
+
+  const { payload } = parsed
+  if (payload.kind === 'note') {
+    const cleanPath = payload.path.replace(/^\/+/, '').replace(/^\.maxa\//, '')
+    const match = matchExactVaultNote(notes, cleanPath, true)
+    return match ? { path: match, anchor: payload.anchor ?? null } : null
+  }
+  if (
+    payload.kind === 'ext' &&
+    !payload.global &&
+    payload.name === 'pipeline-admin' &&
+    payload.view === 'workbench' &&
+    MAXA_PIPELINE_LINK_RE.test(raw)
+  ) {
+    const slug = new URLSearchParams(payload.search.replace(/^\?/, '')).get('slug')?.trim() ?? ''
+    if (!slug || !PIPELINE_SLUG_RE.test(slug)) return null
+    const match = matchExactVaultNote(notes, `pipelines/${slug}.md`, false)
+    return match ? { path: match, anchor: null } : null
+  }
+  return null
+}
+
 /**
  * Resolve a Markdown link href to an internal note, relative to `notePath`.
+ * Also recognizes same-Vault `maxa://note/` and `maxa://pipeline/` deep links
+ * so local desktop backlinks, outgoing links, and Atlas edges stay intact.
  * Returns null for external links, in-page anchors, assets, or no match.
  */
 export function resolveInternalNoteHref(
   notePath: string | null | undefined,
   href: string,
-  notes: NoteRef[]
+  notes: NoteRef[],
+  workspace?: InternalLinkWorkspaceContext
 ): InternalNoteLink | null {
   if (!notePath) return null
   const raw = href.trim()
-  if (!raw || isExternalHref(raw)) return null
+  if (!raw) return null
+  if (isMaxaLinkScheme(raw)) return resolveSameVaultMaxaLink(raw, notes, workspace)
+  if (isExternalHref(raw)) return null
 
   const hashIdx = raw.indexOf('#')
   const rawPath = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw

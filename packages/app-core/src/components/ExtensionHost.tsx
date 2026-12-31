@@ -39,6 +39,7 @@ import {
   navigateMaxaLink,
   registerMaxaExtensionHostBridge,
 } from '../lib/navigate-maxa-link'
+import { emptyUriBacklinks, fetchBacklinksByUri } from '../lib/server-links'
 import { usePreferences } from '../lib/server-preferences'
 import { webWorkspace } from '../lib/web-workspace'
 import { closeKnowledgeDrawer } from '../lib/knowledge-panel'
@@ -302,6 +303,7 @@ function openWorkspaceVirtualTab(
   opts: { preview?: boolean; split?: 'right' | 'bottom' },
 ) {
   const state = useStore.getState()
+  state.recordNoteJump?.(tabPath)
   if (opts.split === 'right' || opts.split === 'bottom') {
     void state.splitPaneWithTab({
       targetPaneId: state.activePaneId,
@@ -476,6 +478,11 @@ function openWorkbenchExtensionTab(
     return
   }
   let replaced = false
+  const curBefore = useStore.getState()
+  const activeLeafBefore = findLeaf(curBefore.paneLayout, curBefore.activePaneId)
+  if (activeLeafBefore && replaceExtensionTabInLeaf(activeLeafBefore, tabPath, opts.preview !== true)) {
+    curBefore.recordNoteJump?.(tabPath)
+  }
   useStore.setState((cur) => {
     const leaf = findLeaf(cur.paneLayout, cur.activePaneId)
     const nextLeaf = leaf ? replaceExtensionTabInLeaf(leaf, tabPath, opts.preview !== true) : null
@@ -620,6 +627,10 @@ export function makeExtensionAPI(extension: Extension) {
       getBundleIndex() {
         projectOnly()
         return currentBundleIndex(useStore.getState())
+      },
+      async getBacklinksByUri(uri: string) {
+        if (typeof uri !== 'string' || !uri.trim()) return emptyUriBacklinks('')
+        return fetchBacklinksByUri(uri.trim())
       },
     },
     service: {
@@ -1193,12 +1204,19 @@ export function ExtensionSidebarPanel({ panelId }: { panelId: string }): JSX.Ele
     </div>
   )
 }
-export function openExtensionView(path: string): void {
+export function openExtensionView(path: string, nextHash?: string): void {
   if (isWorkbenchExtensionTabPath(path)) {
     openWorkbenchExtensionTab(path)
+    if (nextHash && typeof location !== 'undefined' && location.hash !== nextHash) {
+      replaceExtensionHash(nextHash)
+    }
     return
   }
   const state = useStore.getState()
+  state.recordNoteJump?.(path, nextHash)
+  if (nextHash && typeof location !== 'undefined' && location.hash !== nextHash) {
+    replaceExtensionHash(nextHash)
+  }
   void state
     .openNoteInPane(state.activePaneId, path)
     .then(() => focusEditorNormalMode())
@@ -1220,7 +1238,7 @@ registerMaxaExtensionHostBridge({
       chosen.scope === 'singleton' ? 'tab' : (viewMeta?.slot ?? 'tab')
     return { found: true, isGlobalTarget, slot }
   },
-  openView: (path) => openExtensionView(path),
+  openView: (path, hash) => openExtensionView(path, hash),
 })
 export function extensionIconURL(extension: Extension, view: string): string {
   const path = webWorkspace.mode === 'multi-project'
@@ -1317,24 +1335,34 @@ export function ExtensionRuntime(): JSX.Element | null {
       transitioning
     )
       return
+    let waitingSupervisor = false
     const openHash = () => {
       const rawHash = location.hash
-      if (!rawHash || !isInternalHashRoute(rawHash)) return
+      if (!rawHash || !isInternalHashRoute(rawHash)) {
+        waitingSupervisor = false
+        return
+      }
       const target = parseMaxaLink(rawHash)
       if (!target) {
+        waitingSupervisor = false
         useExtensions.setState({ notice: rawHash.startsWith('#ext/') ? '未知扩展或视图' : '无效或受限的链接' })
         return
       }
       const res = navigateMaxaLink(target, { source: 'hash' })
+      waitingSupervisor = !res.ok && res.reason === 'pending_supervisor'
       if (!res.ok && res.reason === 'extension_unavailable') {
         useExtensions.setState({ notice: '未知扩展或视图' })
       }
     }
+    const stopSup = subscribeSupervisor(() => {
+      if (waitingSupervisor) openHash()
+    })
     const showApprovals = () => openApprovals('', webWorkspace.scope === 'global')
     openHash()
     window.addEventListener('hashchange', openHash)
     window.addEventListener('zennotes:open-approvals', showApprovals)
     return () => {
+      stopSup()
       window.removeEventListener('hashchange', openHash)
       window.removeEventListener('zennotes:open-approvals', showApprovals)
     }

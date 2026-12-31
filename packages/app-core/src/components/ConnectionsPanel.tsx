@@ -11,6 +11,9 @@ import {
   suggestCreateNotePath,
   resolveWikilinkTarget
 } from '../lib/wikilinks'
+import { isMaxaLinkScheme } from '@shared/maxa-links'
+import type { LinkReference } from '@zennotes/bridge-contract/maxa'
+import { followLinkTarget } from '../lib/follow-link'
 import { resolveInternalNoteHref } from '../lib/internal-links'
 import { classifyOutgoingWikilinks, type AttachmentLink } from '../lib/connections-outgoing'
 import { assetTabPath } from '../lib/asset-tabs'
@@ -32,11 +35,25 @@ interface BacklinkItem {
   blocks: string[]
 }
 
+interface ResolvedConnectionItem {
+  note: NoteMeta
+  openRaw?: string
+}
+
+interface ConnectionAttachmentItem extends AttachmentLink {
+  openRaw?: string
+}
+
 interface MissingLinkItem {
   ambiguous?: boolean
   candidates?: string[]
   target: string
   suggestedPath: string
+  isMaxaLink?: boolean
+}
+
+function isMaxaLinkRef(ref: Pick<LinkReference, 'kind' | 'raw'>): boolean {
+  return ref.kind === 'maxa-note' || ref.kind === 'maxa-pipeline' || isMaxaLinkScheme(ref.raw)
 }
 
 export function ConnectionsPanel({
@@ -110,18 +127,27 @@ export function ConnectionsPanel({
     })
   }
 
-  const outgoing = useMemo<{ resolvedItems: NoteMeta[]; attachmentItems: AttachmentLink[]; missingItems: MissingLinkItem[] }>(() => {
+  const outgoing = useMemo<{ resolvedItems: ResolvedConnectionItem[]; attachmentItems: ConnectionAttachmentItem[]; missingItems: MissingLinkItem[] }>(() => {
     if (server) {
-      const seen = new Set<string>(), resolvedItems: NoteMeta[] = [], attachmentItems: AttachmentLink[] = [], missingItems: MissingLinkItem[] = []
+      const seen = new Set<string>(), resolvedItems: ResolvedConnectionItem[] = [], attachmentItems: ConnectionAttachmentItem[] = [], missingItems: MissingLinkItem[] = []
       for (const ref of serverOut.links) {
         const key = ref.path ?? ref.raw
         if (seen.has(key)) continue
         seen.add(key)
+        const isMaxa = isMaxaLinkRef(ref)
         if (ref.status === 'resolved' && ref.path) {
           const target = notes.find((n) => n.path === ref.path)
-          if (target) resolvedItems.push(target)
-          else attachmentItems.push({ target: ref.raw, assetPath: ref.path })
-        } else missingItems.push({ target: ref.raw, suggestedPath: suggestCreateNotePath(ref.raw), ambiguous: ref.status === 'ambiguous', candidates: ref.candidates })
+          if (target) resolvedItems.push({ note: target, ...(isMaxa ? { openRaw: ref.raw } : {}) })
+          else attachmentItems.push({ target: ref.raw, assetPath: ref.path, ...(isMaxa ? { openRaw: ref.raw } : {}) })
+        } else {
+          missingItems.push({
+            target: ref.raw,
+            suggestedPath: isMaxa ? '' : suggestCreateNotePath(ref.raw),
+            ambiguous: ref.status === 'ambiguous',
+            candidates: ref.candidates,
+            ...(isMaxa ? { isMaxaLink: true } : {}),
+          })
+        }
       }
       return { resolvedItems, attachmentItems, missingItems }
     }
@@ -132,15 +158,17 @@ export function ConnectionsPanel({
       notes,
       assets: assetFiles
     })
-    const resolvedItems = links.resolved
+    const resolvedItems: ResolvedConnectionItem[] = links.resolved.map((item) => ({ note: item }))
     // #70dark: standard Markdown links [text](Note.md) also count as outgoing
     // connections — resolve each href the way `gd` does and add resolved notes.
     for (const href of extractMarkdownLinkHrefs(note.body)) {
       const resolvedPath = resolveInternalNoteHref(note.path, href, notes)?.path
       if (!resolvedPath || resolvedPath === note.path) continue
-      if (resolvedItems.some((n) => n.path === resolvedPath)) continue
+      if (resolvedItems.some((item) => item.note.path === resolvedPath)) continue
       const target = notes.find((n) => n.path === resolvedPath)
-      if (target && target.folder !== 'trash') resolvedItems.push(target)
+      if (target && target.folder !== 'trash') {
+        resolvedItems.push({ note: target, ...(isMaxaLinkScheme(href) ? { openRaw: href } : {}) })
+      }
     }
     return { resolvedItems, attachmentItems: links.attachments, missingItems: links.missing }
   }, [assetFiles, note.body, note.path, note.title, notes, server, serverOut.links])
@@ -172,6 +200,10 @@ export function ConnectionsPanel({
   }
 
   const handleCreateMissingLink = async (item: MissingLinkItem): Promise<void> => {
+    if (item.isMaxaLink || isMaxaLinkScheme(item.target)) {
+      followLinkTarget(item.target)
+      return
+    }
     if (item.ambiguous) return
     const value = await promptApp({
       title: `Create note for "${item.target}"?`,
@@ -331,12 +363,15 @@ export function ConnectionsPanel({
             subtitle="Notes, files and missing wikilinks from this page."
             empty="No linked notes yet."
           >
-            {outgoing.resolvedItems.map((item) => (
+            {outgoing.resolvedItems.map(({ note: item, openRaw }) => (
               <ConnectionRow
                 key={item.path}
                 note={item}
                 summary={item.excerpt || 'No excerpt available yet.'}
-                onOpen={() => openConnection(item.path)}
+                onOpen={() => {
+                  if (openRaw) followLinkTarget(openRaw)
+                  else openConnection(item.path)
+                }}
                 onHover={(rect) => {
                   cancelScheduledClose()
                   setPreviewFromRect(item, rect)
@@ -350,7 +385,10 @@ export function ConnectionsPanel({
               <AttachmentConnectionRow
                 key={item.assetPath}
                 link={item}
-                onOpen={() => void openNoteInTab(assetTabPath(item.assetPath))}
+                onOpen={() => {
+                  if (item.openRaw) followLinkTarget(item.openRaw)
+                  else void openNoteInTab(assetTabPath(item.assetPath))
+                }}
                 active={isConnectionsFocused && connectionsCursorIndex === rowIndex}
                 rowIndex={rowIndex++}
               />
@@ -360,6 +398,7 @@ export function ConnectionsPanel({
                 key={item.target.toLowerCase()}
                 target={item.target}
                 suggestedPath={item.suggestedPath}
+                isMaxaLink={item.isMaxaLink}
                 ambiguous={item.ambiguous}
                 candidates={item.candidates}
                 onCreate={() => void handleCreateMissingLink(item)}
@@ -657,6 +696,7 @@ function AttachmentConnectionRow({
 function MissingConnectionRow({
   target,
   suggestedPath,
+  isMaxaLink = false,
   onCreate,
   ambiguous,
   candidates,
@@ -665,6 +705,7 @@ function MissingConnectionRow({
 }: {
   target: string
   suggestedPath: string
+  isMaxaLink?: boolean
   onCreate: () => void
   ambiguous?: boolean
   candidates?: string[]
@@ -672,25 +713,26 @@ function MissingConnectionRow({
   rowIndex: number
 }): JSX.Element {
   const vimMode = useStore((s) => s.vimMode)
+  const interactive = isMaxaLink || !ambiguous
   return (
     <div
       role="button"
-      tabIndex={ambiguous ? -1 : 0}
-      aria-disabled={ambiguous || undefined}
-      onClick={ambiguous ? undefined : onCreate}
+      tabIndex={interactive ? 0 : -1}
+      aria-disabled={!interactive || undefined}
+      onClick={interactive ? onCreate : undefined}
       onKeyDown={(event) => {
-        if (!ambiguous && event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+        if (interactive && event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
           event.preventDefault()
           onCreate()
         }
       }}
       data-connections-idx={rowIndex}
-      data-connections-type="missing"
+      data-connections-type={isMaxaLink ? 'maxa' : 'missing'}
       data-connections-target={target}
       data-connections-suggested-path={suggestedPath}
       className={[
         'group rounded-2xl border p-3 text-left transition-colors',
-        ambiguous ? 'cursor-default' : 'cursor-pointer',
+        !interactive ? 'cursor-default' : 'cursor-pointer',
         active
           ? 'bg-accent text-white ring-2 ring-white/45'
           : 'border-amber-500/25 bg-amber-500/8 hover:border-amber-500/40 hover:bg-amber-500/12'
@@ -701,14 +743,16 @@ function MissingConnectionRow({
           <div className={['truncate text-sm font-medium', active ? 'text-white' : 'text-ink-900'].join(' ')}>
             {target}
           </div>
-          <div className={['mt-0.5 truncate text-xs', active ? 'text-white/75' : 'text-ink-500'].join(' ')}>
-            {suggestedPath}
-          </div>
+          {suggestedPath && (
+            <div className={['mt-0.5 truncate text-xs', active ? 'text-white/75' : 'text-ink-500'].join(' ')}>
+              {suggestedPath}
+            </div>
+          )}
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <CopyButton
             value={target}
-            label="未解析链接目标"
+            label={isMaxaLink ? "Maxa 链接目标" : "未解析链接目标"}
             className={[
               'inline-flex shrink-0 items-center rounded p-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100',
               active ? 'text-white/80 hover:bg-white/15 hover:text-white' : 'text-ink-400 hover:bg-paper-200/80 hover:text-ink-900'
@@ -720,18 +764,22 @@ function MissingConnectionRow({
               active ? 'bg-white/12 text-white/80' : 'bg-amber-500/12 text-amber-200'
             ].join(' ')}
           >
-            {ambiguous ? "ambiguous" : "create"}
+            {isMaxaLink ? "link" : ambiguous ? "ambiguous" : "create"}
           </span>
         </div>
       </div>
       <div
         className={['mt-2 line-clamp-2 text-left text-xs leading-5', active ? 'text-white/85' : 'text-ink-600'].join(' ')}
       >
-        {ambiguous ? `Ambiguous: ${candidates?.join(", ")}. Use an explicit path.` : "No note resolves this link yet. Click to create it."}
+        {isMaxaLink
+          ? "Maxa link. Click to open it."
+          : ambiguous
+            ? `Ambiguous: ${candidates?.join(", ")}. Use an explicit path.`
+            : "No note resolves this link yet. Click to create it."}
       </div>
       {active && vimMode && (
         <div className="mt-2 flex justify-end">
-          <ConnectionKeyHint keyLabel="↵" label="create" active />
+          <ConnectionKeyHint keyLabel="↵" label={isMaxaLink ? "open" : "create"} active />
         </div>
       )}
     </div>

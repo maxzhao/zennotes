@@ -1,5 +1,7 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { UriBacklinkReference, UriBacklinksResult } from '@zennotes/bridge-contract/maxa'
 import type { ProjectFileTarget } from '@zennotes/bridge-contract/supervisor'
+import { formatMaxaLink } from '@shared/maxa-links'
 import { projectTab } from '@shared/workbench'
 import {
   loadProjectFile,
@@ -12,6 +14,7 @@ import {
   useProjectFileStore,
 } from '../lib/project-files'
 import { copyMaxaLink } from '../lib/navigate-maxa-link'
+import { fetchBacklinksByUri } from '../lib/server-links'
 import { useProjectTerminal } from '../lib/project-terminal-state'
 import { useToastStore } from '../lib/toast'
 import { findLeaf } from '../lib/pane-layout'
@@ -66,6 +69,14 @@ export default function ProjectFileTab({ target }: { target: ProjectFileTarget }
   const [svgMode, setSvgMode] = useState<'preview' | 'source'>('preview')
   const [tableMode, setTableMode] = useState<'table' | 'source'>('table')
   const [lineWrap, setLineWrap] = useState<boolean>(() => useStore.getState().wordWrap)
+  const [backlinks, setBacklinks] = useState<UriBacklinksResult | null>(null)
+  const [backlinksOpen, setBacklinksOpen] = useState(false)
+  const backlinksRef = useRef<HTMLDivElement | null>(null)
+
+  const fileBacklinkUri = useMemo(
+    () => formatMaxaLink({ workspace: { kind: 'current' }, payload: { kind: 'file', path: target.path } }),
+    [target.path],
+  )
 
   const fileName = target.path.split('/').pop() || target.path
   const dirPath = target.path.includes('/') ? target.path.slice(0, target.path.lastIndexOf('/')) : ''
@@ -98,6 +109,59 @@ export default function ProjectFileTab({ target }: { target: ProjectFileTarget }
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
   }, [key, extReady])
+
+  // Query cross-plane Vault backlinks for `maxa://file/<relPath>`.
+  useEffect(() => {
+    setBacklinks(null)
+    setBacklinksOpen(false)
+    if (!window.zen?.getBacklinksByUri || buffer?.errorCode === 'sensitive_file_protected') return
+    let cancelled = false
+    void fetchBacklinksByUri(fileBacklinkUri)
+      .then((res) => {
+        if (!cancelled) setBacklinks(res.count > 0 ? res : null)
+      })
+      .catch(() => {
+        if (!cancelled) setBacklinks(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [fileBacklinkUri, buffer?.errorCode])
+
+  useEffect(() => {
+    if (!backlinksOpen) return
+    const onPointerDown = (e: PointerEvent) => {
+      if (backlinksRef.current && !backlinksRef.current.contains(e.target as Node)) {
+        setBacklinksOpen(false)
+      }
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setBacklinksOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [backlinksOpen])
+
+  const openBacklinkReference = useCallback(async (ref: UriBacklinkReference) => {
+    const state = useStore.getState()
+    if (ref.line > 0 && window.zen?.readNote) {
+      try {
+        const note = await window.zen.readNote(ref.source)
+        const lines = note.body.split('\n')
+        const targetLineIdx = Math.min(Math.max(0, ref.line - 1), Math.max(0, lines.length - 1))
+        const offset = lines.slice(0, targetLineIdx).reduce((sum, l) => sum + l.length + 1, 0)
+        await state.openNoteAtOffset(ref.source, offset, { scrollMode: 'center', highlightLine: true })
+        return
+      } catch {
+        // Fall back to plain note open if reading line offset fails.
+      }
+    }
+    await state.selectNote(ref.source)
+  }, [])
 
   const handleChange = useCallback(
     (next: string) => {
@@ -435,6 +499,57 @@ export default function ProjectFileTab({ target }: { target: ProjectFileTarget }
           <button type="button" className={btnClass} onClick={handleCopyPath}>
             复制路径
           </button>
+          {backlinks && backlinks.count > 0 && (
+            <div ref={backlinksRef} className="relative">
+              <button
+                type="button"
+                data-file-backlinks-trigger=""
+                aria-haspopup="menu"
+                aria-expanded={backlinksOpen}
+                className={`${btnClass} ${backlinksOpen ? activeBtnClass : ''}`}
+                onClick={() => setBacklinksOpen((open) => !open)}
+              >
+                关联笔记 ({backlinks.count})
+              </button>
+              {backlinksOpen && (
+                <div
+                  role="menu"
+                  aria-label="关联笔记"
+                  data-file-backlinks-menu=""
+                  className="absolute right-0 top-full z-40 mt-1 max-h-72 w-80 overflow-y-auto rounded-lg border border-paper-300 bg-paper-50 p-1 shadow-panel"
+                >
+                  {backlinks.references.map((ref, idx) => (
+                    <button
+                      key={`${ref.source}:${ref.line}:${idx}`}
+                      type="button"
+                      role="menuitem"
+                      data-file-backlink-item={ref.source}
+                      className="flex w-full flex-col gap-0.5 rounded px-2.5 py-1.5 text-left transition hover:bg-paper-200"
+                      onClick={() => {
+                        setBacklinksOpen(false)
+                        void openBacklinkReference(ref)
+                      }}
+                    >
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="truncate font-medium text-ink-900">
+                          {ref.title || ref.source.split('/').pop() || ref.source}
+                        </span>
+                        {ref.line > 0 && (
+                          <span className="shrink-0 font-mono text-[10px] text-ink-500">:{ref.line}</span>
+                        )}
+                      </div>
+                      <span className="truncate font-mono text-[10px] text-ink-500">{ref.source}</span>
+                      {ref.context && (
+                        <span className="line-clamp-2 text-[11px] leading-snug text-ink-600">
+                          {ref.context}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           <button type="button" data-copy-file-link="" className={btnClass} onClick={handleCopyDeepLink}>
             复制链接
           </button>

@@ -1,4 +1,4 @@
-import type { LinkReference, WriteOptions, TranslationResult, PeerProject } from './maxa.js'
+import type { LinkReference, UriBacklinksResult, WriteOptions, TranslationResult, PeerProject } from './maxa.js'
 import type {
   AvailabilityConfig,
   AvailabilitySaveResult,
@@ -414,6 +414,7 @@ export interface ZenBridge {
   listDatabases(): Promise<DatabaseSummary[]>
   getLinks?(kind: "outgoing" | "backlinks" | "unresolved", path?: string): Promise<LinkReference[]>
   getOrphans?(): Promise<{ path: string }[]>
+  getBacklinksByUri?(uri: string): Promise<UriBacklinksResult>
   translationCacheStatus?(path: string): Promise<TranslationResult>
   translateNote?(path: string): Promise<TranslationResult>
   listPeerProjects?(): Promise<PeerProject[]>

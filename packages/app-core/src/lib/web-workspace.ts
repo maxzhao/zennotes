@@ -63,6 +63,13 @@ export async function listHostProjects(): Promise<HostProjectDirectory> {
 export function globalExtensionURL(name: string, view: string): string {
   return `${webWorkspace.globalURL}#ext/${encodeURIComponent(name)}/${encodeURIComponent(view)}`
 }
+export class PopupBlockedError extends Error {
+  constructor(message = '浏览器拦截了新标签页打开，请允许弹窗后重试') {
+    super(message)
+    this.name = 'PopupBlockedError'
+  }
+}
+
 /** Open-new-tab preserves the editor; same-tab navigation waits for all saves. */
 export async function navigateWorkspace(destination: string, options: { newTab?: boolean } = {}): Promise<void> {
   const url = new URL(destination, location.origin)
@@ -72,7 +79,19 @@ export async function navigateWorkspace(destination: string, options: { newTab?:
       !(suffix === '/' || /^\/p\/[a-z0-9]+(?:-[a-z0-9]+)*\/$/.test(suffix)))
     throw new Error('Invalid workspace destination')
   if (options.newTab) {
-    window.open(url.href, '_blank', 'noopener,noreferrer')
+    // HTML spec forces window.open(..., 'noopener,noreferrer') to return null even
+    // on success, which breaks popup-block detection. The URL is validated same-origin
+    // above; clear window.opener explicitly so reverse-tabnabbing stays blocked.
+    const win = window.open(url.href, '_blank')
+    if (win) {
+      try {
+        win.opener = null
+      } catch {
+        // Ignore cross-realm setter restrictions.
+      }
+      return
+    }
+    if (win === null) throw new PopupBlockedError()
     return
   }
   const { useStore, workspaceHasUnsavedChanges } = await import('../store')

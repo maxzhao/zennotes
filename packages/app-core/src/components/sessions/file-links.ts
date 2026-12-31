@@ -237,6 +237,7 @@ export async function openChatVaultNote(
   anchor?: string,
 ): Promise<void> {
   const state = useStore.getState()
+  state.recordNoteJump?.(vaultPath)
   const panes = allLeaves(state.paneLayout)
   const existing = panes.find((p) => p.tabs.includes(vaultPath))
   if (existing) {
@@ -331,6 +332,7 @@ export async function openChatFileInTab(
   tabPath: string,
 ): Promise<void> {
   const state = useStore.getState()
+  state.recordNoteJump?.(tabPath)
   const panes = allLeaves(state.paneLayout)
   const existing = panes.find((p) => p.tabs.includes(tabPath))
   if (existing) {

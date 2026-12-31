@@ -1,10 +1,16 @@
 import { useState } from 'react'
+import { isMaxaLinkScheme } from '@shared/maxa-links'
 import { CopyButton } from './CopyButton'
 import { useStore } from '../store'
+import { followLinkTarget } from '../lib/follow-link'
 import { useServerLinks } from '../lib/server-links'
 import { assetTabPath } from '../lib/asset-tabs'
 import { offerCreateNoteFromLink } from '../lib/create-note-from-link'
 import type { LinkReference } from '@zennotes/bridge-contract/maxa'
+
+function isMaxaLinkRef(ref: Pick<LinkReference, 'kind' | 'raw'>): boolean {
+  return ref.kind === 'maxa-note' || ref.kind === 'maxa-pipeline' || isMaxaLinkScheme(ref.raw)
+}
 
 function ReferenceRow({
   reference: r,
@@ -17,6 +23,10 @@ function ReferenceRow({
   const path = incoming ? r.source : r.path
   const meta = notes.find((n) => n.path === path)
   const open = (): void => {
+    if (!incoming && isMaxaLinkRef(r)) {
+      followLinkTarget(r.raw)
+      return
+    }
     const s = useStore.getState()
     if (path) void (meta ? s.selectNote(path) : s.openNoteInTab(assetTabPath(path)))
     else if (r.status === 'missing') void offerCreateNoteFromLink(r.raw)

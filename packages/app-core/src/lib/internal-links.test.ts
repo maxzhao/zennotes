@@ -91,6 +91,70 @@ describe('resolveInternalNoteHref', () => {
   it('returns null when the path escapes the vault', () => {
     expect(resolveInternalNoteHref('index.md', '../secrets.md', NOTES)).toBeNull()
   })
+
+  it('resolves same-Vault maxa://note/ and maxa://pipeline/ links for desktop fallback', () => {
+    const vaultNotes = [
+      ...NOTES,
+      { path: 'pipelines/combat-v2.md', folder: 'inbox' },
+      { path: 'pipelines/trashed.md', folder: 'trash' }
+    ]
+    expect(
+      resolveInternalNoteHref(from, 'maxa://note/Work/Projects/plan.md#Heading', vaultNotes)
+    ).toEqual({
+      path: 'Work/Projects/plan.md',
+      anchor: 'Heading'
+    })
+    expect(resolveInternalNoteHref(from, 'maxa://note/Work/Projects/plan', vaultNotes)).toEqual({
+      path: 'Work/Projects/plan.md',
+      anchor: null
+    })
+    expect(
+      resolveInternalNoteHref(from, 'maxa://pipeline/combat-v2?phase=p2&tab=stages', vaultNotes)
+    ).toEqual({
+      path: 'pipelines/combat-v2.md',
+      anchor: null
+    })
+    expect(
+      resolveInternalNoteHref(from, 'maxa://p/self/note/Work/Projects/plan.md', vaultNotes, {
+        scope: 'project',
+        slug: 'self'
+      })
+    ).toEqual({
+      path: 'Work/Projects/plan.md',
+      anchor: null
+    })
+    expect(
+      resolveInternalNoteHref(from, 'maxa://p/self/pipeline/combat-v2', vaultNotes, {
+        scope: 'project',
+        slug: 'self'
+      })
+    ).toEqual({
+      path: 'pipelines/combat-v2.md',
+      anchor: null
+    })
+    expect(
+      resolveInternalNoteHref(from, 'maxa://global/note/index.md', vaultNotes, {
+        scope: 'global'
+      })
+    ).toEqual({
+      path: 'index.md',
+      anchor: null
+    })
+    // Cross-workspace, unknown scope, trashed, forbidden, non-note/pipeline, and no basename fallback.
+    expect(
+      resolveInternalNoteHref(from, 'maxa://p/other/note/Work/Projects/plan.md', vaultNotes, {
+        scope: 'project',
+        slug: 'self'
+      })
+    ).toBeNull()
+    expect(resolveInternalNoteHref(from, 'maxa://p/self/note/Work/Projects/plan.md', vaultNotes)).toBeNull()
+    expect(resolveInternalNoteHref(from, 'maxa://global/note/index.md', vaultNotes)).toBeNull()
+    expect(resolveInternalNoteHref(from, 'maxa://pipeline/trashed', vaultNotes)).toBeNull()
+    expect(resolveInternalNoteHref(from, 'maxa://pipeline/plan', vaultNotes)).toBeNull()
+    expect(resolveInternalNoteHref(from, 'maxa://note/history/old.md', vaultNotes)).toBeNull()
+    expect(resolveInternalNoteHref(from, 'maxa://file/src/app.ts#L10', vaultNotes)).toBeNull()
+    expect(resolveInternalNoteHref(from, 'maxa://task/T-042', vaultNotes)).toBeNull()
+  })
 })
 
 describe('linkRangeAtCursor', () => {

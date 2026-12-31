@@ -2,12 +2,27 @@ export interface LinkReference {
   source: string
   line: number | null
   nodeId: string | null
-  kind: 'wikilink' | 'embed' | 'markdown' | 'canvas'
+  kind: 'wikilink' | 'embed' | 'markdown' | 'canvas' | 'maxa-note' | 'maxa-pipeline'
   raw: string
   anchor: string
   status: 'resolved' | 'missing' | 'ambiguous'
   path: string | null
   candidates: string[]
+}
+
+export interface UriBacklinkReference {
+  source: string
+  title?: string
+  line: number
+  raw: string
+  context?: string
+}
+
+export interface UriBacklinksResult {
+  uri: string
+  canonical: string
+  count: number
+  references: UriBacklinkReference[]
 }
 
 export interface WriteOptions {

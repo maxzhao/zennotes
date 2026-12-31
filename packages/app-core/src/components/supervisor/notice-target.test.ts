@@ -101,42 +101,27 @@ describe('notice-target maxa:// unification and pipeline phase/tab passthrough',
     })
   })
 
-  it('forwards pipeline slug, phase, and tab across workspaces via PendingMaxaLinkJump', () => {
+  it('opens cross-workspace pipeline slug, phase, and tab in a new browser tab without sessionStorage', () => {
     openNoticeTarget(
       { kind: 'pipeline', ref: 'combat-v2', query: { slug: 'combat-v2', phase: 'p2', tab: 'stages' } },
       { projectId: 'p1', data: mockOverview },
     )
-    expect(navigateWorkspace).toHaveBeenCalledWith('/zen/p/alpha/')
-    history.replaceState(null, '', '/zen/p/alpha/')
-    const pending = takePendingMaxaLinkJump()
-    expect(pending?.target).toEqual({
-      workspace: { kind: 'current' },
-      payload: {
-        kind: 'ext',
-        global: false,
-        name: 'pipeline-admin',
-        view: 'workbench',
-        search: '?slug=combat-v2&phase=p2&tab=stages',
-      },
-    })
+    expect(navigateWorkspace).toHaveBeenCalledWith(
+      '/zen/p/alpha/#ext/pipeline-admin/workbench?slug=combat-v2&phase=p2&tab=stages',
+      { newTab: true },
+    )
+    expect(takePendingMaxaLinkJump()).toBeNull()
   })
 
-  it('routes maxa:// notice target cross-workspace and falls back to approvals when invalid', () => {
+  it('routes maxa:// notice target cross-workspace to a new browser tab without sessionStorage', () => {
     openNoticeTarget(
       { kind: 'maxa', ref: 'maxa://task/T-042?view=board' },
       { projectId: 'p1', data: mockOverview },
     )
-    expect(navigateWorkspace).toHaveBeenCalledWith('/zen/p/alpha/')
-    history.replaceState(null, '', '/zen/p/alpha/')
-    expect(takePendingMaxaLinkJump()?.target).toEqual({
-      workspace: { kind: 'current' },
-      payload: {
-        kind: 'ext',
-        global: false,
-        name: 'task-admin',
-        view: 'board',
-        search: '?task=T-042&view=board',
-      },
-    })
+    expect(navigateWorkspace).toHaveBeenCalledWith(
+      '/zen/p/alpha/#ext/task-admin/board?task=T-042&view=board',
+      { newTab: true },
+    )
+    expect(takePendingMaxaLinkJump()).toBeNull()
   })
 })
