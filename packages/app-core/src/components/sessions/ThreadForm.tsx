@@ -108,6 +108,7 @@ export function ThreadForm({
                       useComposerFocus.setState({ key: sessionKey })
                     }
                   : undefined,
+                matchedPending?.dockSide ? { dockSide: true } : undefined,
               )
               return auto ? tr('sessions.sessionCreatedAndDispatched') : tr('sessions.sessionCreated')
             })

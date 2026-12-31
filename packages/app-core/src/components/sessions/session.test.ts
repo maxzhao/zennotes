@@ -79,7 +79,7 @@ it('renders transient tools only before settlement and never renders reasoning',
       kind: 'reasoning',
       delta: 'private',
     }),
-  ).toEqual({})
+  ).toEqual({ running: true })
   s.setState(
     projectEvent(initial, { sessionKey: 'a', seq: 1, type: 'stream.delta', kind: 'text', delta: 'working' }),
   )

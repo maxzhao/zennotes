@@ -64,7 +64,7 @@ import { HoverCard, HoverCardContent } from '../ui/HoverCard'
 import { copySessionIdText, resolveSessionCopyPayload, sessionIdMenuItem } from './session-id'
 import { trackChatScroll } from './chat-scroll'
 import { confirmApp } from '../../lib/confirm-requests'
-import { acquire, activeNode, canAnswerAsk, canSend, isMeeting, isWaitingChildMeeting, type SessionChannel, type TimelineMessage } from './channel'
+import { acquire, activeNode, canAnswerAsk, canSend, isMeeting, isWaitingChildMeeting, liveExecution, type SessionChannel, type TimelineMessage } from './channel'
 import { CallerBanner } from './CallerBanner'
 import type { ComposerHandle } from './Composer'
 import { AskCard, ClientForm } from './Interaction'
@@ -508,16 +508,17 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
     [isHistoricalView, snapData?.messages, transcript.messages],
   )
   const reader = useRef<ReadonlyVimSurface>()
+  const isLiveRunning = liveExecution(v)
   const runtime = useExternalStoreRuntime({
     messages: displayMessages,
     convertMessage,
-    isRunning: isHistoricalView ? false : v.running,
+    isRunning: isHistoricalView ? false : isLiveRunning,
     onNew: async (m) => {
       if (isHistoricalView) return
       const current = c.state.getState()
       if (!canSend(current) || isWaitingChildMeeting(current)) return
       const text = m.content.map((p) => (p.type === 'text' ? p.text : '')).join('')
-      await c.submit(text, [], current.running ? 'queue' : 'send')
+      await c.submit(text, [], liveExecution(current) ? 'queue' : 'send')
     },
     onCancel: async () => {
       if (isHistoricalView) return
@@ -899,7 +900,7 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
   const statusMode = !hasComposer && mode.startsWith(tr('sessions.composer')) ? tr('sessions.messagesNORMALReadOnly') : mode
   const connecting = isHistoricalView ? !!genSnap?.loading : v.network === 'loading' || v.network === 'connecting'
   const reason = !isHistoricalView && v.session ? readOnlyReason(v.session) : undefined
-  const state = v.ask ? 'waiting_ask' : v.running ? 'running' : (v.session?.execution_state ?? 'idle')
+  const state = v.ask ? 'waiting_ask' : isLiveRunning ? 'running' : (v.session?.execution_state ?? 'idle')
   const effectiveState = isHistoricalView ? 'read_only' : state
   const effectiveStateLabel = isHistoricalView
     ? getLocale() === 'en-US'
@@ -1645,7 +1646,7 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
                         {tr('sessions.loadEarlierMessages')}
                       </button>
                     )}
-                    {!displayMessages.length && !connecting && (isHistoricalView || !v.running) && (
+                    {!displayMessages.length && !connecting && (isHistoricalView || !isLiveRunning) && (
                       <p className="my-10 text-center text-sm text-ink-500">{tr('sessions.noMessages')}</p>
                     )}
                     <ThreadPrimitive.Messages components={parts} />
@@ -1757,7 +1758,7 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
             report={c.report}
             onInspectRoster={hasTree ? () => { if (!roster) toggleRoster(c.key) } : undefined}
             onInspectQueue={hasComposer ? () => window.dispatchEvent(new CustomEvent('zen:inspect-queue', { detail: { sessionKey: c.key } })) : undefined}
-            mode={vimMode ? statusMode + (!isHistoricalView && v.running && statusMode.startsWith(tr('sessions.composer'))
+            mode={vimMode ? statusMode + (!isHistoricalView && isLiveRunning && statusMode.startsWith(tr('sessions.composer'))
               ? delivery === 'interrupt' ? (" "+tr('sessions.interrupt')+"") : (" "+tr('sessions.queue2')+"")
               : '') : undefined}
           />

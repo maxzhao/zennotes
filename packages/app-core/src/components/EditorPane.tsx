@@ -400,6 +400,7 @@ import { editorTabSize } from '../lib/editor-tab-size'
 import { cursorDrawSelection } from '../lib/cm-cursor-blink'
 import { webWorkspace } from '../lib/web-workspace'
 import { chromeCarriesWindowDrag, isPaneOnTopEdge, isTopLeftPane } from '../lib/window-chrome'
+import { GlobalCreateMenu } from './create/GlobalCreateMenu'
 import { setWorktreeBarCollapsed, useWorktreeBarCollapsed } from './WorktreeSwitcher'
 
 const MODE_OPTIONS: Array<{
@@ -4796,6 +4797,11 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
               <span className="max-sm:hidden">聊天</span>
             </button>
           )}
+          {showWorktreeRestore && (
+            <div className="ml-auto flex shrink-0 items-center">
+              <GlobalCreateMenu compact />
+            </div>
+          )}
         </div>
       )}
       {hasTabs && (
@@ -4877,6 +4883,11 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
             )
           })}
           </div>
+          {showWorktreeRestore && (
+            <div className="flex shrink-0 items-center self-center pl-1">
+              <GlobalCreateMenu compact />
+            </div>
+          )}
         </div>
       )}
       {dragsWindow && !hasTabs && !content && !zenMode && (

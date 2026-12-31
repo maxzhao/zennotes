@@ -12,6 +12,7 @@ export function AskCard({ ask, channel }: { ask: ChatAsk; channel: SessionChanne
       <AskForm
         id={ask.requestId}
         question={ask}
+        channel={channel}
         onAnswer={(answer) =>
           channel.answer(
             ask,

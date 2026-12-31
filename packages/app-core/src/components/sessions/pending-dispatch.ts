@@ -6,6 +6,7 @@ export interface PendingChatDispatch {
   prompt: string
   preferRole?: string
   requirePrimaryCheckout?: boolean
+  dockSide?: boolean
 }
 
 export const usePendingChatDispatch = create<{

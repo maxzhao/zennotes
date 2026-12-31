@@ -501,7 +501,7 @@ export const RichText = memo(function RichText({
   streaming = false,
 }: {
   text: string
-  channel: SessionChannel
+  channel?: SessionChannel
   onSelect?: SelectItem
   onOpenFileLink?: (action: ChatLinkAction) => void
   projectRoot?: string | null
@@ -544,6 +544,10 @@ export const RichText = memo(function RichText({
       el.removeAttribute('srcset')
       el.removeAttribute('poster')
       el.removeAttribute('src')
+      if (!channel) {
+        el.replaceWith(el.getAttribute('alt') || path)
+        return
+      }
       try {
         const resolvedLocal = localPath(path)
         el.setAttribute('src', mediaUrl(channel, resolvedLocal))
@@ -633,12 +637,12 @@ export const RichText = memo(function RichText({
       copy: copyTableLabel,
       expand: expandTableLabel,
     })
-    const bundleCandidates = extractBundleCandidates(text)
+    const bundleCandidates = channel ? extractBundleCandidates(text) : []
     return { html: template.innerHTML, actions, bundleCandidates, tables }
   }, [text, channel, !!onSelect, deferDiagrams, streaming, mathRenderer, copyTableLabel, expandTableLabel])
 
   const indexedBundles = useMemo(() => {
-    if (!render.bundleCandidates.length) return { found: [] as string[], toProbe: [] as string[] }
+    if (!channel || !render.bundleCandidates.length) return { found: [] as string[], toProbe: [] as string[] }
     const assetSet = new Set(assetFiles.map((a) => a.path))
     const found: string[] = []
     const toProbe: string[] = []
@@ -659,7 +663,7 @@ export const RichText = memo(function RichText({
 
   const probeKey = indexedBundles.toProbe.join('\0')
   useEffect(() => {
-    if (!probeKey || typeof fetch !== 'function') {
+    if (!channel || !probeKey || typeof fetch !== 'function') {
       setProbedBundles((prev) => (prev.length ? [] : prev))
       return
     }
@@ -822,15 +826,23 @@ export const RichText = memo(function RichText({
       const kind = fileLink.getAttribute('data-chat-link-kind') === 'wikilink' ? 'wikilink' : 'href'
       const raw = fileLink.getAttribute('data-chat-link-raw') || ''
       const action = resolveChatLinkTarget(raw, kind, {
-        projectRoot: projectRoot || channel.state.getState().session?.checkout,
+        projectRoot: projectRoot || channel?.state.getState().session?.checkout,
         notes: useStore.getState().notes,
       })
       if (!action) return
       if (action.type === 'maxa') {
         navigateMaxaLink(action.target, {
-          source: 'chat',
-          chatSessionKey: channel.key,
+          source: channel ? 'chat' : 'markdown',
+          ...(channel ? { chatSessionKey: channel.key } : {}),
         })
+        return
+      }
+      if (!channel) {
+        if (action.type === 'note') {
+          void useStore.getState().selectNote(action.vaultPath)
+          return
+        }
+        onOpenFileLink?.(action)
         return
       }
       if (action.type === 'note') {
@@ -882,22 +894,25 @@ export const RichText = memo(function RichText({
           }
         }}
       />
-      {visibleBundles.map((path) => (
-        <Media key={path} asset={assetFromPath(path)} channel={channel} />
-      ))}
+      {channel &&
+        visibleBundles.map((path) => (
+          <Media key={path} asset={assetFromPath(path)} channel={channel} />
+        ))}
       {lightboxImage && (
         <MediaViewerModal
           title={lightboxImage.alt || tr('sessions.imagePreview')}
           downloadUrl={lightboxImage.src}
           downloadName={lightboxImage.alt || 'image'}
           headerActions={
-            <OpenInTabModalAction
-              channel={channel}
-              rawPath={lightboxImage.relPath}
-              checkout={projectRoot}
-              mediaKind="image"
-              onDone={() => setLightboxImage(null)}
-            />
+            channel ? (
+              <OpenInTabModalAction
+                channel={channel}
+                rawPath={lightboxImage.relPath}
+                checkout={projectRoot}
+                mediaKind="image"
+                onDone={() => setLightboxImage(null)}
+              />
+            ) : undefined
           }
           onClose={() => setLightboxImage(null)}
         >

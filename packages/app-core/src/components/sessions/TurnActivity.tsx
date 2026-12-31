@@ -7,6 +7,8 @@ import { useEffect, useRef, useState } from 'react'
 import type { LiveToolNode, SettledMessage, WebSession } from '@zennotes/bridge-contract/web-chat'
 import { ContextMenu } from '../ContextMenu'
 import { enc, request } from '../supervisor/feed'
+import { InlineMarkdown } from '../../lib/inline-markdown'
+import { formatAskMessage } from './AskForm'
 import { Activity, RichText, closeStream } from './RichContent'
 import { stripSuggestionsTail } from './suggestions'
 import { useChatDisplayPrefs } from './chat-display-prefs'
@@ -387,30 +389,178 @@ export function TraceDrawer({
   )
 }
 
+interface SettledAskChoice {
+  label: string
+  value: string
+}
+interface SettledAskItem {
+  id?: string
+  mode?: string
+  message?: string
+  choices?: SettledAskChoice[][]
+}
+interface SettledAskAnswer {
+  id?: string
+  selected?: string
+  text?: string
+}
+
+function findChoiceLabel(choices: SettledAskChoice[][] | undefined, value: string): string | undefined {
+  for (const row of choices ?? []) {
+    for (const item of row) {
+      if (item.value === value) return item.label
+    }
+  }
+  return undefined
+}
+
+function parseSettledBatchAnswers(result?: string): SettledAskAnswer[] | null {
+  if (!result) return null
+  try {
+    const parsed = JSON.parse(result) as { answers?: unknown }
+    return Array.isArray(parsed?.answers) ? (parsed.answers as SettledAskAnswer[]) : null
+  } catch {
+    return null
+  }
+}
+
+export function SettledAskCard({
+  step,
+  channel,
+}: {
+  step: Extract<TurnTraceStep, { kind: 'tool_call' }>
+  channel?: SessionChannel
+}) {
+  const args =
+    step.args && typeof step.args === 'object' && !Array.isArray(step.args)
+      ? (step.args as {
+          mode?: string
+          message?: string
+          parse_mode?: 'Markdown' | 'HTML'
+          photo?: string
+          choices?: SettledAskChoice[][]
+          questions?: SettledAskItem[]
+        })
+      : null
+  const mode = args?.mode ?? 'input'
+  const parseMode = args?.parse_mode
+  const modeLabel =
+    mode === 'batch' ? '批量问答' : mode === 'choice' ? '选择' : mode === 'notify' ? '通知' : '输入'
+  const resultText = typeof step.result === 'string' ? step.result : ''
+  const isError = step.status === 'error' || step.status === 'failed'
+  const batchAnswers = mode === 'batch' ? parseSettledBatchAnswers(resultText) : null
+  const selectedMatch = mode === 'choice' ? resultText.match(/^用户选择了"(.*)"$/) : null
+  const selectedValue = selectedMatch ? selectedMatch[1] : !selectedMatch && mode === 'choice' && findChoiceLabel(args?.choices, resultText) ? resultText : undefined
+  const selectedLabel = selectedValue ? (findChoiceLabel(args?.choices, selectedValue) ?? selectedValue) : undefined
+  const questions = mode === 'batch' ? (args?.questions ?? []) : []
+
+  return (
+    <section className="zn-session-card zn-settled-ask text-sm" data-settled-ask={mode}>
+      <header className="mb-2 flex items-center justify-between gap-2 text-xs text-ink-600">
+        <span className="font-medium text-ink-800">{modeLabel}</span>
+        <span>{isError ? '失败 / 已取消' : step.status}</span>
+      </header>
+      {args?.message && (
+        <div className="mb-2">
+          <RichText text={formatAskMessage(args.message, parseMode)} channel={channel} />
+        </div>
+      )}
+      {args?.photo && (
+        <p className="mb-2 text-xs text-ink-600">
+          图片：<code className="break-all">{args.photo}</code>
+        </p>
+      )}
+      {mode === 'batch' && questions.length > 0 ? (
+        <ol className="space-y-2 border-t border-paper-300/70 pt-2">
+          {questions.map((q, idx) => {
+            const ans =
+              batchAnswers?.find((a) => a.id && q.id && a.id === q.id) ?? batchAnswers?.[idx]
+            const ansLabel =
+              ans?.selected != null
+                ? (findChoiceLabel(q.choices, ans.selected) ?? ans.selected)
+                : undefined
+            return (
+              <li key={q.id || idx} className="space-y-1">
+                {q.message && (
+                  <div className="font-medium">
+                    <RichText text={formatAskMessage(q.message, parseMode)} channel={channel} />
+                  </div>
+                )}
+                {ans && (
+                  <div className="rounded bg-paper-200/70 px-2 py-1 text-xs">
+                    {ansLabel != null ? (
+                      <span>
+                        已选择：<InlineMarkdown text={ansLabel} interactiveLinks={false} />
+                      </span>
+                    ) : (
+                      <RichText text={String(ans.text ?? '')} channel={channel} />
+                    )}
+                  </div>
+                )}
+              </li>
+            )
+          })}
+        </ol>
+      ) : (
+        resultText && (
+          <div className="rounded bg-paper-200/70 px-2.5 py-1.5 text-xs">
+            {isError ? (
+              <span className="text-red-600">{resultText}</span>
+            ) : selectedLabel != null ? (
+              <span>
+                已选择：<InlineMarkdown text={selectedLabel} interactiveLinks={false} />
+              </span>
+            ) : (
+              <RichText text={resultText} channel={channel} />
+            )}
+          </div>
+        )
+      )}
+      <details className="mt-2 text-xs text-ink-500">
+        <summary className="cursor-pointer">原始数据</summary>
+        {step.args != null && (
+          <pre className="my-2 whitespace-pre-wrap break-words text-xs">
+            {JSON.stringify(
+              step.args,
+              (key, value) => (key === 'reasoning' || key === 'thinking' ? undefined : value),
+              2,
+            )}
+          </pre>
+        )}
+        {resultText && <pre className="whitespace-pre-wrap break-words text-xs">{resultText}</pre>}
+      </details>
+    </section>
+  )
+}
+
 export function PublicSteps({ channel, steps }: { channel: SessionChannel; steps?: TurnTraceStep[] }) {
   return (
     <>
       {publicSteps(steps).map((step, i) =>
         step.kind === 'tool_call' ? (
-          !/reasoning|thinking/i.test(step.name) && (
-            <details className="zn-session-card" key={step.callId || i}>
-              <summary className="cursor-pointer break-words">
-                {step.summary || step.name} · {step.status}
-              </summary>
-              <p className="mt-2 break-all font-mono text-xs text-ink-500">{step.name}</p>
-              {step.args != null && (
-                <pre className="my-2 whitespace-pre-wrap break-words text-xs">
-                  {JSON.stringify(
-                    step.args,
-                    (key, value) => (key === 'reasoning' || key === 'thinking' ? undefined : value),
-                    2,
-                  )}
-                </pre>
-              )}
-              {typeof step.result === 'string' && (
-                <pre className="whitespace-pre-wrap break-words text-xs">{step.result}</pre>
-              )}
-            </details>
+          step.name === 'ask' ? (
+            <SettledAskCard key={step.callId || i} step={step} channel={channel} />
+          ) : (
+            !/reasoning|thinking/i.test(step.name) && (
+              <details className="zn-session-card" key={step.callId || i}>
+                <summary className="cursor-pointer break-words">
+                  {step.summary || step.name} · {step.status}
+                </summary>
+                <p className="mt-2 break-all font-mono text-xs text-ink-500">{step.name}</p>
+                {step.args != null && (
+                  <pre className="my-2 whitespace-pre-wrap break-words text-xs">
+                    {JSON.stringify(
+                      step.args,
+                      (key, value) => (key === 'reasoning' || key === 'thinking' ? undefined : value),
+                      2,
+                    )}
+                  </pre>
+                )}
+                {typeof step.result === 'string' && (
+                  <pre className="whitespace-pre-wrap break-words text-xs">{step.result}</pre>
+                )}
+              </details>
+            )
           )
         ) : step.kind === 'assistant_intermediate' ? (
           <RichText key={i} text={step.content} channel={channel} />

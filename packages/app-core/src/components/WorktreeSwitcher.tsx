@@ -20,6 +20,7 @@ import { useToastStore } from '../lib/toast'
 import { webWorkspace } from '../lib/web-workspace'
 import { useStore } from '../store'
 import { CopyButton } from './CopyButton'
+import { GlobalCreateMenu } from './create/GlobalCreateMenu'
 import {
   dispatchToChatFromWorkspace,
   formatGitSummaryTooltip,
@@ -867,6 +868,10 @@ export function WorktreeSwitcher() {
         )
       })()}
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        <GlobalCreateMenu
+          createWorktreePrompt={CREATE_WORKTREE_PROMPT}
+          globalInitGitPrompt={GLOBAL_VAULT_INIT_GIT_PROMPT}
+        />
         {!visible && retained && (
           <button className="flex shrink-0 items-center gap-2 text-accent" onClick={() => showSide(retained)}>
             <SessionIndicator sessionKey={retained} runningOnly />

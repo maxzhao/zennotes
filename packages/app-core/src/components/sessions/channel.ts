@@ -2,7 +2,7 @@ import { t as tr } from '@shared/i18n'
 import { mergeSeats, mergeChildren, activeChild, normalizeChild } from '@shared/session-activity'
 import type { ChildPreviewFrame, SessionTreeNode, TreeDelta, ChildActivity, MeetingGroup, MeetingSeat } from '@zennotes/bridge-contract/web-chat'
 import type { ChatScrollAnchor } from './chat-scroll'
-import { askKey, summarize, useSettled, workspaceNotice } from './summary'
+import { askKey, summarize, useSettled, useSummaries, workspaceNotice } from './summary'
 import { createStore } from 'zustand/vanilla'
 import {
   blockingOccupant,
@@ -529,8 +529,11 @@ function cancelable(view: View) {
 export function isWaitingChildMeeting(view: Pick<View, 'waitingFor' | 'session'>) {
   return view.waitingFor === 'child_meeting' || view.session?.waiting_for === 'child_meeting'
 }
+function hasActiveNodes(tree: SessionTreeNode[], seats: MeetingSeat[]) {
+  return tree.some(activeNode) || seats.some(activeNode)
+}
 export function liveExecution(view: View) {
-  return view.running || view.tree.some(activeNode) || view.seats.some(activeNode)
+  return view.running || hasActiveNodes(view.tree, view.seats)
 }
 export function canCancel(view: View) {
   if (isWaitingChildMeeting(view)) {
@@ -764,10 +767,13 @@ export function projectEvent(view: View, e: ChatEvent): Partial<View> {
         : e.meta?.execution_state
           ? executing(e.meta.execution_state)
           : undefined
+      const nextTree = e.tree ? replaceTreePreservingContext(view.tree, e.tree) : view.tree
+      const nextSeats = e.group ? replaceSeatsPreservingContext(view.seats, mergeSeats([], groupSeats(e.group))) : view.seats
+      const activeTreeOrSeat = hasActiveNodes(nextTree, nextSeats)
       const running =
         stateExec === false
-          ? false
-          : (e.loopActive ?? stateExec ?? info.loopActive ?? view.running)
+          ? activeTreeOrSeat
+          : (e.loopActive ?? stateExec ?? info.loopActive ?? view.running) || activeTreeOrSeat
       const rawWaitingFor = resolveHydratedWaitingFor(e)
       const hydratedWaitingFor =
         rawWaitingFor !== undefined
@@ -779,8 +785,8 @@ export function projectEvent(view: View, e: ChatEvent): Partial<View> {
       return {
         ...hydrateHistory(view, e.messages, e.hasEarlier, e.oldestCycle),
         ...projectQueuePatch(view, e.meta?.queue),
-        tree: e.tree ? replaceTreePreservingContext(view.tree, e.tree) : view.tree,
-        seats: e.group ? replaceSeatsPreservingContext(view.seats, mergeSeats([], groupSeats(e.group))) : view.seats,
+        tree: nextTree,
+        seats: nextSeats,
         children: e.children
           ? mergeChildren([], list(e.children))
           : running
@@ -795,14 +801,29 @@ export function projectEvent(view: View, e: ChatEvent): Partial<View> {
         ask: normalizeAsk(e.pendingAsk),
       }
     }
-    case 'group.wave_status':
-      return {
-        seats: mergeSeats(view.seats, [
-          ...groupSeats(e.group),
-          ...groupSeats(e),
-          ...(e.seat ? [e.seat] : []),
-        ]),
-      }
+    case 'group.wave_status': {
+      const nextSeats = mergeSeats(view.seats, [
+        ...groupSeats(e.group),
+        ...groupSeats(e),
+        ...(e.seat ? [e.seat] : []),
+      ])
+      const explicitRunning =
+        typeof e.running === 'boolean'
+          ? e.running
+          : typeof e.group?.running === 'boolean'
+            ? e.group.running
+            : undefined
+      const hadActiveSeat = hasActiveNodes(view.tree, view.seats)
+      const activeTreeOrSeat = hasActiveNodes(view.tree, nextSeats)
+      const nextRunning =
+        explicitRunning !== undefined
+          ? explicitRunning || activeTreeOrSeat
+          : activeTreeOrSeat ||
+            (hadActiveSeat
+              ? view.tools.length > 0 || !!view.stream || executing(view.session?.execution_state)
+              : view.running)
+      return { seats: nextSeats, running: nextRunning }
+    }
     case 'subagent.activity':
     case 'session.mode_transition': {
       const activity = normalizeChild({ ...e, ...(e.activity ?? e.child) })
@@ -845,8 +866,9 @@ export function projectEvent(view: View, e: ChatEvent): Partial<View> {
           ? { ...child, status: 'completed', elapsedMs: Math.max(child.elapsedMs ?? 0, now - (child.startedAt ?? now)) }
           : child
       const hasActiveInMessages = view.messages.some((m) => m.children?.some((c) => activeChild(c.status)))
+      const keepRunning = hasActiveNodes(view.tree, view.seats)
       return {
-        running: false,
+        running: keepRunning,
         tools: [],
         stream: '',
         ask: undefined,
@@ -897,15 +919,21 @@ export function projectEvent(view: View, e: ChatEvent): Partial<View> {
           : e.meta.waitingFor !== undefined
             ? e.meta.waitingFor
             : view.waitingFor
+      const activeTreeOrSeat = hasActiveNodes(view.tree, view.seats)
+      const baseRunning =
+        e.meta.loopActive ??
+        e.meta.loop_active ??
+        (e.meta.execution_state ? executing(e.meta.execution_state) : view.running)
       return {
         ...projectQueuePatch(view, e.meta.queue),
         info: normalizeInfo(view.info, e.meta),
         waitingFor: nextWaitingFor ?? null,
         ...(nextCallerState ? { callerState: nextCallerState } : {}),
-        running: e.meta.loopActive ?? e.meta.loop_active ?? (e.meta.execution_state ? executing(e.meta.execution_state) : view.running),
+        running: baseRunning || activeTreeOrSeat,
       }
     }
     case 'session.runtime_changed': {
+      const activeTreeOrSeat = hasActiveNodes(view.tree, view.seats)
       const nextWaitingFor =
         e.waiting_for !== undefined
           ? e.waiting_for
@@ -914,12 +942,12 @@ export function projectEvent(view: View, e: ChatEvent): Partial<View> {
             : view.waitingFor
       return {
         waitingFor: nextWaitingFor ?? null,
-        ...(e.execution_state ? { running: executing(e.execution_state) } : {}),
+        ...(e.execution_state ? { running: executing(e.execution_state) || activeTreeOrSeat } : {}),
       }
     }
     case 'stream.delta':
       return e.kind === 'reasoning'
-        ? {}
+        ? { running: true }
         : e.kind === 'reset'
           ? { stream: '' }
           : { stream: view.stream + e.delta, running: true }
@@ -1084,7 +1112,9 @@ export class SessionChannel {
         action_permissions: update.action_permissions ?? session.action_permissions,
         locked_by_local_nvim: update.locked_by_local_nvim ?? session.locked_by_local_nvim,
       }
-      patch.running = executing(patch.session.execution_state)
+      patch.running =
+        executing(patch.session.execution_state) ||
+        hasActiveNodes(this.state.getState().tree, this.state.getState().seats)
     }
     this.state.setState(patch)
     if (update.session_key !== this.key) return
@@ -1377,12 +1407,20 @@ export class SessionChannel {
     if (frame.sessionKey && frame.sessionKey !== this.key) return
     if (frame.type === 'session.tree_delta') {
       if (frame.sessionKey !== this.key || !Array.isArray(frame.nodes)) return
+      let becomeRunning = false
       this.state.setState(s => {
         const nodes = new Map(s.tree.map(n => [n.nodeId, n]))
         for (const n of frame.nodes) nodes.set(n.nodeId, mergeTreeNode(nodes.get(n.nodeId), n))
         for (const id of frame.removedNodeIds ?? []) nodes.delete(id)
-        return { tree: [...nodes.values()] }
+        const nextTree = [...nodes.values()]
+        const active = hasActiveNodes(nextTree, s.seats)
+        becomeRunning = active
+        return active ? { tree: nextTree, running: true } : { tree: nextTree }
       })
+      if (becomeRunning && useSummaries.getState()[this.key]?.execution_state !== 'waiting_ask') {
+        const pid = this.state.getState().session?.project_id
+        summarize(this.key, { execution_state: 'running', ...(pid ? { project_id: pid } : {}) })
+      }
       return
     }
     if (frame.type === 'child.preview.hydrated' || frame.type === 'child.preview.delta') {
@@ -1415,10 +1453,16 @@ export class SessionChannel {
     }
     if (frame.sessionKey !== this.key) return
     if (frame.type === 'session.runtime_changed') {
-      const session = this.state.getState().session
+      const curState = this.state.getState()
+      const session = curState.session
+      const keepActive =
+        frame.execution_state === 'idle' && hasActiveNodes(curState.tree, curState.seats)
       summarize(
         this.key,
-        session?.project_id ? { ...frame, project_id: session.project_id } : frame,
+        {
+          ...(session?.project_id ? { ...frame, project_id: session.project_id } : frame),
+          ...(keepActive ? { execution_state: 'running' as const } : {}),
+        },
         this.focused,
       )
       if (session) this.runtime({ ...session, ...frame, session_key: this.key })
@@ -1570,19 +1614,29 @@ export class SessionChannel {
     if (frame.type === 'message.committed' && frame.message.role === 'user')
       summarize(this.key, { execution_state: 'running', ...pidPatch })
     if (frame.type === 'activity.cleared') {
-      summarize(
-        this.key,
-        {
-          execution_state: 'idle',
-          ...(frame.notify_user !== undefined ? { notify_user: frame.notify_user } : {}),
-          ...pidPatch,
-        },
-        this.focused,
-      )
+      const keepRunning = hasActiveNodes(this.state.getState().tree, this.state.getState().seats)
+      if (!keepRunning) {
+        summarize(
+          this.key,
+          {
+            execution_state: 'idle',
+            ...(frame.notify_user !== undefined ? { notify_user: frame.notify_user } : {}),
+            ...pidPatch,
+          },
+          this.focused,
+        )
+      }
       this.finishForm()
       refreshOverview()
     }
     this.state.setState((s) => projectEvent(s, frame))
+    if (
+      (frame.type === 'group.wave_status' || (frame.type === 'stream.delta' && frame.kind === 'reasoning')) &&
+      this.state.getState().running &&
+      useSummaries.getState()[this.key]?.execution_state !== 'waiting_ask'
+    ) {
+      summarize(this.key, { execution_state: 'running', ...pidPatch })
+    }
   }
   finishForm(result?: unknown) {
     const form = this.state.getState().form

@@ -950,6 +950,20 @@
   display: block;
   margin-block: 0.3rem;
 }
+.zn-session-card label.zn-ask-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  cursor: pointer;
+}
+.zn-ask-question > .zn-chat-markdown > :first-child,
+.zn-ask-overview > .zn-chat-markdown > :first-child {
+  margin-top: 0;
+}
+.zn-ask-question > .zn-chat-markdown > :last-child,
+.zn-ask-overview > .zn-chat-markdown > :last-child {
+  margin-bottom: 0;
+}
 .zn-session-card :is(input:not([type='checkbox'], [type='radio']), select, textarea) {
   display: block;
   width: 100%;

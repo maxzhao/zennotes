@@ -36,6 +36,7 @@ import { canManageWorkflows } from './workflow-workspace'
 import { toggleCheckbox } from './cm-toggle-checkbox'
 import { isProjectTerminalSupported, useProjectTerminal } from './project-terminal-state'
 import { toggleWorktreeBar } from '../components/WorktreeSwitcher'
+import { OPEN_CREATE_MENU_EVENT } from '../components/create/GlobalCreateMenu'
 import { useActivityBarPrefs } from './activity-bar-prefs'
 import { webWorkspace } from './web-workspace'
 import {
@@ -2450,6 +2451,17 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
     shortcut: shortcut('global.toggleActivityBar'),
     keywords: 'activity bar nav dock collapse hide show 菜单栏 活动栏 停靠 隐藏 显示 折叠',
     run: () => useActivityBarPrefs.getState().toggleHidden(),
+  })
+
+  cmds.push({
+    id: 'app.createMenu',
+    title: '新建条目…',
+    category: tr('editor.view'),
+    keywords: 'new create menu 新建 创建 会话 会议 笔记 日程 流水线 任务',
+    when: () => window.zen?.getAppInfo?.().runtime === 'web',
+    run: () => {
+      window.dispatchEvent(new CustomEvent(OPEN_CREATE_MENU_EVENT))
+    },
   })
 
   // Filter out commands whose `when` guard rejects them.

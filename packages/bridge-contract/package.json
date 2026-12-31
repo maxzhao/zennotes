@@ -22,7 +22,8 @@
     "./maxa": "./src/maxa.ts",
     "./supervisor": "./src/supervisor.ts",
     "./web-chat": "./src/web-chat.ts",
-    "./schedule": "./src/schedule.ts"
+    "./schedule": "./src/schedule.ts",
+    "./extensions": "./src/extensions.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",

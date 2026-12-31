@@ -50,6 +50,7 @@ import {
   syncProjectPathMutation,
   type ProjectPathMutation,
 } from '../lib/project-files'
+import type { ExtensionCreateItem } from '@zennotes/bridge-contract/extensions'
 import type {
   ExtensionHomeCardManifest,
   HomeCardRegistration,
@@ -93,6 +94,7 @@ export interface Extension {
   title_i18n?: Record<string, string>
   views?: { id: string; title: string; title_i18n?: Record<string,string>; order?: number; slot?: ExtensionViewSlot }[]
   home_cards?: ExtensionHomeCardManifest[]
+  create_items?: ExtensionCreateItem[]
   module?: string
   styles?: string[]
   service?: boolean

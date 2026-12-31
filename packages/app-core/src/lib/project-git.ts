@@ -55,7 +55,7 @@ export function toggleProjectGitSidebar(): void {
 import { chatKey } from '@shared/web-chat'
 import { currentSupervisor, query } from '../components/supervisor/feed'
 import { existingChannel, seedChatDraft } from '../components/sessions/channel'
-import { useChatLayout } from '../components/sessions/layout'
+import { moveSide, showSide, useChatLayout } from '../components/sessions/layout'
 import { openChatTab, resolveTree, useComposerFocus, useTreeSelection } from '../components/sessions/navigation'
 import { panel } from '../components/sessions/workbench'
 import { setPendingChatDispatch } from '../components/sessions/pending-dispatch'
@@ -655,6 +655,7 @@ export interface DispatchToChatArgs {
   prompt: string
   preferRole?: string
   newSession?: boolean
+  dockSide?: boolean
 }
 
 export interface DispatchToChatResult {
@@ -725,7 +726,15 @@ export function dispatchToChatFromWorkspace(
         continue
       }
 
-      openChatTab(key, session.title)
+      if (args.dockSide) {
+        if (useChatLayout.getState().sides[key]) {
+          showSide(key)
+        } else {
+          void moveSide(key, 'dock')
+        }
+      } else {
+        openChatTab(key, session.title)
+      }
       const existingDraft = channel.draft
       const nextDraft = !existingDraft.trim()
         ? prompt
@@ -744,6 +753,7 @@ export function dispatchToChatFromWorkspace(
     prompt,
     preferRole: args.preferRole?.trim() || undefined,
     requirePrimaryCheckout: isGlobal ? false : !!args.requirePrimaryCheckout,
+    ...(args.dockSide ? { dockSide: true } : {}),
   })
   panel('chat')
   return { mode: 'new', targetCheckout: targetCheckout ?? '' }

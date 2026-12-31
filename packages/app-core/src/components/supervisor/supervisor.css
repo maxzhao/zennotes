@@ -43,6 +43,40 @@
 .sv.sv-themed label:not(.sv-row, .sv-find) {
   color: rgb(var(--z-fg-1));
 }
+.sv:not(.sv-themed) .zn-chat-markdown {
+  color: #f5f5f7;
+}
+.sv:not(.sv-themed) .zn-chat-markdown :where(h1, h2, h3, h4, strong, th) {
+  color: #ffffff;
+}
+.sv:not(.sv-themed) .zn-chat-markdown blockquote {
+  border-left-color: var(--edge);
+  color: var(--muted);
+}
+.sv:not(.sv-themed) .zn-chat-markdown :not(pre) > code,
+.sv:not(.sv-themed) .zn-chat-markdown pre {
+  background: var(--rail);
+  color: #f5f5f7;
+}
+.sv:not(.sv-themed) .zn-chat-markdown a {
+  color: var(--link);
+}
+.sv:not(.sv-themed) .zn-chat-markdown :where(td, th),
+.sv:not(.sv-themed) .zn-chat-table-wrap {
+  border-color: var(--edge);
+}
+.sv:not(.sv-themed) .zn-chat-markdown th {
+  background: var(--control);
+}
+.sv label.zn-ask-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+.sv label.zn-ask-choice input[type='radio'] {
+  margin-right: 0;
+  flex-shrink: 0;
+}
 /* Keep the approved dark control plane contained inside the host pane. */
 .sv {
   --bg: #1c1c1e;

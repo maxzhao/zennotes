@@ -271,6 +271,8 @@ export type SeatUpdate = Partial<MeetingSeat> & ({ role: string } | { role_id: s
 export interface MeetingGroup {
   meetingIcon?: string
   meetingType?: string
+  running?: boolean
+  phase?: string
   members?: SeatUpdate[]
   seats?: SeatUpdate[]
 }
@@ -459,6 +461,8 @@ export interface AskQuestion {
   message: string
   mode: 'choice' | 'input' | 'batch'
   choices?: { label: string; value: string }[][]
+  parse_mode?: 'Markdown' | 'HTML'
+  photo?: string
 }
 export interface ChatAsk extends AskQuestion {
   requestId: string
@@ -577,6 +581,8 @@ export type ChatEvent = { sessionKey: string; seq: number } & (
     }
   | {
       type: 'group.wave_status'
+      running?: boolean
+      phase?: string
       group?: MeetingGroup
       members?: SeatUpdate[]
       seats?: SeatUpdate[]

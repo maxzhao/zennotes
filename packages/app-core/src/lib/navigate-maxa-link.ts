@@ -75,7 +75,9 @@ export interface MaxaExtensionHostBridge {
   openView(path: string, hash?: string): void
 }
 
-let extensionHostBridge: MaxaExtensionHostBridge | null = null
+// Use `var` so circular imports (e.g. RichContent -> ExtensionHost -> navigate-maxa-link)
+// can register the bridge during module evaluation without hitting a TDZ error.
+var extensionHostBridge: MaxaExtensionHostBridge | null | undefined
 
 export function registerMaxaExtensionHostBridge(bridge: MaxaExtensionHostBridge): void {
   extensionHostBridge = bridge
@@ -670,7 +672,12 @@ export function navigateMaxaLink(
 
     case 'schedule':
       opts.onBeforeNavigate?.()
-      setScheduleJumpTarget({ date: payload.date, booking: payload.booking })
+      setScheduleJumpTarget({
+        date: payload.date,
+        booking: payload.booking,
+        create: payload.create,
+        project: payload.project,
+      })
       focus(SCHEDULE_TAB_PATH)
       return { ok: true }
 

@@ -1,5 +1,5 @@
 import { t as tr } from '@shared/i18n'
-import { showSide, useChatLayout } from './layout'
+import { moveSide, showSide, useChatLayout } from './layout'
 import { setSessionTitle } from './summary'
 import { sessionMembershipChanged } from './session-list'
 import { create } from 'zustand'
@@ -240,17 +240,26 @@ export function takePendingMaxaLinkJump(): (PendingMaxaLinkJump & { target: Maxa
 export interface ScheduleJumpTarget {
   date?: string
   booking?: string
+  create?: boolean
+  project?: string
   nonce: number
 }
 let scheduleJumpNonce = 0
 export const useScheduleJumpTarget = create<{ target: ScheduleJumpTarget | null }>(() => ({ target: null }))
-export function setScheduleJumpTarget(target: { date?: string; booking?: string }) {
-  if (!target.date && !target.booking) return
+export function setScheduleJumpTarget(target: {
+  date?: string
+  booking?: string
+  create?: boolean
+  project?: string
+}) {
+  if (!target.date && !target.booking && !target.create && !target.project) return
   scheduleJumpNonce += 1
   useScheduleJumpTarget.setState({
     target: {
       ...(target.date ? { date: target.date } : {}),
       ...(target.booking ? { booking: target.booking } : {}),
+      ...(target.create ? { create: true } : {}),
+      ...(target.project ? { project: target.project } : {}),
       nonce: scheduleJumpNonce,
     },
   })
@@ -459,6 +468,7 @@ export async function createSession(
   body: CreateSession,
   close: () => void,
   onCreated?: (sessionKey: string) => void,
+  opts?: { dockSide?: boolean },
 ): Promise<string> {
   const result = await post<{ session_key?: string; thread_key?: string; title?: string }>(
     base + '/sessions',
@@ -470,6 +480,11 @@ export async function createSession(
   onCreated?.(key)
   close()
   if (body.session_kind !== 'auto') useComposerFocus.setState({ key })
-  openChatTab(key, result.title)
+  if (opts?.dockSide) {
+    setSessionTitle(key, result.title)
+    void moveSide(key, 'dock')
+  } else {
+    openChatTab(key, result.title)
+  }
   return key
 }

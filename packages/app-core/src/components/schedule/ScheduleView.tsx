@@ -14,6 +14,7 @@ import {
 import { useStore } from '../../store'
 import { resolveWeekStartDay } from '../../lib/week-start'
 import { webWorkspace, navigateWorkspace } from '../../lib/web-workspace'
+import { replaceExtensionHash } from '../../lib/extension-path'
 import { clearScheduleJumpTarget, useScheduleJumpTarget } from '../sessions/navigation'
 import { ChevronLeftIcon, ChevronRightIcon } from '../icons'
 import { ScheduleCalendar, calendarRange, type CalendarActions } from './ScheduleCalendar'
@@ -84,6 +85,15 @@ function CalendarView() {
     if (!jumpTarget) return
     if (jumpTarget.date) {
       setView((cur) => ({ ...cur, anchor: jumpTarget.date! }))
+    }
+    if (jumpTarget.project) {
+      selectProject(jumpTarget.project)
+    }
+    if (jumpTarget.create) {
+      create(true)
+      if (typeof location !== 'undefined' && location.hash.startsWith('#schedule')) {
+        replaceExtensionHash('#schedule')
+      }
     }
     if (!jumpTarget.booking) {
       clearScheduleJumpTarget(jumpTarget.nonce)

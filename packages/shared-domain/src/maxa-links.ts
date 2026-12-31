@@ -22,7 +22,7 @@ export type MaxaLinkPayload =
   | { kind: 'git_diff'; path: string; scope: ProjectDiffScope; ref?: string; plane: ProjectGitPlane }
   | { kind: 'chat'; sessionKey: string; msg?: string; req?: string; pane?: MaxaChatPane; draft?: string }
   | { kind: 'approvals'; tab?: MaxaApprovalsTab; id?: string }
-  | { kind: 'schedule'; date?: string; booking?: string }
+  | { kind: 'schedule'; date?: string; booking?: string; create?: boolean; project?: string }
   | { kind: 'ext'; global: boolean; name: string; view: string; search: string }
 
 export interface MaxaLinkTarget {
@@ -220,7 +220,7 @@ const GIT_COMMIT_QUERY_KEYS = new Set(['plane'])
 const GIT_DIFF_QUERY_KEYS = new Set(['scope', 'ref', 'plane'])
 const CHAT_QUERY_KEYS = new Set(['msg', 'req', 'pane', 'draft'])
 const APPROVALS_QUERY_KEYS = new Set(['tab', 'id'])
-const SCHEDULE_QUERY_KEYS = new Set(['date', 'booking'])
+const SCHEDULE_QUERY_KEYS = new Set(['date', 'booking', 'create', 'project'])
 const PIPELINE_QUERY_KEYS = new Set(['phase', 'tab'])
 const TASK_QUERY_KEYS = new Set(['view', 'tag'])
 const CRON_QUERY_KEYS = new Set(['run'])
@@ -392,12 +392,19 @@ function parseRouteSegments(
     if (date && !isValidIsoDate(date)) return null
     const booking = params.get('booking')?.trim() || undefined
     if (booking && !BOOKING_SLUG_RE.test(booking)) return null
+    const rawCreate = params.get('create')?.trim()
+    if (rawCreate && rawCreate !== '1' && rawCreate !== 'true') return null
+    const create = rawCreate === '1' || rawCreate === 'true'
+    const project = params.get('project')?.trim() || undefined
+    if (project && project !== 'global' && !WORKSPACE_SLUG_RE.test(project)) return null
     return {
       workspace: { kind: 'global' },
       payload: {
         kind: 'schedule',
         ...(date ? { date } : {}),
         ...(booking ? { booking } : {}),
+        ...(create ? { create: true } : {}),
+        ...(project ? { project } : {}),
       },
     }
   }
@@ -602,6 +609,8 @@ export function formatMaxaLink(target: MaxaLinkTarget): string {
     const params = new URLSearchParams()
     if (payload.date) params.set('date', payload.date)
     if (payload.booking) params.set('booking', payload.booking)
+    if (payload.create) params.set('create', '1')
+    if (payload.project) params.set('project', payload.project)
     return `maxa://global/schedule${buildSearch(params)}`
   }
 
@@ -697,6 +706,8 @@ export function maxaLinkToHash(target: MaxaLinkTarget): string | null {
       const params = new URLSearchParams()
       if (payload.date) params.set('date', payload.date)
       if (payload.booking) params.set('booking', payload.booking)
+      if (payload.create) params.set('create', '1')
+      if (payload.project) params.set('project', payload.project)
       return `#schedule${buildSearch(params)}`
     }
     case 'ext': {
