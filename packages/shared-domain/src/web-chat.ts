@@ -101,8 +101,102 @@ export function resolveSessionWorktreeBadge(
   }
 }
 
-export function blockingSession(key: string, occupancy?: CheckoutOccupancy | null) {
-  return occupancy && occupancy.session_key !== key && executing(occupancy.execution_state) ? occupancy : null
+export type CallMeetingIdentity = Partial<Pick<WebSession, 'session_key' | 'origin' | 'external_ref'>>
+
+function asTrimmedText(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed || undefined
+}
+
+export function resolveCallerParentKey(
+  session?: Partial<Pick<WebSession, 'origin' | 'external_ref'>> | null,
+): string | undefined {
+  if (!session) return undefined
+  const direction = asTrimmedText(session.origin?.direction)
+  const ext = session.external_ref
+  const derivedKey = asTrimmedText(ext?.derived_from_session_key)
+  if (derivedKey) return derivedKey
+  const sourceSaveId =
+    asTrimmedText(session.origin?.source_save_id) ||
+    asTrimmedText(ext?.derived_from_save_id)
+  if (direction === 'call_meeting' && sourceSaveId) return `nvim:${sourceSaveId}`
+  return undefined
+}
+
+export function isSameCallMeetingConversation(
+  self: CallMeetingIdentity | null | undefined,
+  occ: CheckoutOccupancy | null | undefined,
+): boolean {
+  if (!self?.session_key || !occ?.session_key) return false
+  const rawCallerState = self.external_ref?.caller_state ?? self.external_ref?.callerState
+  if (rawCallerState !== undefined && rawCallerState !== 'waiting') return false
+  if (occ.member_session_keys?.includes(self.session_key)) return true
+  const parentKey = resolveCallerParentKey(self)
+  if (!parentKey || occ.session_key !== parentKey) return false
+  if (rawCallerState !== 'waiting') return false
+  if (occ.waiting_for !== 'child_meeting') return false
+  if (occ.waiting_child_session_key && occ.waiting_child_session_key !== self.session_key) {
+    return false
+  }
+  return true
+}
+
+export function blockingOccupant(
+  key: string,
+  occupancies: readonly (CheckoutOccupancy | null | undefined)[],
+  self?: CallMeetingIdentity | null,
+): CheckoutOccupancy | null {
+  for (const occ of occupancies) {
+    if (!occ || occ.session_key === key || !executing(occ.execution_state)) continue
+    if (isSameCallMeetingConversation(self, occ)) continue
+    return occ
+  }
+  return null
+}
+
+export function blockingSession(
+  key: string,
+  occupancy?: CheckoutOccupancy | null,
+  self?: CallMeetingIdentity | null,
+) {
+  return blockingOccupant(key, occupancy ? [occupancy] : [], self)
+}
+
+export function mergeOverviewOccupyingSessions(
+  primary: CheckoutOccupancy | null | undefined,
+  list?: readonly CheckoutOccupancy[] | null,
+): CheckoutOccupancy[] {
+  const byKey = new Map<string, CheckoutOccupancy>()
+  for (const item of list ?? []) {
+    if (!item?.session_key) continue
+    const prev = byKey.get(item.session_key)
+    byKey.set(item.session_key, {
+      ...prev,
+      ...item,
+      origin_kind: item.origin_kind ?? prev?.origin_kind ?? 'manual',
+      execution_state: item.execution_state ?? prev?.execution_state ?? 'running',
+      ...(item.title === undefined && prev?.title !== undefined ? { title: prev.title } : {}),
+    })
+  }
+  if (primary?.session_key) {
+    const prev = byKey.get(primary.session_key)
+    byKey.set(primary.session_key, {
+      ...prev,
+      ...primary,
+      ...(primary.waiting_for === undefined && prev?.waiting_for !== undefined
+        ? { waiting_for: prev.waiting_for }
+        : {}),
+      ...(primary.waiting_child_session_key === undefined &&
+      prev?.waiting_child_session_key !== undefined
+        ? { waiting_child_session_key: prev.waiting_child_session_key }
+        : {}),
+      ...(primary.member_session_keys === undefined && prev?.member_session_keys !== undefined
+        ? { member_session_keys: prev.member_session_keys }
+        : {}),
+    })
+  }
+  return [...byKey.values()]
 }
 
 // An idle event from an unrelated slot must not release the active execution.
@@ -113,12 +207,69 @@ export function nextOccupancy(
   if (event.occupancy !== undefined) return event.occupancy
   const same = current?.session_key === event.session_key
   if (!executing(event.execution_state)) return same ? null : current
+  const nextWaitingFor =
+    event.waiting_for !== undefined
+      ? event.waiting_for
+      : same
+        ? current.waiting_for
+        : undefined
+  const incomingChildKey =
+    event.waiting_child_session_key !== undefined
+      ? event.waiting_child_session_key
+      : event.waitingChildSessionKey
+  const nextWaitingChildKey =
+    nextWaitingFor === null
+      ? null
+      : incomingChildKey !== undefined
+        ? incomingChildKey
+        : same
+          ? current.waiting_child_session_key
+          : undefined
+  const nextMemberKeys =
+    event.member_session_keys !== undefined
+      ? event.member_session_keys
+      : nextWaitingFor === null
+        ? undefined
+        : same
+          ? current.member_session_keys
+          : undefined
   return {
     session_key: event.session_key,
     execution_state: event.execution_state,
     title: event.title ?? (same ? current.title : null),
     origin_kind: event.origin_kind ?? (same ? current.origin_kind : 'manual'),
+    ...(nextWaitingFor !== undefined ? { waiting_for: nextWaitingFor } : {}),
+    ...(nextWaitingChildKey !== undefined
+      ? { waiting_child_session_key: nextWaitingChildKey }
+      : {}),
+    ...(nextMemberKeys !== undefined ? { member_session_keys: nextMemberKeys } : {}),
   }
+}
+
+export function nextOccupyingSessions(
+  current: readonly CheckoutOccupancy[],
+  event: SessionRuntime,
+): CheckoutOccupancy[] {
+  if (event.occupancy === null) return []
+  const next = current.slice()
+  if (event.occupancy !== undefined) {
+    const idx = next.findIndex((item) => item.session_key === event.occupancy!.session_key)
+    if (idx >= 0) next[idx] = event.occupancy
+    else next.push(event.occupancy)
+    return next
+  }
+  const idx = next.findIndex((item) => item.session_key === event.session_key)
+  const prev = idx >= 0 ? next[idx] : null
+  if (!executing(event.execution_state)) {
+    if (idx < 0) return next
+    next.splice(idx, 1)
+    return next
+  }
+  const updated = nextOccupancy(prev, event)
+  if (!updated) return next
+  if (idx >= 0) next[idx] = updated
+  else next.push(updated)
+  return next
 }
 
 export function readOnlyReason(s: WebSession) {

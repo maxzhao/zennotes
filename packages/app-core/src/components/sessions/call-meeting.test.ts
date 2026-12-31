@@ -10,13 +10,13 @@ import { useStore } from '../../store'
 import * as feed from '../supervisor/feed'
 import { CallerBanner, CONCLUDE_MEETING_PROMPT } from './CallerBanner'
 import { Composer, StopControls, type ComposerHandle } from './Composer'
-import { SessionChannel, canCancel, canSend, mergeTreeNode } from './channel'
+import { SessionChannel, canCancel, canSend, mergeTreeNode, projectEvent } from './channel'
 import { useChatLayout } from './layout'
 import * as navigation from './navigation'
 import { SessionTree } from './SessionTree'
 import SessionTab from './SessionTab'
 import { resolveSourceMeta, SourceDetailsBody } from './SourceControls'
-import { resetSummaries } from './summary'
+import { resetSummaries, useSummaries } from './summary'
 import { ChildCards } from './TurnActivity'
 
 vi.mock('../../lib/web-workspace', () => ({
@@ -285,6 +285,542 @@ it('disables Composer with waiting placeholder and hides soft stop in StopContro
     act(() => root.unmount())
     ch.dispose()
   }
+})
+
+it('locks waiting parent single-chat on first real session.hydrated frame using top-level or meta fields', async () => {
+  vi.stubGlobal('WebSocket', class {
+    static OPEN = 1
+    readyState = 1
+    onopen: (() => void) | null = null
+    onmessage: ((ev: MessageEvent) => void) | null = null
+    onclose: (() => void) | null = null
+    send() {}
+    close() {}
+  })
+  // Simulate current Supervisor GET /v1/sessions/{key} returning stale writable fields.
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => {
+      if (url.endsWith('/ticket')) return Response.json({ ticket: 't-hyd' })
+      return Response.json({
+        session: makeSession({
+          session_key: 'nvim:parent-hyd',
+          waiting_for: undefined,
+          action_permissions: {
+            can_send: true,
+            can_cancel: true,
+            can_answer_ask: false,
+            read_only_reason: null,
+            external_reply_target: null,
+          },
+        }),
+        messages: [],
+      })
+    }),
+  )
+
+  const ch = new SessionChannel('nvim:parent-hyd', '/api')
+  await ch.connect()
+  ch.state.setState({ network: 'online' })
+  expect(canSend(ch.state.getState())).toBe(true)
+
+  // Real session.hydrated frame from session_stream.py: waiting_for & action_permissions at top level only.
+  act(() => {
+    ch.receive({
+      type: 'session.hydrated',
+      sessionKey: ch.key,
+      seq: 3,
+      messages: [],
+      executionState: 'running',
+      loopActive: true,
+      waitingFor: 'child_meeting',
+      waiting_for: 'child_meeting',
+      waitingChildSessionKey: 'nvim:child-1',
+      waiting_child_session_key: 'nvim:child-1',
+      action_permissions: {
+        can_send: false,
+        can_cancel: true,
+        can_answer_ask: false,
+        read_only_reason: null,
+        external_reply_target: null,
+      },
+      readOnly: false,
+      readOnlyReason: null,
+      meta: { execution_state: 'running' },
+    })
+  })
+
+  expect(ch.state.getState().waitingFor).toBe('child_meeting')
+  expect(ch.state.getState().session?.waiting_for).toBe('child_meeting')
+  expect(canSend(ch.state.getState())).toBe(false)
+  expect(canCancel(ch.state.getState())).toBe(true)
+  expect(useSummaries.getState()[ch.key]?.waiting_for).toBe('child_meeting')
+  expect(useSummaries.getState()[ch.key]?.action_permissions?.can_send).toBe(false)
+  await expect(ch.submit('blocked', [], 'send')).resolves.toBe(false)
+  await expect(ch.submit('blocked-q', [], 'queue')).resolves.toBe(false)
+
+  function Harness() {
+    const ref = useRef<ComposerHandle>()
+    return createElement(Composer, { channel: ch, handle: ref })
+  }
+  const root = createRoot(host)
+  try {
+    await act(async () => {
+      root.render(createElement(Harness))
+    })
+    expect(host.querySelector('.zn-composer')?.getAttribute('data-waiting-child-meeting')).toBe('true')
+    expect(host.querySelector('.cm-content')?.getAttribute('contenteditable')).toBe('false')
+    expect(host.textContent).not.toContain('本步后停')
+    expect(host.textContent).not.toContain('接着发')
+    expect(host.textContent).toContain('停止')
+  } finally {
+    act(() => root.unmount())
+  }
+
+  // Top-level explicit waiting_for: null overrides stale meta.waiting_for and restores sending.
+  act(() => {
+    ch.receive({
+      type: 'session.hydrated',
+      sessionKey: ch.key,
+      seq: 4,
+      messages: [],
+      executionState: 'running',
+      loopActive: true,
+      waiting_for: null,
+      action_permissions: {
+        can_send: true,
+        can_cancel: true,
+        can_answer_ask: false,
+        read_only_reason: null,
+        external_reply_target: null,
+      },
+      readOnly: false,
+      readOnlyReason: null,
+      meta: { execution_state: 'running', waiting_for: 'child_meeting' },
+    })
+  })
+  expect(ch.state.getState().waitingFor).toBeNull()
+  expect(canSend(ch.state.getState())).toBe(true)
+
+  // CamelCase waitingFor at top level and meta.waitingFor / meta.waiting_for compatibility in both receive and projectEvent.
+  const projectedTopCamel = projectEvent(ch.state.getState(), {
+    type: 'session.hydrated',
+    sessionKey: ch.key,
+    seq: 5,
+    messages: [],
+    executionState: 'running',
+    waitingFor: 'child_meeting',
+    meta: { execution_state: 'running' },
+  })
+  expect(projectedTopCamel.waitingFor).toBe('child_meeting')
+
+  act(() => {
+    ch.receive({
+      type: 'session.hydrated',
+      sessionKey: ch.key,
+      seq: 6,
+      messages: [],
+      executionState: 'running',
+      meta: {
+        execution_state: 'running',
+        waitingFor: 'child_meeting',
+        action_permissions: {
+          can_send: false,
+          can_cancel: true,
+          can_answer_ask: false,
+          read_only_reason: null,
+          external_reply_target: null,
+        },
+      },
+    })
+  })
+  expect(ch.state.getState().waitingFor).toBe('child_meeting')
+  expect(canSend(ch.state.getState())).toBe(false)
+  expect(canCancel(ch.state.getState())).toBe(true)
+  ch.dispose()
+})
+
+it('locks unattended child meeting and hides CallerBanner conclude button on first session.hydrated frame', async () => {
+  vi.spyOn(feed, 'useSupervisor').mockReturnValue({
+    global: false,
+    base: '/zen/p/alpha/api/maxa/supervisor/v1',
+    overview: { fleet: [], needs_you: [] } as unknown as SupervisorOverview,
+  })
+  const makeChild = () =>
+    makeSession({
+      session_key: 'nvim:child-unattended',
+      session_mode: 'meeting',
+      is_group: true,
+      execution_state: 'idle',
+      origin_kind: 'derived',
+      origin: {
+        kind: 'derived',
+        direction: 'call_meeting',
+        source_save_id: 'parent1',
+        source_title: '主控单聊',
+      },
+      external_ref: {
+        derived_from_session_key: 'nvim:parent1',
+        caller_state: 'waiting',
+      },
+      action_permissions: {
+        can_send: true,
+        can_cancel: false,
+        can_answer_ask: false,
+        read_only_reason: null,
+        external_reply_target: null,
+      },
+    })
+
+  // Case 1: Real session.hydrated with top-level readOnly, readOnlyReason, and action_permissions.
+  const ch1 = new SessionChannel('nvim:child-unattended', '/api')
+  ch1.state.setState({ network: 'online', running: false, session: makeChild() })
+  const root = createRoot(host)
+  try {
+    act(() => {
+      ch1.receive({
+        type: 'session.hydrated',
+        sessionKey: ch1.key,
+        seq: 1,
+        messages: [],
+        executionState: 'idle',
+        loopActive: false,
+        readOnly: true,
+        readOnlyReason: 'unattended_caller_meeting',
+        action_permissions: {
+          can_send: false,
+          can_cancel: false,
+          can_answer_ask: false,
+          read_only_reason: 'unattended_caller_meeting',
+          external_reply_target: null,
+        },
+        meta: {
+          execution_state: 'idle',
+          session_mode: 'meeting',
+          is_group: true,
+          external_ref: {
+            derived_from_session_key: 'nvim:parent1',
+            caller_state: 'waiting',
+          },
+        },
+      })
+    })
+    expect(canSend(ch1.state.getState())).toBe(false)
+    expect(canCancel(ch1.state.getState())).toBe(false)
+    expect(ch1.state.getState().session?.read_only_reason).toBe('unattended_caller_meeting')
+    expect(ch1.state.getState().session?.action_permissions?.read_only_reason).toBe(
+      'unattended_caller_meeting',
+    )
+    await act(async () => {
+      root.render(createElement(CallerBanner, { channel: ch1 }))
+    })
+    expect(host.querySelector('[data-caller-banner]')).toBeTruthy()
+    expect(host.querySelector('[data-caller-conclude]')).toBeNull()
+
+    // Case 2: Top-level readOnly/readOnlyReason without action_permissions still locks send & cancel.
+    const ch2 = new SessionChannel('nvim:child-unattended', '/api')
+    ch2.state.setState({ network: 'online', running: false, session: makeChild() })
+    act(() => {
+      ch2.receive({
+        type: 'session.hydrated',
+        sessionKey: ch2.key,
+        seq: 2,
+        messages: [],
+        executionState: 'idle',
+        loopActive: false,
+        readOnly: true,
+        readOnlyReason: 'unattended_caller_meeting',
+        meta: { execution_state: 'idle' },
+      })
+    })
+    expect(canSend(ch2.state.getState())).toBe(false)
+    expect(canCancel(ch2.state.getState())).toBe(false)
+    expect(ch2.state.getState().session?.action_permissions?.read_only_reason).toBe(
+      'unattended_caller_meeting',
+    )
+    await act(async () => {
+      root.render(createElement(CallerBanner, { channel: ch2 }))
+    })
+    expect(host.querySelector('[data-caller-conclude]')).toBeNull()
+    ch2.dispose()
+
+    // Case 3: Live host hydration where top-level readOnly is false but meta carries read_only/read_only_reason.
+    const ch3 = new SessionChannel('nvim:child-unattended', '/api')
+    ch3.state.setState({ network: 'online', running: false, session: makeChild() })
+    act(() => {
+      ch3.receive({
+        type: 'session.hydrated',
+        sessionKey: ch3.key,
+        seq: 3,
+        messages: [],
+        executionState: 'idle',
+        loopActive: false,
+        readOnly: false,
+        readOnlyReason: null,
+        meta: {
+          execution_state: 'idle',
+          read_only: true,
+          read_only_reason: 'unattended_caller_meeting',
+        },
+      })
+    })
+    expect(canSend(ch3.state.getState())).toBe(false)
+    expect(canCancel(ch3.state.getState())).toBe(false)
+    expect(ch3.state.getState().session?.read_only).toBe(true)
+    expect(ch3.state.getState().session?.read_only_reason).toBe('unattended_caller_meeting')
+    await act(async () => {
+      root.render(createElement(CallerBanner, { channel: ch3 }))
+    })
+    expect(host.querySelector('[data-caller-conclude]')).toBeNull()
+    ch3.dispose()
+
+    // Case 4: Other readOnlyReason values (session_locked_by_local_nvim, session_archived, checkout_unavailable).
+    const ch4 = new SessionChannel('nvim:child-unattended', '/api')
+    ch4.state.setState({ network: 'online', running: false, session: makeChild() })
+    act(() => {
+      ch4.receive({
+        type: 'session.hydrated',
+        sessionKey: ch4.key,
+        seq: 4,
+        messages: [],
+        executionState: 'idle',
+        readOnly: true,
+        readOnlyReason: 'session_locked_by_local_nvim',
+        meta: { execution_state: 'idle' },
+      })
+    })
+    expect(ch4.state.getState().session?.locked_by_local_nvim).toBe(true)
+    expect(canSend(ch4.state.getState())).toBe(false)
+    expect(canCancel(ch4.state.getState())).toBe(false)
+    act(() => {
+      ch4.receive({
+        type: 'session.hydrated',
+        sessionKey: ch4.key,
+        seq: 5,
+        messages: [],
+        executionState: 'idle',
+        readOnly: true,
+        readOnlyReason: 'session_archived',
+        meta: { execution_state: 'idle' },
+      })
+    })
+    expect(ch4.state.getState().session?.archived).toBe(true)
+    act(() => {
+      ch4.receive({
+        type: 'session.hydrated',
+        sessionKey: ch4.key,
+        seq: 6,
+        messages: [],
+        executionState: 'idle',
+        readOnly: true,
+        readOnlyReason: 'checkout_unavailable',
+        meta: { execution_state: 'idle' },
+      })
+    })
+    expect(ch4.state.getState().session?.checkout_available).toBe(false)
+    ch4.dispose()
+  } finally {
+    act(() => root.unmount())
+    ch1.dispose()
+  }
+})
+
+it('suppresses ConcurrentSendDialog when replying in a waiting call_meeting child (including handoff_meeting) while still warning for unrelated S3 or cancelled/delivered meetings', async () => {
+  const sentFrames: Record<string, unknown>[] = []
+  let activeSocket: { onopen: (() => void) | null; onmessage: ((ev: MessageEvent) => void) | null } | undefined
+  vi.stubGlobal(
+    'WebSocket',
+    class {
+      static OPEN = 1
+      readyState = 1
+      onopen: (() => void) | null = null
+      onmessage: ((ev: MessageEvent) => void) | null = null
+      onclose: (() => void) | null = null
+      constructor() {
+        activeSocket = this
+      }
+      send(raw: string) {
+        const frame = JSON.parse(raw) as Record<string, unknown>
+        if (frame.op === 'chat.send') sentFrames.push(frame)
+      }
+      close() {}
+    },
+  )
+
+  const makeChildSession = (overrides: Partial<WebSession> = {}) =>
+    makeSession({
+      session_key: 'nvim:child-m1',
+      session_mode: 'meeting',
+      is_group: true,
+      execution_state: 'idle',
+      origin_kind: 'derived',
+      origin: {
+        kind: 'derived',
+        direction: 'call_meeting',
+        source_save_id: 'parent1',
+        source_title: '主控单聊',
+      },
+      external_ref: {
+        derived_from_session_key: 'nvim:parent1',
+        caller_state: 'waiting',
+        user_present: true,
+      },
+      action_permissions: {
+        can_send: true,
+        can_cancel: false,
+        can_answer_ask: false,
+        read_only_reason: null,
+        external_reply_target: null,
+      },
+      ...overrides,
+    })
+
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => {
+      if (url.endsWith('/ticket')) return Response.json({ ticket: 't-conc' })
+      return Response.json({ session: makeChildSession(), messages: [] })
+    }),
+  )
+
+  const parentOcc = {
+    session_key: 'nvim:parent1',
+    title: '主控单聊',
+    origin_kind: 'manual' as const,
+    execution_state: 'running' as const,
+    waiting_for: 'child_meeting' as const,
+    waiting_child_session_key: 'nvim:child-m1',
+    member_session_keys: ['nvim:parent1', 'nvim:child-m1'],
+  }
+
+  vi.spyOn(feed, 'currentOverview').mockReturnValue({
+    fleet: [
+      {
+        project_id: 'alpha',
+        checkouts: [
+          {
+            path: '/alpha',
+            host_state: 'ready',
+            occupancy: parentOcc,
+            occupying_sessions: [
+              {
+                session_key: 'nvim:parent1',
+                title: '主控单聊',
+                origin_kind: 'manual',
+                execution_state: 'running',
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    needs_you: [],
+  } as unknown as SupervisorOverview)
+
+  const runtimeListeners: ((ev: unknown) => void)[] = []
+  const origObserve = feed.observeRuntime
+  vi.spyOn(feed, 'observeRuntime').mockImplementation((fn) => {
+    runtimeListeners.push(fn as (ev: unknown) => void)
+    return origObserve(fn)
+  })
+
+  const ch = new SessionChannel('nvim:child-m1', '/api')
+  await ch.connect()
+  activeSocket?.onopen?.()
+
+  // 1. Replying inside the waiting child meeting does NOT open ConcurrentSendDialog and omits allowConcurrent.
+  const okPromise = ch.submit('人工回复', [], 'send')
+  expect(ch.state.getState().concurrentSend).toBeUndefined()
+  await Promise.resolve()
+  expect(sentFrames).toHaveLength(1)
+  expect(sentFrames[0]).toMatchObject({ op: 'chat.send', text: '人工回复' })
+  expect(sentFrames[0]).not.toHaveProperty('allowConcurrent')
+  ch.receive({ type: 'ack', reqId: String(sentFrames[0].reqId), ok: true })
+  await expect(okPromise).resolves.toBe(true)
+
+  // 2. handoff_meeting descendant included in member_session_keys is also exempt via both submit and rpc.
+  const ch2 = new SessionChannel('nvim:child-m2', '/api')
+  const groupedOcc = {
+    ...parentOcc,
+    member_session_keys: ['nvim:parent1', 'nvim:child-m1', 'nvim:child-m2'],
+  }
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => {
+      if (url.endsWith('/ticket')) return Response.json({ ticket: 't-ho' })
+      return Response.json({
+        session: makeChildSession({ session_key: 'nvim:child-m2' }),
+        messages: [],
+      })
+    }),
+  )
+  await ch2.connect()
+  activeSocket?.onopen?.()
+  ch2.state.setState({ occupancy: groupedOcc, occupyingSessions: [groupedOcc] })
+  const hoPromise = ch2.submit('handoff 后回复', [], 'send')
+  expect(ch2.state.getState().concurrentSend).toBeUndefined()
+  await Promise.resolve()
+  expect(sentFrames).toHaveLength(2)
+  expect(sentFrames[1]).not.toHaveProperty('allowConcurrent')
+  ch2.receive({ type: 'ack', reqId: String(sentFrames[1].reqId), ok: true })
+  await expect(hoPromise).resolves.toBe(true)
+  ch2.dispose()
+
+  // 3. Adding unrelated third session S3 via session_runtime_changed STILL triggers ConcurrentSendDialog with S3's title.
+  for (const listener of runtimeListeners) {
+    listener({
+      type: 'session_runtime_changed',
+      project_id: 'alpha',
+      checkout: '/alpha',
+      session_key: 'nvim:s3',
+      title: '无关会话 S3',
+      origin_kind: 'manual',
+      execution_state: 'running',
+    })
+  }
+  expect(ch.state.getState().occupyingSessions.map((o) => o.session_key)).toEqual([
+    'nvim:parent1',
+    'nvim:s3',
+  ])
+  const blockedPromise = ch.submit('会撞 S3', [], 'send')
+  expect(ch.state.getState().concurrentSend?.title).toBe('无关会话 S3')
+  ch.state.getState().concurrentSend?.resolve(false)
+  await expect(blockedPromise).resolves.toBe(false)
+
+  // Once S3 finishes, child meeting is unblocked again while parent keeps waiting.
+  for (const listener of runtimeListeners) {
+    listener({
+      type: 'session_runtime_changed',
+      project_id: 'alpha',
+      checkout: '/alpha',
+      session_key: 'nvim:s3',
+      execution_state: 'idle',
+    })
+  }
+  expect(ch.state.getState().occupyingSessions.map((o) => o.session_key)).toEqual([
+    'nvim:parent1',
+  ])
+
+  // 4. After cancelled_by_caller or delivered, parent occupancy MUST warn again even if member_session_keys is stale.
+  for (const state of ['cancelled_by_caller', 'delivered'] as const) {
+    ch.state.setState({
+      occupyingSessions: [parentOcc],
+      occupancy: parentOcc,
+      session: makeChildSession({
+        external_ref: {
+          derived_from_session_key: 'nvim:parent1',
+          caller_state: state,
+          user_present: true,
+        },
+      }),
+    })
+    const stalePromise = ch.submit('旧会议回复', [], 'send')
+    expect(ch.state.getState().concurrentSend?.title).toBe('主控单聊')
+    ch.state.getState().concurrentSend?.resolve(false)
+    await expect(stalePromise).resolves.toBe(false)
+  }
+
+  ch.dispose()
 })
 
 it('renders CallerBanner states with zero cancel buttons, returns to parent, and focuses verdict or submits conclude prompt', async () => {

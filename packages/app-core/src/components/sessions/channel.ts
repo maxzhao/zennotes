@@ -5,17 +5,20 @@ import type { ChatScrollAnchor } from './chat-scroll'
 import { askKey, summarize, useSettled, workspaceNotice } from './summary'
 import { createStore } from 'zustand/vanilla'
 import {
-  blockingSession,
+  blockingOccupant,
   chatKey,
   executing,
   isCheckoutUnavailable,
+  mergeOverviewOccupyingSessions,
   nextOccupancy,
+  nextOccupyingSessions,
   readOnlyReason,
   type SessionNetwork,
 } from '@shared/web-chat'
 import type { SupervisorOverview } from '@zennotes/bridge-contract/supervisor'
 import {
   isSessionCrossCheckoutDerived,
+  type ActionPermissions,
   type WebAsset,
   type WebSession,
   type ChatEvent,
@@ -241,6 +244,7 @@ interface View {
   refreshing: boolean
   hostState?: HostState
   occupancy: CheckoutOccupancy | null
+  occupyingSessions: CheckoutOccupancy[]
   concurrentSend?: { title: string; resolve: (confirmed: boolean) => void }
   preparing: boolean
   problem?: string
@@ -268,6 +272,7 @@ const initial: View = {
   network: 'loading',
   refreshing: false,
   occupancy: null,
+  occupyingSessions: [],
   preparing: false,
   running: false,
   waitingFor: null,
@@ -303,6 +308,29 @@ export function resolveCallerState(
   }
   return undefined
 }
+function viewOccupancies(view: Pick<View, 'occupyingSessions' | 'occupancy'>): CheckoutOccupancy[] {
+  return view.occupyingSessions.length
+    ? view.occupyingSessions
+    : view.occupancy
+      ? [view.occupancy]
+      : []
+}
+function sameOccupancy(a: CheckoutOccupancy | undefined, b: CheckoutOccupancy | undefined): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  const aMembers = a.member_session_keys ?? []
+  const bMembers = b.member_session_keys ?? []
+  return (
+    a.session_key === b.session_key &&
+    a.title === b.title &&
+    a.origin_kind === b.origin_kind &&
+    a.execution_state === b.execution_state &&
+    a.waiting_for === b.waiting_for &&
+    a.waiting_child_session_key === b.waiting_child_session_key &&
+    aMembers.length === bMembers.length &&
+    aMembers.every((k, i) => k === bMembers[i])
+  )
+}
 function mergeExternalRef(
   prev?: SessionExternalRef,
   incoming?: SessionExternalRef | null,
@@ -314,6 +342,78 @@ function mergeExternalRef(
     ...(incoming ?? {}),
     ...(nextCallerState ? { caller_state: nextCallerState } : {}),
   }
+}
+function resolveHydratedWaitingFor(frame: {
+  waiting_for?: SessionWait | null
+  waitingFor?: SessionWait | null
+  meta?: SessionMeta
+}): SessionWait | null | undefined {
+  if (frame.waiting_for !== undefined) return frame.waiting_for
+  if (frame.waitingFor !== undefined) return frame.waitingFor
+  if (frame.meta?.waiting_for !== undefined) return frame.meta.waiting_for
+  if (frame.meta?.waitingFor !== undefined) return frame.meta.waitingFor
+  return undefined
+}
+function resolveHydratedReadOnly(frame: {
+  readOnly?: boolean
+  readOnlyReason?: string | null
+  meta?: SessionMeta
+}): { readOnly?: boolean; readOnlyReason?: string | null } {
+  const topRo = frame.readOnly
+  const metaRo = frame.meta?.read_only ?? frame.meta?.readOnly
+  const readOnly =
+    topRo === true || metaRo === true
+      ? true
+      : topRo !== undefined
+        ? topRo
+        : metaRo
+  const candidates = [
+    frame.readOnlyReason,
+    frame.meta?.read_only_reason,
+    frame.meta?.readOnlyReason,
+  ]
+  const nonEmptyReason = candidates.find(
+    (value): value is string => typeof value === 'string' && value.length > 0,
+  )
+  const readOnlyReason =
+    nonEmptyReason !== undefined
+      ? nonEmptyReason
+      : candidates.some((value) => value === null)
+        ? null
+        : undefined
+  return { readOnly, readOnlyReason }
+}
+function resolveHydratedActionPermissions(
+  frame: {
+    action_permissions?: ActionPermissions
+    readOnly?: boolean
+    readOnlyReason?: string | null
+    meta?: SessionMeta
+  },
+  fallback?: ActionPermissions,
+): ActionPermissions | undefined {
+  const base = frame.action_permissions ?? frame.meta?.action_permissions ?? fallback
+  const { readOnly, readOnlyReason: roReason } = resolveHydratedReadOnly(frame)
+  const effectiveReason = typeof roReason === 'string' && roReason.length > 0 ? roReason : undefined
+  if (readOnly === true || effectiveReason !== undefined) {
+    const nextReason = effectiveReason ?? base?.read_only_reason ?? null
+    if (!base) {
+      return {
+        can_send: false,
+        can_cancel: false,
+        can_answer_ask: false,
+        read_only_reason: nextReason,
+        external_reply_target: null,
+      }
+    }
+    return {
+      ...base,
+      can_send: false,
+      can_cancel: false,
+      read_only_reason: nextReason,
+    }
+  }
+  return base
 }
 export function queueCount(queue?: SessionQueueInfo): number | undefined {
   if (!queue) return undefined
@@ -668,14 +768,13 @@ export function projectEvent(view: View, e: ChatEvent): Partial<View> {
         stateExec === false
           ? false
           : (e.loopActive ?? stateExec ?? info.loopActive ?? view.running)
+      const rawWaitingFor = resolveHydratedWaitingFor(e)
       const hydratedWaitingFor =
-        e.meta?.waiting_for !== undefined
-          ? e.meta.waiting_for
-          : e.meta?.waitingFor !== undefined
-            ? e.meta.waitingFor
-            : stateExec === false
-              ? null
-              : view.waitingFor
+        rawWaitingFor !== undefined
+          ? rawWaitingFor
+          : stateExec === false
+            ? null
+            : view.waitingFor
       const hydratedCallerState = resolveCallerState(view.session?.external_ref, e.meta)
       return {
         ...hydrateHistory(view, e.messages, e.hasEarlier, e.oldestCycle),
@@ -929,32 +1028,45 @@ export class SessionChannel {
   private handleBusy(busy: WorktreeBusy) {
     const session = this.state.getState().session
     if (!session || (busy.checkout && session.checkout !== busy.checkout)) return
+    const primary: CheckoutOccupancy = {
+      session_key: busy.occupying_session_key,
+      title: busy.occupying_title ?? null,
+      origin_kind: busy.occupying_origin_kind ?? 'manual',
+      execution_state: ['waiting_ask', 'waiting_input'].includes(busy.status ?? '')
+        ? 'waiting_ask'
+        : 'running',
+    }
     this.state.setState({
-      occupancy: {
-        session_key: busy.occupying_session_key,
-        title: busy.occupying_title ?? null,
-        origin_kind: busy.occupying_origin_kind ?? 'manual',
-        execution_state: ['waiting_ask', 'waiting_input'].includes(busy.status ?? '')
-          ? 'waiting_ask'
-          : 'running',
-      },
+      occupancy: primary,
+      occupyingSessions: mergeOverviewOccupyingSessions(primary, busy.occupying_sessions),
     })
     refreshOverview()
   }
   private runtime = (update: SessionRuntime | SupervisorOverview) => {
-    const { session, occupancy, hostState, network } = this.state.getState()
+    const { session, occupancy, occupyingSessions, hostState, network } = this.state.getState()
     if (!session) return
     if ('fleet' in update) {
       const tree = update.fleet
         .find((p) => p.project_id === session.project_id)
         ?.checkouts.find((c) => c.path === session.checkout)
-      if (tree && (hostState !== tree.host_state || occupancy !== tree.occupancy))
-        this.state.setState({ hostState: tree.host_state, occupancy: tree.occupancy })
+      if (tree) {
+        const nextList = mergeOverviewOccupyingSessions(tree.occupancy, tree.occupying_sessions)
+        const listChanged =
+          nextList.length !== occupyingSessions.length ||
+          nextList.some((item, i) => !sameOccupancy(item, occupyingSessions[i]))
+        if (hostState !== tree.host_state || occupancy !== tree.occupancy || listChanged)
+          this.state.setState({
+            hostState: tree.host_state,
+            occupancy: tree.occupancy,
+            occupyingSessions: nextList,
+          })
+      }
       return
     }
     if (update.project_id !== session.project_id || update.checkout !== session.checkout) return
     const patch: Partial<View> = {
       occupancy: nextOccupancy(occupancy, update),
+      occupyingSessions: nextOccupyingSessions(occupyingSessions, update),
       hostState: update.host_state ?? hostState,
     }
     if (update.session_key === this.key) {
@@ -1201,7 +1313,10 @@ export class SessionChannel {
       return Promise.reject(Error(tr('sessions.cannotInterruptThisSession')))
     if (cmd.op === 'chat.send' || cmd.op === 'slash.execute') {
       if (!canSend(view)) return Promise.reject(Error(tr('sessions.cannotSendToThisSession')))
-      if (blockingSession(this.key, view.occupancy) && !(cmd.op === 'chat.send' && cmd.allowConcurrent))
+      if (
+        blockingOccupant(this.key, viewOccupancies(view), view.session) &&
+        !(cmd.op === 'chat.send' && cmd.allowConcurrent)
+      )
         return Promise.reject(Error(tr('sessions.worktreeStatusChangedSubmitAgain')))
     }
     if (
@@ -1335,6 +1450,8 @@ export class SessionChannel {
       return
     }
     if (frame.type === 'session.meta_updated' || frame.type === 'session.hydrated') {
+      const hydratedReadOnly =
+        frame.type === 'session.hydrated' ? resolveHydratedReadOnly(frame) : undefined
       const meta = frame.type === 'session.hydrated' ? {
         ...frame.meta,
         ...(frame.executionState ? { execution_state: frame.executionState } : {}),
@@ -1349,11 +1466,26 @@ export class SessionChannel {
         ...(frame.external_ref !== undefined ? { external_ref: frame.external_ref } : {}),
       }
       const nextWaitingFor =
-        meta?.waiting_for !== undefined ? meta.waiting_for : meta?.waitingFor
-      const normalizedMeta = meta && nextWaitingFor !== undefined
-        ? { ...meta, waiting_for: nextWaitingFor }
-        : meta
+        frame.type === 'session.hydrated'
+          ? resolveHydratedWaitingFor(frame)
+          : meta?.waiting_for !== undefined
+            ? meta.waiting_for
+            : meta?.waitingFor
       const session = this.state.getState().session
+      const nextActionPermissions =
+        frame.type === 'session.hydrated'
+          ? resolveHydratedActionPermissions(frame, session?.action_permissions)
+          : meta?.action_permissions
+      const effectiveReadOnlyReason = hydratedReadOnly?.readOnlyReason
+      const normalizedMeta = meta
+        ? {
+            ...meta,
+            ...(nextWaitingFor !== undefined ? { waiting_for: nextWaitingFor } : {}),
+            ...(nextActionPermissions !== undefined ? { action_permissions: nextActionPermissions } : {}),
+            ...(hydratedReadOnly?.readOnly !== undefined ? { read_only: hydratedReadOnly.readOnly } : {}),
+            ...(effectiveReadOnlyReason !== undefined ? { read_only_reason: effectiveReadOnlyReason } : {}),
+          }
+        : meta
       if (normalizedMeta) summarize(this.key, normalizedMeta, this.focused)
       if (session && normalizedMeta) {
         const nextCallerState = resolveCallerState(session.external_ref, normalizedMeta)
@@ -1374,19 +1506,37 @@ export class SessionChannel {
           session: {
             ...session,
             session_mode: normalizedMeta.session_mode ?? session.session_mode,
-            archived: normalizedMeta.archived ?? session.archived,
+            archived:
+              normalizedMeta.archived !== undefined
+                ? normalizedMeta.archived
+                : effectiveReadOnlyReason === 'session_archived'
+                  ? true
+                  : session.archived,
             is_group: normalizedMeta.is_group ?? session.is_group,
             execution_state: normalizedMeta.execution_state ?? session.execution_state,
             waiting_for: resolvedWaitingFor,
             origin: normalizedMeta.origin ?? session.origin,
             external_ref: nextExternalRef ?? session.external_ref,
-            action_permissions: normalizedMeta.action_permissions ?? session.action_permissions,
-            locked_by_local_nvim: normalizedMeta.locked_by_local_nvim ?? session.locked_by_local_nvim,
+            action_permissions: nextActionPermissions ?? session.action_permissions,
+            read_only:
+              hydratedReadOnly?.readOnly !== undefined ? hydratedReadOnly.readOnly : session.read_only,
+            read_only_reason:
+              effectiveReadOnlyReason !== undefined
+                ? effectiveReadOnlyReason
+                : nextActionPermissions?.read_only_reason !== undefined
+                  ? nextActionPermissions.read_only_reason
+                  : session.read_only_reason,
+            locked_by_local_nvim:
+              normalizedMeta.locked_by_local_nvim !== undefined
+                ? normalizedMeta.locked_by_local_nvim
+                : effectiveReadOnlyReason === 'session_locked_by_local_nvim'
+                  ? true
+                  : session.locked_by_local_nvim,
             checkout: normalizedMeta.checkout ?? session.checkout,
             checkout_branch:
               normalizedMeta.checkout_branch !== undefined ? normalizedMeta.checkout_branch : session.checkout_branch,
             checkout_available:
-              frame.type === 'session.hydrated' && frame.readOnlyReason === 'checkout_unavailable'
+              frame.type === 'session.hydrated' && effectiveReadOnlyReason === 'checkout_unavailable'
                 ? false
                 : normalizedMeta.checkout_available !== undefined
                   ? normalizedMeta.checkout_available
@@ -1476,7 +1626,7 @@ export class SessionChannel {
     if (delivery === 'interrupt' && !canCancel(view)) return false
     // All submit paths (including Vim and inline choices) share one decision.
     // Never upload files, wake a host or discard the draft on cancellation.
-    const occupant = blockingSession(this.key, view.occupancy)
+    const occupant = blockingOccupant(this.key, viewOccupancies(view), view.session)
     if (occupant) {
       const confirmed = await new Promise<boolean>((resolve) => {
         this.state.setState({ concurrentSend: { title: occupant.title || occupant.session_key, resolve } })
@@ -1597,7 +1747,8 @@ export class SessionChannel {
         paths.push(asset.path)
       }
       // Never transfer consent to a different occupant during a reconnect/upload.
-      const current = blockingSession(this.key, this.state.getState().occupancy)
+      const currentView = this.state.getState()
+      const current = blockingOccupant(this.key, viewOccupancies(currentView), currentView.session)
       if (current && current.session_key !== occupant?.session_key) throw Error(tr('sessions.worktreeStatusChangedSubmitAgain'))
       const ack = await this.rpc<{ ok?: boolean; queue?: SessionQueueInfo }>({
         op: 'chat.send',

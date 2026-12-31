@@ -1,6 +1,14 @@
 import { expect, it } from 'vitest'
 import type { SessionRuntime } from '@zennotes/bridge-contract/web-chat'
-import { blockingSession, nextOccupancy } from './web-chat'
+import {
+  blockingOccupant,
+  blockingSession,
+  isSameCallMeetingConversation,
+  mergeOverviewOccupyingSessions,
+  nextOccupancy,
+  nextOccupyingSessions,
+  resolveCallerParentKey,
+} from './web-chat'
 
 const active: SessionRuntime = {
   session_key: 'a',
@@ -202,4 +210,148 @@ it('resolves worktree badges and checkout_unavailable readonly state', () => {
       },
     }),
   ).toBe('外部锁定')
+})
+
+it('treats waiting parent chat and its call_meeting chain as one conversation while still blocking unrelated or stale meetings', () => {
+  const child = {
+    session_key: 'nvim:child-1',
+    origin: {
+      kind: 'derived' as const,
+      direction: 'call_meeting',
+      source_save_id: 'parent-1',
+      source_title: '主控单聊',
+    },
+    external_ref: {
+      derived_from_session_key: 'nvim:parent-1',
+      caller_state: 'waiting' as const,
+    },
+  }
+  const childFromOriginOnly = {
+    session_key: 'nvim:child-1',
+    origin: {
+      kind: 'derived' as const,
+      direction: 'call_meeting',
+      source_save_id: 'parent-1',
+    },
+    external_ref: {
+      caller_state: 'waiting' as const,
+    },
+  }
+  const parentOcc = {
+    session_key: 'nvim:parent-1',
+    title: '主控单聊',
+    origin_kind: 'manual' as const,
+    execution_state: 'running' as const,
+    waiting_for: 'child_meeting' as const,
+    waiting_child_session_key: 'nvim:child-1',
+  }
+  const thirdOcc = {
+    session_key: 'nvim:s3',
+    title: '无关会话 S3',
+    origin_kind: 'manual' as const,
+    execution_state: 'running' as const,
+  }
+
+  // resolveCallerParentKey prefers derived_from_session_key, falls back to call_meeting source_save_id.
+  expect(resolveCallerParentKey(child)).toBe('nvim:parent-1')
+  expect(resolveCallerParentKey(childFromOriginOnly)).toBe('nvim:parent-1')
+
+  // Waiting parent + matching child are exempt.
+  expect(isSameCallMeetingConversation(child, parentOcc)).toBe(true)
+  expect(blockingSession('nvim:child-1', parentOcc, child)).toBeNull()
+  expect(blockingSession('nvim:child-1', parentOcc, childFromOriginOnly)).toBeNull()
+  // Backward compatibility: omitting self still blocks.
+  expect(blockingSession('nvim:child-1', parentOcc)).toEqual(parentOcc)
+
+  // handoff_meeting descendant matched via member_session_keys is exempt.
+  const handoffChild = {
+    ...child,
+    session_key: 'nvim:child-gen2',
+  }
+  const groupedParentOcc = {
+    ...parentOcc,
+    member_session_keys: ['nvim:parent-1', 'nvim:child-1', 'nvim:child-gen2'],
+  }
+  expect(isSameCallMeetingConversation(handoffChild, groupedParentOcc)).toBe(true)
+  expect(blockingOccupant('nvim:child-gen2', [groupedParentOcc], handoffChild)).toBeNull()
+
+  // Unrelated third session S3 is still blocked even when parent is exempt.
+  expect(blockingOccupant('nvim:child-1', [parentOcc, thirdOcc], child)).toEqual(thirdOcc)
+
+  // Parent waiting on a different child is blocked.
+  expect(
+    blockingSession(
+      'nvim:child-1',
+      { ...parentOcc, waiting_child_session_key: 'nvim:other-child' },
+      child,
+    ),
+  ).toMatchObject({ session_key: 'nvim:parent-1' })
+
+  // Parent no longer waiting on child_meeting (started independent turn) is blocked.
+  expect(
+    blockingSession(
+      'nvim:child-1',
+      { ...parentOcc, waiting_for: null, waiting_child_session_key: null },
+      child,
+    ),
+  ).toMatchObject({ session_key: 'nvim:parent-1' })
+
+  // cancelled_by_caller / delivered / failed meetings are blocked even with stale member_session_keys.
+  for (const state of ['cancelled_by_caller', 'delivered', 'failed'] as const) {
+    const staleChild = {
+      ...child,
+      external_ref: { ...child.external_ref, caller_state: state },
+    }
+    expect(isSameCallMeetingConversation(staleChild, groupedParentOcc)).toBe(false)
+    expect(blockingOccupant('nvim:child-1', [groupedParentOcc], staleChild)).toMatchObject({
+      session_key: 'nvim:parent-1',
+    })
+  }
+
+  // nextOccupancy & nextOccupyingSessions preserve and clear call_meeting metadata.
+  const occ1 = nextOccupancy(null, {
+    project_id: 'alpha',
+    checkout: '/alpha',
+    session_key: 'nvim:parent-1',
+    execution_state: 'running',
+    title: '主控单聊',
+    waiting_for: 'child_meeting',
+    waitingChildSessionKey: 'nvim:child-1',
+    member_session_keys: ['nvim:parent-1', 'nvim:child-1'],
+  })
+  expect(occ1).toMatchObject({
+    waiting_for: 'child_meeting',
+    waiting_child_session_key: 'nvim:child-1',
+    member_session_keys: ['nvim:parent-1', 'nvim:child-1'],
+  })
+  const occ2 = nextOccupancy(occ1, {
+    project_id: 'alpha',
+    checkout: '/alpha',
+    session_key: 'nvim:parent-1',
+    execution_state: 'running',
+    waiting_for: null,
+  })
+  expect(occ2?.waiting_for).toBeNull()
+  expect(occ2?.waiting_child_session_key).toBeNull()
+  expect(occ2?.member_session_keys).toBeUndefined()
+
+  const merged = mergeOverviewOccupyingSessions(occ1, [
+    { session_key: 'nvim:parent-1', title: '主控单聊', origin_kind: 'manual', execution_state: 'running' },
+    thirdOcc,
+  ])
+  expect(merged).toHaveLength(2)
+  expect(merged[0]).toMatchObject({
+    waiting_for: 'child_meeting',
+    waiting_child_session_key: 'nvim:child-1',
+    member_session_keys: ['nvim:parent-1', 'nvim:child-1'],
+  })
+
+  const afterS3Idle = nextOccupyingSessions(merged, {
+    project_id: 'alpha',
+    checkout: '/alpha',
+    session_key: 'nvim:s3',
+    execution_state: 'idle',
+  })
+  expect(afterS3Idle).toHaveLength(1)
+  expect(afterS3Idle[0].session_key).toBe('nvim:parent-1')
 })

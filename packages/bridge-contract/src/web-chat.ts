@@ -12,6 +12,9 @@ export interface CheckoutOccupancy {
   title: string | null
   origin_kind: WebSession['origin_kind']
   execution_state: ExecutionState
+  waiting_for?: SessionWait | null
+  waiting_child_session_key?: string | null
+  member_session_keys?: string[]
 }
 export type SessionWait = 'input' | 'ask' | 'meeting_verdict' | 'child_meeting'
 export type CallerState = 'waiting' | 'delivered' | 'cancelled_by_caller' | 'failed'
@@ -37,6 +40,9 @@ export interface SessionRuntime extends SessionSignals {
   execution_state: ExecutionState
   host_state?: HostState
   occupancy?: CheckoutOccupancy | null
+  waiting_child_session_key?: string | null
+  waitingChildSessionKey?: string | null
+  member_session_keys?: string[]
   locked_by_local_nvim?: boolean
   action_permissions?: ActionPermissions
   title?: string | null
@@ -62,6 +68,7 @@ export interface WorktreeBusy {
   occupying_save_id?: string | null
   occupying_title?: string | null
   occupying_origin_kind?: WebSession['origin_kind']
+  occupying_sessions?: CheckoutOccupancy[]
   checkout?: string
   status?: string
 }
@@ -538,6 +545,8 @@ export type SessionMeta = SessionInfo &
     callerState?: CallerState
     caller_state?: CallerState
     externalRef?: SessionExternalRef
+    readOnly?: boolean
+    readOnlyReason?: string | null
   }
 export type ChatEvent = { sessionKey: string; seq: number } & (
   | {
@@ -547,7 +556,12 @@ export type ChatEvent = { sessionKey: string; seq: number } & (
       group?: MeetingGroup
       children?: ChildActivity[]
       readOnly?: boolean
-      readOnlyReason?: string
+      readOnlyReason?: string | null
+      waitingFor?: SessionWait | null
+      waiting_for?: SessionWait | null
+      waitingChildSessionKey?: string | null
+      waiting_child_session_key?: string | null
+      action_permissions?: ActionPermissions
       streamConnected?: boolean
       messages: SettledMessage[]
       hasEarlier?: boolean
