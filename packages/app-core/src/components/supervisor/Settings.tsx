@@ -65,7 +65,7 @@ export function Access({ p }: { p: SupervisorProject }) {
         description: `${projectLabel(p)} · ${tier} · ${scope} · revision ${p.registry_revision}`,
         confirmLabel: tr('supervisor.confirmSave'),
         cancelLabel: tr('sessions.cancel'),
-        danger: tier === 'autonomous' || scope === 'repository',
+        danger: scope === 'repository',
       }))
     )
       return

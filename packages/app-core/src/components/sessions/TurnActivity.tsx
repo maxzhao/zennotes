@@ -11,7 +11,7 @@ import { Activity, RichText, closeStream } from './RichContent'
 import { stripSuggestionsTail } from './suggestions'
 import { useChatDisplayPrefs } from './chat-display-prefs'
 import type { SessionChannel } from './channel'
-import { canEditTitle, renameSession, useSessionTitles } from './navigation'
+import { canEditTitle, openChatTab, renameSession, useSessionTitles } from './navigation'
 import { copySessionIdText, resolveChildCopyPayload, sessionIdMenuItem } from './session-id'
 
 export function SessionTitle({
@@ -104,7 +104,7 @@ function summarizeActiveSeats(nodes: SessionTreeNode[]): string {
     return `${seatNodeLabel(manager)}正在处理 · ${seatStatus({ ...manager, seatKind: 'manager' })}`
   }
   if (!manager && members.length === 1) {
-    return `${seatNodeLabel(members[0])}正在处理 · ${seatStatus({ ...members[0], seatKind: members[0].kind === 'subagent' ? 'member' : members[0].kind })}`
+    return `${seatNodeLabel(members[0])}正在处理 · ${seatStatus({ ...members[0], seatKind: members[0].kind === 'subagent' || members[0].kind === 'meeting' ? 'member' : members[0].kind })}`
   }
   if (members.length > 0) {
     const first = seatNodeLabel(members[0])
@@ -221,7 +221,7 @@ export function RunningActivity({
                 const label = seatNodeLabel(seat)
                 const status = seatStatus({
                   ...seat,
-                  seatKind: seat.kind === 'subagent' ? 'member' : seat.kind,
+                  seatKind: seat.kind === 'subagent' || seat.kind === 'meeting' ? 'member' : seat.kind,
                 })
                 return (
                   <button
@@ -442,16 +442,28 @@ const statuses: Record<string, string> = {
   get waiting_ask() { return tr('nav.awaitingApproval') },
   get cancelled() { return tr('sessions.cancelled') },
 }
+function formatSharedContextPercent(value?: number | null): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null
+  return Math.round(Math.max(0, Math.min(100, value)))
+}
 function ChildCard({ channel, item }: { channel: SessionChannel; item: ChildActivity }) {
   useLiveLocale()
 
   const [expanded, expand] = useState(false)
   const [inspect, show] = useState(false)
   const [cardMenu, setCardMenu] = useState<{ x: number; y: number }>()
-  const type = item.kind === 'meeting' ? tr('sessions.submeeting') : tr('sessions.childSessions')
+  const isMeetingCard = item.kind === 'meeting'
+  const type = isMeetingCard ? tr('sessions.submeeting') : tr('sessions.childSessions')
   const title = item.title || item.role || type
   const copyPayload = resolveChildCopyPayload({ childSaveId: item.childSaveId, ephemeral: item.ephemeral })
   const saved = copyPayload ? copyPayload.slice('save_id:'.length) : null
+  const meetingTargetKey = isMeetingCard
+    ? item.childSessionKey || (item.childSaveId && !item.ephemeral ? 'nvim:' + item.childSaveId : null)
+    : null
+  const sharedPct = isMeetingCard ? formatSharedContextPercent(item.sharedContextPercent) : null
+  const activeSeatList = isMeetingCard && item.activeSeats?.length
+    ? item.activeSeats.map((s) => s.replace(/^@?/, '@')).join('、')
+    : ''
   return (
     <article
       className="zn-session-card text-xs"
@@ -465,6 +477,22 @@ function ChildCard({ channel, item }: { channel: SessionChannel; item: ChildActi
         <RoleIcon role={item.role} size={16} />
         <span className="text-ink-500">{type}</span>
         <strong className="min-w-0 flex-1 break-words text-sm">{title}</strong>
+        {activeSeatList && (
+          <span
+            className="rounded border border-paper-300 bg-paper-100 px-1.5 py-0.5 text-[11px] text-ink-700"
+            data-active-seats=""
+          >
+            {tr('sessions.activeSeats0', { 0: activeSeatList })}
+          </span>
+        )}
+        {sharedPct != null && (
+          <span
+            className="rounded border border-paper-300 bg-paper-100 px-1.5 py-0.5 font-mono text-[11px] text-ink-700"
+            data-shared-context=""
+          >
+            {tr('sessions.sharedContext0', { 0: sharedPct })}
+          </span>
+        )}
         {item.role && <span>{item.role.replace(/^@?/, '@')}</span>}
         <span>{statuses[item.status || 'running'] || item.status}</span>
         <Elapsed item={item} />
@@ -476,10 +504,23 @@ function ChildCard({ channel, item }: { channel: SessionChannel; item: ChildActi
         <button type="button" aria-expanded={expanded} onClick={() => expand(!expanded)}>
           {expanded ? tr('sessions.hideActivity') : tr('sessions.showActivity')}
         </button>
-        {saved && (
-          <button type="button" aria-haspopup="dialog" onClick={() => show(true)}>
-            {tr('sessions.openSeparately')}
-          </button>
+        {isMeetingCard ? (
+          meetingTargetKey && (
+            <button
+              type="button"
+              className="font-medium"
+              data-enter-meeting=""
+              onClick={() => openChatTab(meetingTargetKey, item.title)}
+            >
+              {tr('sessions.enterMeeting')}
+            </button>
+          )
+        ) : (
+          saved && (
+            <button type="button" aria-haspopup="dialog" onClick={() => show(true)}>
+              {tr('sessions.openSeparately')}
+            </button>
+          )
         )}
         {copyPayload && (
           <button
@@ -512,7 +553,7 @@ function ChildCard({ channel, item }: { channel: SessionChannel; item: ChildActi
           onClose={() => setCardMenu(undefined)}
         />
       )}
-      {inspect && saved && (
+      {!isMeetingCard && inspect && saved && (
         <TraceDrawer
           channel={channel}
           child={title}

@@ -136,6 +136,7 @@ export function readOnlyReason(s: WebSession) {
     return '正在查阅历史代级，仅供只读浏览，不可继续运行或发送消息。'
   }
   if (s.locked_by_local_nvim) return s.action_permissions?.read_only_reason || '本地 Neovim 占用，仅供查阅'
+  if (s.waiting_for === 'child_meeting' && !s.action_permissions?.read_only_reason) return undefined
   if (!s.action_permissions?.can_send) return s.action_permissions?.read_only_reason || '当前会话为只读模式'
 }
 
@@ -204,6 +205,7 @@ export function sessionDot(s: SessionSummary): SessionDot {
 export type SessionGroup = 'running' | 'awaiting_approval' | 'recent'
 
 export function sessionGroup(s: SessionSummary): SessionGroup {
+  if (s.waiting_for === 'child_meeting') return 'running'
   if (s.execution_state === 'waiting_ask' || s.waiting_input || s.waiting_for) return 'awaiting_approval'
   return s.execution_state === 'running' || s.execution_state === 'queued' ? 'running' : 'recent'
 }

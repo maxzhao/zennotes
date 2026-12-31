@@ -200,9 +200,9 @@ function ProjectDirectory() {
                       ●
                     </span>
                     {
-                      { observe: tr('nav.observeOnly'), supervised: tr('nav.supervised'), autonomous: tr('nav.autonomous') }[
+                      { observe: tr('nav.observeOnly'), supervised: tr('nav.supervised') }[
                         p.automation_tier
-                      ]
+                      ] ?? tr('nav.observeOnly')
                     }{' '}
                     · {pending ? (""+tr('nav.pending')+" ") + pending : active ? (active.execution_state === 'waiting_ask' ? tr('nav.awaitingApproval') : tr('nav.running')) : hostLabel}
                   </span>

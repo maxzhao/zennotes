@@ -6,7 +6,7 @@ import { enc, post } from './feed'
 import { CopyButton } from '../CopyButton'
 import { meta, projectLabel, usePlane } from './controls'
 
-export const tiers = ['observe', 'supervised', 'autonomous'] as const
+export const tiers = ['observe', 'supervised'] as const
 export function Tier({ p }: { p: SupervisorProject }) {
   useLiveLocale()
 
@@ -18,7 +18,6 @@ export function Tier({ p }: { p: SupervisorProject }) {
         description: tr('supervisor.01ThisChangesBackgroundPermissions', {0: p.automation_tier, 1: next}),
         confirmLabel: tr('supervisor.confirmChange'),
         cancelLabel: tr('sessions.cancel'),
-        danger: next === 'autonomous',
       })
     )
       run(async () => {

@@ -87,12 +87,13 @@ export function resolveSourceMeta(s: Partial<WebSession>): ResolvedSource {
     asText(flatExt.message_thread_id)
   const topicTitle = asText(ext.topic_title) || asText(ext.topic_name) || asText(flatExt.topic_title)
   const sourceSaveId = asText(origin?.source_save_id) || asText(ext.derived_from_save_id) || asText(flatExt.derived_from_save_id)
+  const direction = asText(origin?.direction)
   const sourceSessionKey =
     asText(ext.derived_from_session_key) ||
     asText(flatExt.derived_from_session_key) ||
-    (asText(flatExt.forked_from)?.includes(':') ? asText(flatExt.forked_from) : undefined)
+    (asText(flatExt.forked_from)?.includes(':') ? asText(flatExt.forked_from) : undefined) ||
+    (direction === 'call_meeting' && sourceSaveId ? `nvim:${sourceSaveId}` : undefined)
   const sourceTitle = asText(origin?.source_title)
-  const direction = asText(origin?.direction)
   const minutesPath = asText(origin?.minutes_path) || asText(s.minutes_path)
 
   const isEn = getLocale() === 'en-US'
@@ -113,7 +114,10 @@ export function resolveSourceMeta(s: Partial<WebSession>): ResolvedSource {
     typeTitle = channel === 'wecom' ? (isEn ? 'WeCom Channel' : '企业微信渠道') : isEn ? 'Telegram Channel' : 'Telegram 渠道'
     copyId = topicId || chatId
   } else if (kind === 'derived') {
-    if (direction === 'chat_to_meeting') {
+    if (direction === 'call_meeting') {
+      label = isEn ? 'Called by chat' : '由单聊调用'
+      typeTitle = isEn ? 'Called Meeting' : '单聊调用会议'
+    } else if (direction === 'chat_to_meeting') {
       label = isEn ? 'Promoted' : '由会话升格'
       typeTitle = isEn ? 'Derived Meeting' : '派生会议'
     } else if (direction === 'meeting_to_chat') {
@@ -354,7 +358,13 @@ export function SourceDetailsBody({
               className="rounded-lg border border-paper-300 bg-paper-50 px-2.5 py-1 text-[11px] font-medium text-ink-800 hover:bg-paper-200"
               onClick={handleOpenSourceSession}
             >
-              {isEn ? 'Open source session →' : '打开来源会话 →'}
+              {m.direction === 'call_meeting'
+                ? isEn
+                  ? 'Return to parent chat →'
+                  : '返回父单聊 →'
+                : isEn
+                  ? 'Open source session →'
+                  : '打开来源会话 →'}
             </button>
           )}
           {canOpenMinutes && (

@@ -1,5 +1,5 @@
 import { it, expect } from 'vitest'
-import { mergeChildren, mergeSeats, seatStatus } from './session-activity'
+import { mergeChildren, mergeSeats, normalizeChild, seatStatus } from './session-activity'
 
 it('merges partial waves by canonical role and preserves seat identity', () => {
   const seats = mergeSeats(
@@ -79,4 +79,41 @@ it('preserves persisted contextPercent (including 0) when subsequent updates omi
     { nodeId: 'seat:mgr', role: 'group_manager', contextPercent: 68 },
   ])
   expect(afterUpdate[0].contextPercent).toBe(68)
+})
+
+it('preserves call_meeting child metadata including zero sharedContextPercent, false userPresent, and empty activeSeats', () => {
+  const first = normalizeChild({
+    id: 'm1',
+    kind: 'meeting',
+    childSaveId: 'm1',
+    childSessionKey: 'nvim:m1',
+    meetingType: 'solution-design',
+    sharedContextPercent: 35,
+    activeSeats: ['architect', 'qa'],
+    userPresent: false,
+    status: 'running',
+  })
+  expect(first).toMatchObject({
+    id: 'm1',
+    kind: 'meeting',
+    childSessionKey: 'nvim:m1',
+    sharedContextPercent: 35,
+    activeSeats: ['architect', 'qa'],
+    userPresent: false,
+  })
+  const merged = mergeChildren([first!], [
+    {
+      id: 'm1',
+      sharedContextPercent: 0,
+      activeSeats: [],
+      status: 'completed',
+    },
+  ])
+  expect(merged[0]).toMatchObject({
+    childSessionKey: 'nvim:m1',
+    sharedContextPercent: 0,
+    activeSeats: [],
+    userPresent: false,
+    status: 'completed',
+  })
 })

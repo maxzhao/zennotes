@@ -362,7 +362,9 @@ it('keeps ephemeral tools with null saves and merges enter/return into one meeti
   expect(host.textContent).toContain('子会议')
   expect(host.textContent).toContain('APPROVE')
   expect(host.textContent).toContain('minutes.md')
-  expect(host.querySelectorAll('[aria-haspopup="dialog"]')).toHaveLength(1)
+  expect(host.textContent).toContain('进入会议')
+  expect(host.querySelectorAll('[data-enter-meeting]')).toHaveLength(1)
+  expect(host.querySelectorAll('[aria-haspopup="dialog"]')).toHaveLength(0)
 })
 
 it('treats queued/started nodes as active, syncs saveId on mode_transition, and shows active meeting seats in RunningActivity', async () => {

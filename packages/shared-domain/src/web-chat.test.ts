@@ -45,6 +45,8 @@ it('models seven tab states separately from worktree occupancy and transport', (
   expect(sessionGroup({ execution_state: 'waiting_ask' })).toBe('awaiting_approval')
   expect(sessionGroup({ execution_state: 'running' })).toBe('running')
   expect(sessionGroup({ execution_state: 'idle' })).toBe('recent')
+  expect(sessionDot({ execution_state: 'running', waiting_for: 'child_meeting' })).toBe('running')
+  expect(sessionGroup({ execution_state: 'running', waiting_for: 'child_meeting' })).toBe('running')
 })
 
 it('resolves worktree badges and checkout_unavailable readonly state', () => {
@@ -162,4 +164,42 @@ it('resolves worktree badges and checkout_unavailable readonly state', () => {
       checkout_available: false,
     }),
   ).toBe('原工作树已移除或不可用，当前会议已转为只读历史')
+  expect(
+    readOnlyReason({
+      ...baseSession,
+      execution_state: 'running',
+      waiting_for: 'child_meeting',
+      action_permissions: {
+        ...baseSession.action_permissions,
+        can_send: false,
+        can_cancel: true,
+        read_only_reason: null,
+      },
+    }),
+  ).toBeUndefined()
+  expect(
+    readOnlyReason({
+      ...baseSession,
+      archived: true,
+      waiting_for: 'child_meeting',
+      action_permissions: {
+        ...baseSession.action_permissions,
+        can_send: false,
+        can_cancel: false,
+        read_only_reason: null,
+      },
+    }),
+  ).toBe('已归档，仅供查阅')
+  expect(
+    readOnlyReason({
+      ...baseSession,
+      waiting_for: 'child_meeting',
+      action_permissions: {
+        ...baseSession.action_permissions,
+        can_send: false,
+        can_cancel: false,
+        read_only_reason: '外部锁定',
+      },
+    }),
+  ).toBe('外部锁定')
 })

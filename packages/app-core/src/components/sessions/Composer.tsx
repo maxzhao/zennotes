@@ -1,6 +1,6 @@
 import { t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
-import { Compartment } from '@codemirror/state'
+import { Compartment, EditorState } from '@codemirror/state'
 import { onLocaleChange, t } from '@shared/i18n'
 import { useContext, useState } from 'react'
 import { vim, getCM, Vim } from '@replit/codemirror-vim'
@@ -28,7 +28,7 @@ import type { ChatCompletion, Delivery } from '@zennotes/bridge-contract/web-cha
 import { scoreMatch } from '../../lib/fuzzy-score'
 import { Glyph } from '../supervisor/Glyph'
 import { PlusIcon } from '../icons'
-import { canCancel, canSend, liveExecution, type SessionChannel } from './channel'
+import { canCancel, canSend, isWaitingChildMeeting, liveExecution, type SessionChannel } from './channel'
 
 const draftInsert = new WeakSet<SessionChannel>()
 const encoder = new TextEncoder()
@@ -288,21 +288,24 @@ function completion(c: SessionChannel, upload: () => void): CompletionSource {
 export function StopControls({ channel }: { channel: SessionChannel }) {
   useLiveLocale()
 
+  const waitingChildMeeting = useStore(channel.state, isWaitingChildMeeting)
   const running = useStore(
     channel.state,
-    (s) => liveExecution(s) && canCancel(s),
+    (s) => (liveExecution(s) || isWaitingChildMeeting(s)) && canCancel(s),
   )
   const online = useStore(channel.state, (s) => s.network === 'online')
   if (!running) return null
   return (
     <>
-      <button
-        type="button"
-        disabled={!online}
-        onClick={() => void channel.cancel('soft').catch(channel.report)}
-      >
-        {tr('sessions.stopAfterStep')}
-      </button>
+      {!waitingChildMeeting && (
+        <button
+          type="button"
+          disabled={!online}
+          onClick={() => void channel.cancel('soft').catch(channel.report)}
+        >
+          {tr('sessions.stopAfterStep')}
+        </button>
+      )}
       <button
         type="button"
         aria-label={tr('sessions.stopGenerating')}
@@ -340,9 +343,12 @@ export function Composer({
     input = useRef<HTMLInputElement>(null),
     savedSelection = useRef<{ anchor: number; head: number } | null>(null),
     pendingRestore = useRef(false)
+  const hintRef = useRef<Compartment>()
+  const editableRef = useRef<Compartment>()
   const view = useStore(c.state)
   const { files, sending, preparing, session } = view
   const running = liveExecution(view)
+  const waitingChildMeeting = isWaitingChildMeeting(view)
   const permissions = session?.action_permissions
   const target = permissions?.external_reply_target
   const disabled = sending || !canSend(view)
@@ -354,6 +360,7 @@ export function Composer({
     }
   }, [running, vimMode, chat])
   function focusBlankArea(event: React.MouseEvent<HTMLDivElement>) {
+    if (isWaitingChildMeeting(c.state.getState())) return
     const v = editor.current
     const target = event.target
     if (!v || v.composing || event.button !== 0 || event.defaultPrevented || !(target instanceof Element))
@@ -374,16 +381,24 @@ export function Composer({
     v.focus()
   }
   function attach(list: FileList | null) {
+    if (isWaitingChildMeeting(c.state.getState())) return
     if (list?.length) c.state.setState((s) => ({ files: [...s.files, ...Array.from(list)] }))
   }
   async function send(delivery: Delivery) {
     const view = editor.current
-    if (!view || view.composing) return
+    if (!view || view.composing || !canSend(c.state.getState())) return
     await c.submit(view.state.doc.toString(), c.state.getState().files, delivery)
   }
   useEffect(() => {
-    const hint = new Compartment()
-    const hintText = () => placeholder(t("sessions.compose"))
+    const hint = (hintRef.current = new Compartment())
+    const editable = (editableRef.current = new Compartment())
+    const initialWaiting = isWaitingChildMeeting(c.state.getState())
+    const hintText = (waiting = isWaitingChildMeeting(c.state.getState())) =>
+      placeholder(waiting ? t('sessions.waitingChildMeetingPlaceholder') : t('sessions.compose'))
+    const editableExt = (waiting = isWaitingChildMeeting(c.state.getState())) => [
+      EditorView.editable.of(!waiting),
+      EditorState.readOnly.of(waiting),
+    ]
     let retriggerTimer: number | undefined
     let syncingDraft = false
     const clearRetrigger = () => {
@@ -418,7 +433,8 @@ export function Composer({
         history(),
         keymap.of(historyKeymap),
         EditorView.lineWrapping,
-        hint.of(hintText()),
+        hint.of(hintText(initialWaiting)),
+        editable.of(editableExt(initialWaiting)),
         EditorView.contentAttributes.of({ 'aria-label': tr('sessions.message'), 'aria-multiline': 'true' }),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
@@ -517,7 +533,9 @@ export function Composer({
         view.focus()
       }
     })
-    const unsubscribe = onLocaleChange(()=>view.dispatch({effects:hint.reconfigure(hintText())}))
+    const unsubscribe = onLocaleChange(() =>
+      view.dispatch({ effects: hint.reconfigure(hintText()) }),
+    )
     if (vimMode && c.draft && draftInsert.has(c)) insertMode(view)
     if (useComposerFocus.getState().key === c.key) {
       useComposerFocus.setState({ key: undefined })
@@ -549,12 +567,14 @@ export function Composer({
         }
       },
       insert(text) {
+        if (isWaitingChildMeeting(c.state.getState())) return
         if (!view.composing) {
           view.dispatch(view.state.replaceSelection(text))
           view.focus()
         }
       },
       fill(text) {
+        if (isWaitingChildMeeting(c.state.getState())) return
         if (!text || view.composing) return
         const current = view.state.doc.toString()
         const next =
@@ -591,13 +611,34 @@ export function Composer({
       view.destroy()
       editor.current = undefined
       handle.current = undefined
+      hintRef.current = undefined
+      editableRef.current = undefined
     }
   }, [c, handle, vimMode, chat])
+  useEffect(() => {
+    const view = editor.current
+    const hint = hintRef.current
+    const editable = editableRef.current
+    if (!view || !hint || !editable) return
+    view.dispatch({
+      effects: [
+        hint.reconfigure(
+          placeholder(waitingChildMeeting ? t('sessions.waitingChildMeetingPlaceholder') : t('sessions.compose')),
+        ),
+        editable.reconfigure([
+          EditorView.editable.of(!waitingChildMeeting),
+          EditorState.readOnly.of(waitingChildMeeting),
+        ]),
+      ],
+    })
+  }, [waitingChildMeeting])
   return (
     <div
       className="zn-composer"
+      data-waiting-child-meeting={waitingChildMeeting ? 'true' : undefined}
       onMouseDownCapture={focusBlankArea}
       onClick={(event) => {
+        if (waitingChildMeeting) return
         focusBlankArea(event)
         if (
           vimMode &&
@@ -680,7 +721,8 @@ export function Composer({
       />
       <div className="flex flex-wrap items-center gap-2 text-xs text-ink-500">
         <button
-          className="flex items-center gap-1 rounded px-1 py-2 hover:bg-paper-200"
+          className="flex items-center gap-1 rounded px-1 py-2 hover:bg-paper-200 disabled:opacity-50"
+          disabled={waitingChildMeeting}
           onClick={() => input.current?.click()}
         >
           <PlusIcon />
@@ -688,7 +730,7 @@ export function Composer({
         </button>
         <span className="mr-auto hidden sm:inline">{vimMode ? tr('sessions.sendShortcut') : tr('sessions.shiftEnterForNewline')}</span>
         <StopControls channel={c} />
-        {running && canCancel(view) && view.network === 'online' && (
+        {running && !waitingChildMeeting && canCancel(view) && view.network === 'online' && (
           <button disabled={disabled} onClick={() => void send('interrupt')}>
             {tr('sessions.sendNext')}
           </button>

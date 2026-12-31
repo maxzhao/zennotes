@@ -7,7 +7,7 @@ export type {
   SessionRuntimeChanged,
 } from './web-chat'
 /** Same-origin znserver /maxa/supervisor/v1 wire types. */
-export type AutomationTier = 'observe' | 'supervised' | 'autonomous'
+export type AutomationTier = 'observe' | 'supervised'
 
 export interface Page<T> {
   items: T[]

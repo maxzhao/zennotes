@@ -6,7 +6,8 @@ import type { MeetingSeat, SessionTreeNode } from '@zennotes/bridge-contract/web
 import { ContextMenu } from '../ContextMenu'
 import { CloseIcon, CopyIcon, PlusIcon } from '../icons'
 import { useSupervisor } from '../supervisor/feed'
-import { Generation, RoleIcon } from './SessionIndicator'
+import { Generation, MeetingIcon, RoleIcon } from './SessionIndicator'
+import { openChatTab } from './navigation'
 import { copyMenuItem } from '../../lib/copy-item'
 import { copySessionIdText, resolveChildCopyPayload, sessionIdMenuItem } from './session-id'
 import { useManagerRoles, useRoleCatalog } from './summary'
@@ -18,7 +19,7 @@ import {
   toggleRoster,
   useChatLayout,
 } from './layout'
-import { activeNode, canCancel, liveExecution, type SessionChannel } from './channel'
+import { activeNode, canCancel, liveExecution, mergeTreeNode, type SessionChannel } from './channel'
 
 export function useTreePanel(key: string, meeting: boolean) {
   const header = useRef<HTMLElement>(null)
@@ -178,22 +179,7 @@ export function treeNodes(seats: MeetingSeat[], tree: SessionTreeNode[]) {
     nodes.set(nodeId, { ...seat, nodeId, kind: seat.seatKind })
   }
   for (const n of tree) {
-    const old = nodes.get(n.nodeId)
-    nodes.set(
-      n.nodeId,
-      old
-        ? {
-            ...old,
-            ...n,
-            ...(n.contextPercent == null && old.contextPercent != null
-              ? { contextPercent: old.contextPercent }
-              : {}),
-            ...(n.childSaveId == null && old.childSaveId != null
-              ? { childSaveId: old.childSaveId }
-              : {}),
-          }
-        : n,
-    )
+    nodes.set(n.nodeId, mergeTreeNode(nodes.get(n.nodeId), n))
   }
   return [...nodes.values()].filter(
     (n) => !(n.kind === 'subagent' && (n.ephemeral || !n.childSaveId) && !activeNode(n)),
@@ -232,7 +218,9 @@ export function SessionTree({
   const [dragWidth, setDragWidth] = useState<number>()
   const width = dragWidth ?? rosterWidth
   const nodes = treeNodes(legacy, tree)
-  const seats = nodes.flatMap((n) => (n.kind === 'subagent' ? [] : [{ ...n, seatKind: n.kind }]))
+  const seats = nodes.flatMap((n) =>
+    n.kind === 'subagent' || n.kind === 'meeting' ? [] : [{ ...n, seatKind: n.kind }],
+  )
   const [dialog, setDialog] = useState<'invite' | { kickNodeId: string }>()
   useEffect(() => {
     const onDialog = (event: Event) => {
@@ -314,7 +302,9 @@ export function SessionTree({
   const ids = new Set(nodes.map((n) => n.nodeId))
   for (const node of nodes) {
     const parent =
-      node.kind === 'subagent' && node.parentNodeId && ids.has(node.parentNodeId) ? node.parentNodeId : ''
+      (node.kind === 'subagent' || node.kind === 'meeting') && node.parentNodeId && ids.has(node.parentNodeId)
+        ? node.parentNodeId
+        : ''
     const children = byParent.get(parent) ?? []
     children.push(node)
     byParent.set(parent, children)
@@ -330,6 +320,15 @@ export function SessionTree({
       )
     const count = collapsed ? activeCount(kids) : 0
     const isSubagent = n.kind === 'subagent'
+    const isMeetingNode = n.kind === 'meeting'
+    const isChildNode = isSubagent || isMeetingNode
+    const meetingTargetKey = isMeetingNode
+      ? n.childSessionKey || (n.childSaveId ? 'nvim:' + n.childSaveId : null)
+      : null
+    const sharedPct =
+      isMeetingNode && typeof n.sharedContextPercent === 'number' && Number.isFinite(n.sharedContextPercent)
+        ? Math.round(Math.max(0, Math.min(100, n.sharedContextPercent)))
+        : null
     const isRunning = activeNode(n)
     const seatLabel = n.alias
       ? n.displayName && n.displayName !== n.alias
@@ -337,20 +336,25 @@ export function SessionTree({
         : n.alias
       : n.displayName || n.title || roleId(n.role)
     const activeMemberTask =
-      !isSubagent && n.kind !== 'departed' && isRunning
+      !isChildNode && n.kind !== 'departed' && isRunning
         ? (n.taskTitle?.trim() || (n.title && n.title.trim() !== seatLabel ? n.title.trim() : '')) || undefined
         : undefined
-    const label = isSubagent
-      ? !isRunning && n.title
-        ? n.displayName && n.displayName !== n.title
-          ? n.displayName
-          : roleId(n.role)
-        : n.title || n.displayName || roleId(n.role)
-      : activeMemberTask || seatLabel
+    const label = isMeetingNode
+      ? n.title || n.displayName || n.meetingType || tr('sessions.submeeting')
+      : isSubagent
+        ? !isRunning && n.title
+          ? n.displayName && n.displayName !== n.title
+            ? n.displayName
+            : roleId(n.role)
+          : n.title || n.displayName || roleId(n.role)
+        : activeMemberTask || seatLabel
     const status =
       n.status === 'cancelled'
         ? tr('sessions.cancelled')
-        : seatStatus({ ...n, seatKind: n.kind === 'subagent' ? 'member' : n.kind })
+        : seatStatus({
+            ...n,
+            seatKind: n.kind === 'subagent' || n.kind === 'meeting' ? 'member' : n.kind,
+          })
     const showSubagentTitle = isSubagent && !isRunning && !!n.title
     const subtitle = showSubagentTitle
       ? n.title!
@@ -359,21 +363,28 @@ export function SessionTree({
         : status
     const labelTitle = activeMemberTask
       ? `${seatLabel}：${activeMemberTask}`
-      : isSubagent && n.title
+      : isChildNode && n.title
         ? n.title
         : n.alias
           ? seatLabel
           : undefined
     const share = total ? ((n.turnsTaken ?? 0) * 100) / total : 0
-    const percent = Math.max(0, Math.min(100, n.contextPercent ?? share))
+    const metric = isMeetingNode ? (n.sharedContextPercent ?? n.contextPercent) : n.contextPercent
+    const percent = Math.max(0, Math.min(100, metric ?? share))
     const usage =
-      (n.contextPercent == null ? tr('sessions.shareOfTurns') : tr('sessions.context')) + ' ' + Math.round(percent * 100) / 100 + '%'
+      (isMeetingNode && sharedPct != null
+        ? tr('sessions.sharedContext0', { 0: sharedPct })
+        : (n.contextPercent == null ? tr('sessions.shareOfTurns') : tr('sessions.context')) +
+          ' ' +
+          Math.round(percent * 100) / 100 +
+          '%')
     const canStop =
       n.canStop &&
       isRunning &&
       (!meeting || !idle) &&
       n.kind !== 'departed' &&
       n.kind !== 'manager' &&
+      !isMeetingNode &&
       online &&
       cancel
     const copyPayload = resolveChildCopyPayload(n)
@@ -411,15 +422,43 @@ export function SessionTree({
             type="button"
             className="relative flex min-w-0 flex-1 items-center gap-1 p-1.5 text-left"
             aria-label={label + ' · ' + status + ' · ' + usage}
-            aria-expanded={preview === id}
-            onClick={() => select(preview === id ? undefined : id)}
+            aria-expanded={isMeetingNode ? undefined : preview === id}
+            data-tree-node-kind={n.kind}
+            onClick={() => {
+              if (isMeetingNode && meetingTargetKey) {
+                openChatTab(meetingTargetKey, n.title)
+                return
+              }
+              select(preview === id ? undefined : id)
+            }}
           >
-            <RoleIcon role={n.role} icon={n.icon} size={16} />
+            {isMeetingNode ? (
+              <MeetingIcon type={n.meetingType} icon={n.icon} size={16} />
+            ) : (
+              <RoleIcon role={n.role} icon={n.icon} size={16} />
+            )}
             <span className="min-w-0 flex-1">
               <span className="flex min-w-0 items-center gap-1">
                 <span className="truncate" title={labelTitle || label}>
                   {label}
                 </span>
+                {isMeetingNode && (
+                  <span
+                    className="shrink-0 rounded bg-paper-200 px-1 py-0.5 text-[10px] text-ink-600"
+                    data-meeting-badge=""
+                  >
+                    {tr('sessions.submeeting')}
+                  </span>
+                )}
+                {sharedPct != null && (
+                  <span
+                    className="shrink-0 rounded bg-paper-200 px-1 py-0.5 font-mono text-[10px] text-ink-700"
+                    data-shared-context=""
+                    title={tr('sessions.sharedContext0', { 0: sharedPct })}
+                  >
+                    {sharedPct}%
+                  </span>
+                )}
                 <Generation value={n.handoffGeneration} />
               </span>
               <span
@@ -446,7 +485,7 @@ export function SessionTree({
               <CopyIcon width={13} height={13} aria-hidden="true" />
             </button>
           )}
-          {meeting && !isSubagent && n.kind !== 'departed' && writable && (
+          {meeting && !isChildNode && n.kind !== 'departed' && writable && (
             <button
               aria-label={tr('sessions.mention0', {0: n.alias || n.memberId || n.role})}
               className="relative p-1.5"
@@ -491,7 +530,12 @@ export function SessionTree({
   function rows(group: SessionTreeNode[]) {
     const total = group.reduce((sum, n) => sum + (n.turnsTaken ?? 0), 0)
     return group.map((n) =>
-      branch(n, n.kind === 'subagent' ? total : seats.reduce((sum, seat) => sum + (seat.turnsTaken ?? 0), 0)),
+      branch(
+        n,
+        n.kind === 'subagent' || n.kind === 'meeting'
+          ? total
+          : seats.reduce((sum, seat) => sum + (seat.turnsTaken ?? 0), 0),
+      ),
     )
   }
   const roots = byParent.get('') ?? []
@@ -584,7 +628,7 @@ export function SessionTree({
             </section>
           ) : null
         })}
-        {rows(roots.filter((n) => n.kind === 'subagent'))}
+        {rows(roots.filter((n) => n.kind === 'subagent' || n.kind === 'meeting'))}
         {!nodes.length && <p className="text-ink-500">{tr('sessions.noMemberDetails')}</p>}
       </aside>
       {seatMenu && (
@@ -593,7 +637,7 @@ export function SessionTree({
           y={seatMenu.y}
           items={[
             sessionIdMenuItem(resolveChildCopyPayload(seatMenu.node)),
-            ...(seatMenu.node.kind !== 'subagent'
+            ...(seatMenu.node.kind !== 'subagent' && seatMenu.node.kind !== 'meeting'
               ? [
                   { kind: 'separator' as const },
                   copyMenuItem('复制角色 @role', `@${roleId(seatMenu.node.role)}`, '角色'),
@@ -607,7 +651,7 @@ export function SessionTree({
           onClose={() => setSeatMenu(undefined)}
         />
       )}
-      {selected && (
+      {selected && selected.kind !== 'meeting' && (
         <ChildPreview
           key={selected.nodeId}
           node={selected}

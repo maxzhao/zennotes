@@ -21,10 +21,13 @@ import {
   type ChatEvent,
   type SessionCommand,
   type ChatAction,
+  type CallerState,
   type CheckoutOccupancy,
   type HostState,
   type SessionCrossCheckoutDerived,
+  type SessionExternalRef,
   type SessionRuntime,
+  type SessionWait,
   type WorktreeBusy,
   type SessionHistory,
   type ChatAsk,
@@ -242,6 +245,8 @@ interface View {
   preparing: boolean
   problem?: string
   running: boolean
+  waitingFor?: SessionWait | null
+  callerState?: CallerState | null
   stream: string
   tools: LiveToolNode[]
   ask?: ChatAsk
@@ -265,10 +270,50 @@ const initial: View = {
   occupancy: null,
   preparing: false,
   running: false,
+  waitingFor: null,
+  callerState: null,
   stream: '',
   tools: [],
   sending: false,
   files: [],
+}
+function isCallerState(value: unknown): value is CallerState {
+  return value === 'waiting' || value === 'delivered' || value === 'cancelled_by_caller' || value === 'failed'
+}
+export function resolveCallerState(
+  externalRef?: SessionExternalRef | null,
+  meta?: {
+    callerState?: unknown
+    caller_state?: unknown
+    externalRef?: SessionExternalRef | null
+    external_ref?: SessionExternalRef | null
+  },
+): CallerState | undefined {
+  for (const candidate of [
+    meta?.callerState,
+    meta?.caller_state,
+    meta?.externalRef?.caller_state,
+    meta?.externalRef?.callerState,
+    meta?.external_ref?.caller_state,
+    meta?.external_ref?.callerState,
+    externalRef?.caller_state,
+    externalRef?.callerState,
+  ]) {
+    if (isCallerState(candidate)) return candidate
+  }
+  return undefined
+}
+function mergeExternalRef(
+  prev?: SessionExternalRef,
+  incoming?: SessionExternalRef | null,
+  nextCallerState?: CallerState,
+): SessionExternalRef | undefined {
+  if (!prev && !incoming && !nextCallerState) return undefined
+  return {
+    ...(prev ?? {}),
+    ...(incoming ?? {}),
+    ...(nextCallerState ? { caller_state: nextCallerState } : {}),
+  }
 }
 export function queueCount(queue?: SessionQueueInfo): number | undefined {
   if (!queue) return undefined
@@ -375,18 +420,32 @@ function writable(view: View) {
   const session = view.session
   return !!session && !readOnlyReason(session) && !session.action_permissions?.read_only_reason
 }
+function cancelable(view: View) {
+  const session = view.session
+  if (!session) return false
+  if (session.archived || session.locked_by_local_nvim || isCheckoutUnavailable(session)) return false
+  return !session.action_permissions?.read_only_reason
+}
+export function isWaitingChildMeeting(view: Pick<View, 'waitingFor' | 'session'>) {
+  return view.waitingFor === 'child_meeting' || view.session?.waiting_for === 'child_meeting'
+}
 export function liveExecution(view: View) {
   return view.running || view.tree.some(activeNode) || view.seats.some(activeNode)
 }
 export function canCancel(view: View) {
+  if (isWaitingChildMeeting(view)) {
+    return cancelable(view) && view.session?.action_permissions?.can_cancel === true
+  }
   return writable(view) && (liveExecution(view) || !!view.session?.action_permissions?.can_cancel)
 }
 export function canAnswerAsk(view: View) {
   return writable(view) && (!!view.ask || !!view.session?.action_permissions?.can_answer_ask)
 }
 export function canSend(view: View) {
+  if (!view.session) return false
+  if (view.session.action_permissions?.can_send === false) return false
+  if (isWaitingChildMeeting(view)) return false
   return (
-    !!view.session &&
     !readOnlyReason(view.session) &&
     (view.network === 'online' ||
       view.network === 'connecting' ||
@@ -409,7 +468,7 @@ function groupSeats(group?: MeetingGroup) {
   const members = list(group?.members)
   return members.length ? members : list(group?.seats)
 }
-function mergeTreeNode(old: SessionTreeNode | undefined, next: SessionTreeNode): SessionTreeNode {
+export function mergeTreeNode(old: SessionTreeNode | undefined, next: SessionTreeNode): SessionTreeNode {
   if (!old) return next
   return {
     ...old,
@@ -417,8 +476,23 @@ function mergeTreeNode(old: SessionTreeNode | undefined, next: SessionTreeNode):
     ...(next.contextPercent == null && old.contextPercent != null
       ? { contextPercent: old.contextPercent }
       : {}),
+    ...(next.sharedContextPercent == null && old.sharedContextPercent != null
+      ? { sharedContextPercent: old.sharedContextPercent }
+      : {}),
     ...(next.childSaveId == null && old.childSaveId != null
       ? { childSaveId: old.childSaveId }
+      : {}),
+    ...(next.childSessionKey == null && old.childSessionKey != null
+      ? { childSessionKey: old.childSessionKey }
+      : {}),
+    ...(next.meetingType == null && old.meetingType != null
+      ? { meetingType: old.meetingType }
+      : {}),
+    ...(next.activeSeats === undefined && old.activeSeats !== undefined
+      ? { activeSeats: old.activeSeats }
+      : {}),
+    ...(next.userPresent === undefined && old.userPresent !== undefined
+      ? { userPresent: old.userPresent }
       : {}),
   }
 }
@@ -594,6 +668,15 @@ export function projectEvent(view: View, e: ChatEvent): Partial<View> {
         stateExec === false
           ? false
           : (e.loopActive ?? stateExec ?? info.loopActive ?? view.running)
+      const hydratedWaitingFor =
+        e.meta?.waiting_for !== undefined
+          ? e.meta.waiting_for
+          : e.meta?.waitingFor !== undefined
+            ? e.meta.waitingFor
+            : stateExec === false
+              ? null
+              : view.waitingFor
+      const hydratedCallerState = resolveCallerState(view.session?.external_ref, e.meta)
       return {
         ...hydrateHistory(view, e.messages, e.hasEarlier, e.oldestCycle),
         ...projectQueuePatch(view, e.meta?.queue),
@@ -605,6 +688,8 @@ export function projectEvent(view: View, e: ChatEvent): Partial<View> {
             ? view.children
             : [],
         running,
+        waitingFor: hydratedWaitingFor ?? null,
+        ...(hydratedCallerState ? { callerState: hydratedCallerState } : {}),
         info: { ...info, loopActive: running },
         stream: running ? e.activeStream?.text || '' : '',
         tools: running ? list(e.liveTools) : [],
@@ -645,7 +730,7 @@ export function projectEvent(view: View, e: ChatEvent): Partial<View> {
         }
         if (mode === 'chat') {
           patch.seats = []
-          patch.tree = view.tree.filter((n) => n.kind === 'subagent')
+          patch.tree = view.tree.filter((n) => n.kind === 'subagent' || n.kind === 'meeting')
         }
       }
       return patch
@@ -700,12 +785,39 @@ export function projectEvent(view: View, e: ChatEvent): Partial<View> {
         running: e.message.role === 'user' || view.running,
       }
     }
-    case 'session.meta_updated':
+    case 'session.meta_updated': {
+      const nextCallerState = resolveCallerState(view.session?.external_ref, {
+        callerState: e.callerState ?? e.meta.callerState,
+        caller_state: e.caller_state ?? e.meta.caller_state,
+        externalRef: e.externalRef ?? e.meta.externalRef,
+        external_ref: e.external_ref ?? e.meta.external_ref,
+      })
+      const nextWaitingFor =
+        e.meta.waiting_for !== undefined
+          ? e.meta.waiting_for
+          : e.meta.waitingFor !== undefined
+            ? e.meta.waitingFor
+            : view.waitingFor
       return {
         ...projectQueuePatch(view, e.meta.queue),
         info: normalizeInfo(view.info, e.meta),
+        waitingFor: nextWaitingFor ?? null,
+        ...(nextCallerState ? { callerState: nextCallerState } : {}),
         running: e.meta.loopActive ?? e.meta.loop_active ?? (e.meta.execution_state ? executing(e.meta.execution_state) : view.running),
       }
+    }
+    case 'session.runtime_changed': {
+      const nextWaitingFor =
+        e.waiting_for !== undefined
+          ? e.waiting_for
+          : e.execution_state && !executing(e.execution_state)
+            ? null
+            : view.waitingFor
+      return {
+        waitingFor: nextWaitingFor ?? null,
+        ...(e.execution_state ? { running: executing(e.execution_state) } : {}),
+      }
+    }
     case 'stream.delta':
       return e.kind === 'reasoning'
         ? {}
@@ -846,9 +958,17 @@ export class SessionChannel {
       hostState: update.host_state ?? hostState,
     }
     if (update.session_key === this.key) {
+      const nextWaitingFor =
+        update.waiting_for !== undefined
+          ? update.waiting_for
+          : update.execution_state && !executing(update.execution_state)
+            ? null
+            : session.waiting_for
+      patch.waitingFor = nextWaitingFor ?? null
       patch.session = {
         ...session,
         execution_state: update.execution_state ?? session.execution_state,
+        waiting_for: nextWaitingFor,
         action_permissions: update.action_permissions ?? session.action_permissions,
         locked_by_local_nvim: update.locked_by_local_nvim ?? session.locked_by_local_nvim,
       }
@@ -980,6 +1100,8 @@ export class SessionChannel {
         tools: [],
         stream: '',
         running: executing(s.execution_state),
+        waitingFor: s.waiting_for ?? null,
+        callerState: resolveCallerState(s.external_ref) ?? null,
       }))
       const overview = currentOverview()
       if (overview) this.runtime(overview)
@@ -1219,33 +1341,61 @@ export class SessionChannel {
         meeting_icon: frame.group?.meetingIcon ?? frame.meta?.meeting_icon,
         meeting_type: frame.group?.meetingType ?? frame.meta?.meeting_type,
         handoff_generation: frame.handoffGeneration ?? frame.meta?.handoff_generation,
-      } : frame.meta
+      } : {
+        ...frame.meta,
+        ...(frame.callerState !== undefined ? { callerState: frame.callerState } : {}),
+        ...(frame.caller_state !== undefined ? { caller_state: frame.caller_state } : {}),
+        ...(frame.externalRef !== undefined ? { externalRef: frame.externalRef } : {}),
+        ...(frame.external_ref !== undefined ? { external_ref: frame.external_ref } : {}),
+      }
+      const nextWaitingFor =
+        meta?.waiting_for !== undefined ? meta.waiting_for : meta?.waitingFor
+      const normalizedMeta = meta && nextWaitingFor !== undefined
+        ? { ...meta, waiting_for: nextWaitingFor }
+        : meta
       const session = this.state.getState().session
-      if (meta) summarize(this.key, meta, this.focused)
-      if (session && meta) {
+      if (normalizedMeta) summarize(this.key, normalizedMeta, this.focused)
+      if (session && normalizedMeta) {
+        const nextCallerState = resolveCallerState(session.external_ref, normalizedMeta)
+        const nextExternalRef = mergeExternalRef(
+          session.external_ref,
+          normalizedMeta.external_ref ?? normalizedMeta.externalRef,
+          nextCallerState,
+        )
+        const resolvedWaitingFor =
+          nextWaitingFor !== undefined
+            ? nextWaitingFor
+            : normalizedMeta.execution_state && !executing(normalizedMeta.execution_state)
+              ? null
+              : session.waiting_for
         this.state.setState({
+          waitingFor: resolvedWaitingFor ?? null,
+          ...(nextCallerState ? { callerState: nextCallerState } : {}),
           session: {
             ...session,
-            session_mode: meta.session_mode ?? session.session_mode,
-            archived: meta.archived ?? session.archived,
-            is_group: meta.is_group ?? session.is_group,
-            execution_state: meta.execution_state ?? session.execution_state,
-            action_permissions: meta.action_permissions ?? session.action_permissions,
-            locked_by_local_nvim: meta.locked_by_local_nvim ?? session.locked_by_local_nvim,
-            checkout: meta.checkout ?? session.checkout,
+            session_mode: normalizedMeta.session_mode ?? session.session_mode,
+            archived: normalizedMeta.archived ?? session.archived,
+            is_group: normalizedMeta.is_group ?? session.is_group,
+            execution_state: normalizedMeta.execution_state ?? session.execution_state,
+            waiting_for: resolvedWaitingFor,
+            origin: normalizedMeta.origin ?? session.origin,
+            external_ref: nextExternalRef ?? session.external_ref,
+            action_permissions: normalizedMeta.action_permissions ?? session.action_permissions,
+            locked_by_local_nvim: normalizedMeta.locked_by_local_nvim ?? session.locked_by_local_nvim,
+            checkout: normalizedMeta.checkout ?? session.checkout,
             checkout_branch:
-              meta.checkout_branch !== undefined ? meta.checkout_branch : session.checkout_branch,
+              normalizedMeta.checkout_branch !== undefined ? normalizedMeta.checkout_branch : session.checkout_branch,
             checkout_available:
               frame.type === 'session.hydrated' && frame.readOnlyReason === 'checkout_unavailable'
                 ? false
-                : meta.checkout_available !== undefined
-                  ? meta.checkout_available
+                : normalizedMeta.checkout_available !== undefined
+                  ? normalizedMeta.checkout_available
                   : session.checkout_available,
             checkout_label:
-              meta.checkout_label !== undefined ? meta.checkout_label : session.checkout_label,
+              normalizedMeta.checkout_label !== undefined ? normalizedMeta.checkout_label : session.checkout_label,
             is_primary_checkout:
-              meta.is_primary_checkout !== undefined
-                ? meta.is_primary_checkout
+              normalizedMeta.is_primary_checkout !== undefined
+                ? normalizedMeta.is_primary_checkout
                 : session.is_primary_checkout,
           },
         })

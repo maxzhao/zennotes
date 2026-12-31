@@ -64,10 +64,12 @@ import { HoverCard, HoverCardContent } from '../ui/HoverCard'
 import { copySessionIdText, resolveSessionCopyPayload, sessionIdMenuItem } from './session-id'
 import { trackChatScroll } from './chat-scroll'
 import { confirmApp } from '../../lib/confirm-requests'
-import { acquire, activeNode, canAnswerAsk, canSend, isMeeting, type SessionChannel, type TimelineMessage } from './channel'
+import { acquire, activeNode, canAnswerAsk, canSend, isMeeting, isWaitingChildMeeting, type SessionChannel, type TimelineMessage } from './channel'
+import { CallerBanner } from './CallerBanner'
 import type { ComposerHandle } from './Composer'
 import { AskCard, ClientForm } from './Interaction'
 import { ComposerDock } from './ComposerDock'
+export { CallerBanner }
 import { SessionFooter } from './SessionFooter'
 import { useStore as useAppStore } from '../../store'
 import { requestSettingsTarget } from '../../lib/settings-navigation'
@@ -512,8 +514,10 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
     isRunning: isHistoricalView ? false : v.running,
     onNew: async (m) => {
       if (isHistoricalView) return
+      const current = c.state.getState()
+      if (!canSend(current) || isWaitingChildMeeting(current)) return
       const text = m.content.map((p) => (p.type === 'text' ? p.text : '')).join('')
-      await c.submit(text, [], v.running ? 'queue' : 'send')
+      await c.submit(text, [], current.running ? 'queue' : 'send')
     },
     onCancel: async () => {
       if (isHistoricalView) return
@@ -524,12 +528,15 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
     (quote, send) => {
       const s = c.state.getState()
       if (!send) {
+        if (isWaitingChildMeeting(s)) return
         composer.current?.insert(quote + '\n')
         return
       }
       if (s.ask) {
         if (canAnswerAsk(s)) void c.answer(s.ask, quote)
-      } else void c.submit(quote, [], s.running ? 'queue' : 'send')
+      } else if (canSend(s) && !isWaitingChildMeeting(s)) {
+        void c.submit(quote, [], s.running ? 'queue' : 'send')
+      }
     },
     [c],
   )
@@ -820,6 +827,22 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
     }, 2400)
     clearSessionJumpTarget(jumpTarget.nonce)
   }, [jumpTarget, v.messages, v.ask, v.network, c.key])
+  const focusPendingVerdict = useCallback(() => {
+    const container = contentRef.current
+    const askEl = container?.querySelector<HTMLElement>('[data-ask-request]')
+    if (!askEl) return false
+    if (jumpHighlightTimer.current) clearTimeout(jumpHighlightTimer.current)
+    jumpHighlightNode.current?.classList.remove('zn-chat-jump-highlight')
+    askEl.classList.add('zn-chat-jump-highlight')
+    jumpHighlightNode.current = askEl
+    askEl.scrollIntoView?.({ block: 'center' })
+    askEl.focus?.({ preventScroll: true })
+    jumpHighlightTimer.current = setTimeout(() => {
+      askEl.classList.remove('zn-chat-jump-highlight')
+      if (jumpHighlightNode.current === askEl) jumpHighlightNode.current = null
+    }, 2400)
+    return true
+  }, [])
   const anchor = useRef<{ node: HTMLElement; top: number }>(),
     [loading, set] = useState(false)
   useLayoutEffect(() => {
@@ -1679,6 +1702,7 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
                   )}
                 </div>
               )}
+              {!isHistoricalView && <CallerBanner channel={c} onFocusVerdict={focusPendingVerdict} />}
               {hasComposer && <ComposerDock channel={c} handle={composer} vimMode={vimMode} />}
             </div>
             {roster && (

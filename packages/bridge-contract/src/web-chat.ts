@@ -13,7 +13,17 @@ export interface CheckoutOccupancy {
   origin_kind: WebSession['origin_kind']
   execution_state: ExecutionState
 }
-export type SessionWait = 'input' | 'ask' | 'meeting_verdict'
+export type SessionWait = 'input' | 'ask' | 'meeting_verdict' | 'child_meeting'
+export type CallerState = 'waiting' | 'delivered' | 'cancelled_by_caller' | 'failed'
+export interface SessionExternalRef {
+  derived_from_session_key?: string | null
+  derived_from_save_id?: string | null
+  caller_state?: CallerState
+  callerState?: CallerState
+  user_present?: boolean
+  userPresent?: boolean
+  [key: string]: unknown
+}
 export interface SessionSignals {
   waiting_input?: boolean
   waiting_for?: SessionWait | null
@@ -96,10 +106,10 @@ export interface SessionOriginInfo {
   pipeline_ref?: string | null
   stage_id?: string | null
   channel?: string | null
-  external_ref?: Record<string, unknown> | null
+  external_ref?: SessionExternalRef | null
   source_save_id?: string | null
   source_title?: string | null
-  direction?: string | null
+  direction?: 'chat_to_meeting' | 'meeting_to_chat' | 'call_meeting' | (string & {}) | null
   minutes_path?: string | null
 }
 export interface MeetingContextInfo {
@@ -161,7 +171,7 @@ export interface WebSession extends SessionSignals {
   channel: 'telegram' | 'wecom' | 'web' | 'nvim'
   cron_job_id?: string
   cron_name?: string
-  external_ref?: Record<string, unknown>
+  external_ref?: SessionExternalRef
   meetingContext?: MeetingContextInfo | null
   read_only?: boolean
   read_only_reason?: string | null
@@ -192,6 +202,10 @@ export type SessionMetaUpdated = {
   title?: string
   display_title?: string
   role?: string
+  callerState?: CallerState
+  caller_state?: CallerState
+  externalRef?: SessionExternalRef
+  external_ref?: SessionExternalRef
 }
 export interface WorkspaceNotice {
   type: 'approval_created' | 'approval_settled' | 'human_notify' | 'turn_done'
@@ -267,11 +281,15 @@ export interface ChildActivity {
   steps?: TurnTraceStep[]
   stageTail?: string
   childSaveId?: string | null
+  childSessionKey?: string | null
   ephemeral?: boolean
   meetingType?: string
   sourceSaveId?: string | null
   verdict?: string | null
   minutesPath?: string | null
+  sharedContextPercent?: number | null
+  activeSeats?: string[]
+  userPresent?: boolean
 }
 export interface ChildActivityUpdate extends Partial<ChildActivity> {
   meetingSaveId?: string | null
@@ -279,15 +297,16 @@ export interface ChildActivityUpdate extends Partial<ChildActivity> {
   recentSteps?: (TurnTraceStep | LiveToolNode)[]
   liveTools?: LiveToolNode[]
   streamTail?: string
-  direction?: 'enter_meeting' | 'return_chat'
+  direction?: 'enter_meeting' | 'return_chat' | 'call_meeting'
 }
 export interface SessionTreeNode {
   nodeId: string
   memberId?: string
   alias?: string
   parentNodeId?: string | null
-  kind: 'manager' | 'member' | 'departed' | 'subagent'
+  kind: 'manager' | 'member' | 'departed' | 'subagent' | 'meeting'
   childSaveId?: string | null
+  childSessionKey?: string | null
   ephemeral?: boolean
   role: string
   displayName?: string
@@ -298,6 +317,10 @@ export interface SessionTreeNode {
   status?: string
   currentTool?: string | null
   contextPercent?: number | null
+  sharedContextPercent?: number | null
+  meetingType?: string
+  activeSeats?: string[]
+  userPresent?: boolean
   turnsTaken?: number
   handoffGeneration?: number
   canStop?: boolean
@@ -511,6 +534,10 @@ export type SessionMeta = SessionInfo &
     meetingType?: string
     role_id?: string
     cache_ttl?: number
+    waitingFor?: SessionWait | null
+    callerState?: CallerState
+    caller_state?: CallerState
+    externalRef?: SessionExternalRef
   }
 export type ChatEvent = { sessionKey: string; seq: number } & (
   | {
@@ -555,7 +582,14 @@ export type ChatEvent = { sessionKey: string; seq: number } & (
   | { type: 'interaction.ask_closed'; requestId: string }
   | { type: 'client_tool.invoke'; targetClientId: string; call: ClientCall }
   | ({ type: 'session.runtime_changed' } & Partial<SessionRuntime>)
-  | { type: 'session.meta_updated'; meta: SessionMeta }
+  | {
+      type: 'session.meta_updated'
+      meta: SessionMeta
+      callerState?: CallerState
+      caller_state?: CallerState
+      externalRef?: SessionExternalRef
+      external_ref?: SessionExternalRef
+    }
 )
 export type Delivery = 'send' | 'queue' | 'interrupt'
 export type ChatAction =

@@ -97,12 +97,12 @@ export function activeChild(status?: string) {
   )
 }
 export function childActivityId(item: ChildActivityUpdate) {
-  return item.meetingSaveId || item.childSaveId || item.parentCallId || item.id || item.childId
+  return item.meetingSaveId || item.childSaveId || item.childSessionKey || item.parentCallId || item.id || item.childId
 }
 export function normalizeChild(item: ChildActivityUpdate): ChildActivity | undefined {
   const id = childActivityId(item)
   if (!id) return
-  const meeting = !!item.meetingSaveId || !!item.direction
+  const meeting = item.kind === 'meeting' || !!item.meetingSaveId || !!item.direction
   const steps = publicSteps(item.steps)
   for (const step of [...(item.recentSteps ?? []), ...(item.liveTools ?? [])]) {
     if ('kind' in step) {
@@ -117,6 +117,9 @@ export function normalizeChild(item: ChildActivityUpdate): ChildActivity | undef
       })
     }
   }
+  const activeSeats = Array.isArray(item.activeSeats)
+    ? item.activeSeats.filter((s): s is string => typeof s === 'string' && !!s.trim())
+    : undefined
   return {
     id,
     parentCallId: item.parentCallId,
@@ -137,10 +140,14 @@ export function normalizeChild(item: ChildActivityUpdate): ChildActivity | undef
     stageTail: item.streamTail ?? item.stageTail,
     ephemeral: item.ephemeral,
     childSaveId: item.meetingSaveId || item.childSaveId,
+    ...(item.childSessionKey !== undefined ? { childSessionKey: item.childSessionKey } : {}),
     meetingType: item.meetingType,
     sourceSaveId: item.sourceSaveId,
     verdict: item.verdict,
     minutesPath: item.minutesPath,
+    ...(item.sharedContextPercent !== undefined ? { sharedContextPercent: item.sharedContextPercent } : {}),
+    ...(activeSeats !== undefined ? { activeSeats } : {}),
+    ...(typeof item.userPresent === 'boolean' ? { userPresent: item.userPresent } : {}),
   }
 }
 // Allowlist fields at the wire boundary. Do not copy arbitrary child payloads
@@ -197,10 +204,14 @@ export function mergeChildren(existing: ChildActivity[], updates: ChildActivity[
       stageTail: item.stageTail ?? old?.stageTail,
       ephemeral: item.ephemeral ?? old?.ephemeral,
       childSaveId: item.childSaveId ?? old?.childSaveId,
+      childSessionKey: item.childSessionKey ?? old?.childSessionKey,
       meetingType: item.meetingType ?? old?.meetingType,
       sourceSaveId: item.sourceSaveId ?? old?.sourceSaveId,
       verdict: item.verdict ?? old?.verdict,
       minutesPath: item.minutesPath ?? old?.minutesPath,
+      sharedContextPercent: item.sharedContextPercent ?? old?.sharedContextPercent,
+      activeSeats: item.activeSeats !== undefined ? item.activeSeats : old?.activeSeats,
+      userPresent: item.userPresent ?? old?.userPresent,
     })
   }
   return [...children.values()]
