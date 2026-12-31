@@ -17,7 +17,8 @@ const RESERVED_SCHEMES = new Set([
   'electron',
   'resource',
   'view-source',
-  'zen'
+  'zen',
+  'maxa'
 ])
 
 function isApplicationScheme(scheme: string): boolean {
@@ -53,6 +54,7 @@ export function classifyApplicationLink(href: string): ApplicationLink | null {
     !scheme ||
     STANDARD_SCHEMES.has(scheme) ||
     scheme === 'file' ||
+    scheme === 'maxa' ||
     scheme === 'zen' ||
     scheme.startsWith('zen-')
   )

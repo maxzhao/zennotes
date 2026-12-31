@@ -6,6 +6,7 @@ import { create } from 'zustand'
 import type { SupervisorProject } from '@zennotes/bridge-contract/supervisor'
 import type { WebSession, CreateSession } from '@zennotes/bridge-contract/web-chat'
 import { change, post } from '../supervisor/feed'
+import { formatMaxaLink, parseMaxaLink, type MaxaLinkTarget } from '@shared/maxa-links'
 import { chatTabPath } from '@shared/web-chat'
 import { selectedTree } from '@shared/workbench'
 import { APPROVALS_TAB_PATH } from '@shared/workspace-tools'
@@ -154,7 +155,108 @@ interface PendingCrossWorkspaceJump {
 }
 const PENDING_SESSION_JUMP_KEY = 'zen:pending-session-jump:v1'
 const PENDING_WORKSPACE_JUMP_KEY = 'zen:pending-workspace-jump:v1'
+const PENDING_MAXA_LINK_JUMP_KEY = 'zen:pending-maxa-link-jump:v1'
 const PENDING_SESSION_JUMP_TTL_MS = 30_000
+
+export interface PendingMaxaLinkJump {
+  uri: string
+  destinationPath: string
+  dedupKey?: string
+  createdAt: number
+}
+
+export function stashPendingMaxaLinkJump(
+  destination: string,
+  target: MaxaLinkTarget,
+  opts?: { dedupKey?: string },
+): void {
+  if (typeof window === 'undefined') return
+  let uri: string
+  try {
+    uri = formatMaxaLink(target)
+    if (!parseMaxaLink(uri)) return
+  } catch {
+    return
+  }
+  try {
+    const destUrl = new URL(destination, location.origin)
+    const payload: PendingMaxaLinkJump = {
+      uri,
+      destinationPath: destUrl.pathname,
+      ...(opts?.dedupKey ? { dedupKey: opts.dedupKey } : {}),
+      createdAt: Date.now(),
+    }
+    sessionStorage.setItem(PENDING_MAXA_LINK_JUMP_KEY, JSON.stringify(payload))
+  } catch {
+    // Ignore storage errors (private browsing / quota).
+  }
+}
+
+export function peekPendingMaxaLinkJump(): (PendingMaxaLinkJump & { target: MaxaLinkTarget }) | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = sessionStorage.getItem(PENDING_MAXA_LINK_JUMP_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<PendingMaxaLinkJump> | null
+    const target = typeof parsed?.uri === 'string' ? parseMaxaLink(parsed.uri) : null
+    if (!parsed || !target || typeof parsed.destinationPath !== 'string') {
+      sessionStorage.removeItem(PENDING_MAXA_LINK_JUMP_KEY)
+      return null
+    }
+    if (typeof parsed.createdAt !== 'number' || Date.now() - parsed.createdAt > PENDING_SESSION_JUMP_TTL_MS) {
+      sessionStorage.removeItem(PENDING_MAXA_LINK_JUMP_KEY)
+      return null
+    }
+    if (location.pathname !== parsed.destinationPath) return null
+    return {
+      uri: parsed.uri!,
+      destinationPath: parsed.destinationPath,
+      ...(typeof parsed.dedupKey === 'string' ? { dedupKey: parsed.dedupKey } : {}),
+      createdAt: parsed.createdAt,
+      target,
+    }
+  } catch {
+    try {
+      sessionStorage.removeItem(PENDING_MAXA_LINK_JUMP_KEY)
+    } catch {
+      // Ignore cleanup failures.
+    }
+    return null
+  }
+}
+
+export function takePendingMaxaLinkJump(): (PendingMaxaLinkJump & { target: MaxaLinkTarget }) | null {
+  const jump = peekPendingMaxaLinkJump()
+  if (!jump) return null
+  try {
+    sessionStorage.removeItem(PENDING_MAXA_LINK_JUMP_KEY)
+  } catch {
+    // Ignore cleanup failures.
+  }
+  return jump
+}
+
+export interface ScheduleJumpTarget {
+  date?: string
+  booking?: string
+  nonce: number
+}
+let scheduleJumpNonce = 0
+export const useScheduleJumpTarget = create<{ target: ScheduleJumpTarget | null }>(() => ({ target: null }))
+export function setScheduleJumpTarget(target: { date?: string; booking?: string }) {
+  if (!target.date && !target.booking) return
+  scheduleJumpNonce += 1
+  useScheduleJumpTarget.setState({
+    target: {
+      ...(target.date ? { date: target.date } : {}),
+      ...(target.booking ? { booking: target.booking } : {}),
+      nonce: scheduleJumpNonce,
+    },
+  })
+}
+export function clearScheduleJumpTarget(nonce: number) {
+  useScheduleJumpTarget.setState((s) => (s.target?.nonce === nonce ? { target: null } : s))
+}
 const PIPELINE_WORKBENCH_TAB_PATH = 'ext:pipeline-admin/workbench'
 const ALLOWED_JUMP_TABS = new Set<string>([APPROVALS_TAB_PATH, PIPELINE_WORKBENCH_TAB_PATH, SCHEDULE_TAB_PATH])
 export interface PendingWorkspaceJump {
@@ -316,9 +418,11 @@ export function consumePendingSessionJump(): boolean {
 if (typeof window !== 'undefined') {
   window.addEventListener('zn:workspace-logout', () => {
     useSessionJumpTarget.setState({ target: null })
+    useScheduleJumpTarget.setState({ target: null })
     try {
       sessionStorage.removeItem(PENDING_SESSION_JUMP_KEY)
       sessionStorage.removeItem(PENDING_WORKSPACE_JUMP_KEY)
+      sessionStorage.removeItem(PENDING_MAXA_LINK_JUMP_KEY)
     } catch {
       // Ignore storage errors.
     }

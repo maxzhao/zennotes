@@ -13,7 +13,16 @@ import {
   replaceExtensionTabInLeaf, setWorkbenchExtensionViewIds,
   subscribeExtensionSearch, type ExtensionTabRef,
 } from '../lib/extension-path'
-import { chatTabPath } from '@shared/web-chat'
+import {
+  formatMaxaLink,
+  isInternalHashRoute,
+  parseMaxaLink,
+  type MaxaLinkPayload,
+  type MaxaLinkTarget,
+} from '@shared/maxa-links'
+import { SCHEDULE_TAB_PATH } from '@shared/schedule'
+import { chatKey, chatTabPath } from '@shared/web-chat'
+import { APPROVALS_TAB_PATH } from '@shared/workspace-tools'
 import {
   isForbiddenGitPath,
   isForbiddenProjectPath,
@@ -25,6 +34,11 @@ import {
   type ProjectGitPlane,
 } from '@shared/workbench'
 import { focusEditorNormalMode } from '../lib/editor-focus'
+import {
+  currentMaxaWorkspaceScope,
+  navigateMaxaLink,
+  registerMaxaExtensionHostBridge,
+} from '../lib/navigate-maxa-link'
 import { usePreferences } from '../lib/server-preferences'
 import { webWorkspace } from '../lib/web-workspace'
 import { closeKnowledgeDrawer } from '../lib/knowledge-panel'
@@ -793,6 +807,29 @@ export function makeExtensionAPI(extension: Extension) {
         workspaceOnly()
         useProjectTerminal.getState().setOpen(true)
       },
+      openLink(uri: string) {
+        workspaceOnly()
+        if (typeof uri !== 'string' || !uri.trim()) {
+          throw new Error('uri is required')
+        }
+        const parsed = parseMaxaLink(uri)
+        if (!parsed) {
+          throw new Error(`Invalid or forbidden link: ${uri}`)
+        }
+        return navigateMaxaLink(parsed, { source: 'extension' })
+      },
+      buildLink(target: MaxaLinkTarget | MaxaLinkPayload) {
+        workspaceOnly()
+        const normalized: MaxaLinkTarget =
+          'payload' in target
+            ? target
+            : {
+                workspace:
+                  target.kind === 'schedule' ? { kind: 'global' } : currentMaxaWorkspaceScope(),
+                payload: target,
+              }
+        return formatMaxaLink(normalized)
+      },
     },
     vim: {
       enabled(): boolean {
@@ -964,16 +1001,55 @@ function hashTabPath(ref: ExtensionTabRef, extensions: Extension[], globalExtens
 
 function currentHash() { return location.hash }
 
+// Preserve each mounted tab view's active search string when another route
+// (such as a sidebar extension) takes over the single global location.hash.
+const lastExtensionTabSearch = new Map<string, string>()
+const extensionTabMountCount = new Map<string, number>()
+
+export function resetExtensionTabSearchCacheForTest(): void {
+  lastExtensionTabSearch.clear()
+  extensionTabMountCount.clear()
+}
+
 export function ExtensionTab({ path }: { path: string }): JSX.Element {
   const parsed = parseExtensionTab(path)!
   const hash = React.useSyncExternalStore(subscribeExtensionSearch, currentHash)
   const route = parseExtensionHash(hash)
   const { extensions, globalExtensions } = useExtensions.getState()
   const base = `ext:${parsed.global ? 'global:' : ''}${parsed.name}/${parsed.view}`
-  const search = route && hashTabPath(route, extensions, globalExtensions) === base ? route.search : parsed.search
+  const routeMatchesBase = !!route && hashTabPath(route, extensions, globalExtensions) === base
+  const prevBaseRef = React.useRef(base)
+  const prevPropSearchRef = React.useRef(parsed.search)
+  const baseChanged = prevBaseRef.current !== base
+  const propSearchChanged = !baseChanged && parsed.search !== prevPropSearchRef.current
+  let search: string
+  if (routeMatchesBase) {
+    search = route.search
+    lastExtensionTabSearch.set(base, search)
+  } else if (propSearchChanged) {
+    search = parsed.search
+    lastExtensionTabSearch.set(base, search)
+  } else {
+    search = lastExtensionTabSearch.get(base) ?? parsed.search
+  }
+  prevBaseRef.current = base
+  prevPropSearchRef.current = parsed.search
+  React.useEffect(() => {
+    extensionTabMountCount.set(base, (extensionTabMountCount.get(base) ?? 0) + 1)
+    return () => {
+      const nextCount = (extensionTabMountCount.get(base) ?? 1) - 1
+      if (nextCount <= 0) {
+        extensionTabMountCount.delete(base)
+        lastExtensionTabSearch.delete(base)
+      } else {
+        extensionTabMountCount.set(base, nextCount)
+      }
+    }
+  }, [base])
   const query = React.useMemo(() => new URLSearchParams(search), [search])
   const replaceSearch = React.useCallback((next: string | URLSearchParams) => {
     const raw = next.toString().replace(/^\?/, '')
+    lastExtensionTabSearch.set(base, raw ? `?${raw}` : '')
     replaceExtensionHash(`#ext/${base.slice(4)}${raw ? `?${raw}` : ''}`)
   }, [base])
   const extension = useExtensions(s => resolveExtensionTab(parsed, s.extensions, s.globalExtensions))
@@ -1038,6 +1114,23 @@ export function ExtensionTab({ path }: { path: string }): JSX.Element {
 }
 export function ExtensionSidebarPanel({ panelId }: { panelId: string }): JSX.Element {
   const parsed = parseExtensionTab(panelId)
+  const hash = React.useSyncExternalStore(subscribeExtensionSearch, currentHash)
+  const route = parseExtensionHash(hash)
+  const { extensions, globalExtensions } = useExtensions.getState()
+  const base = parsed ? `ext:${parsed.global ? 'global:' : ''}${parsed.name}/${parsed.view}` : ''
+  const search =
+    parsed && route && hashTabPath(route, extensions, globalExtensions) === base
+      ? route.search
+      : (parsed?.search ?? '')
+  const query = React.useMemo(() => new URLSearchParams(search), [search])
+  const replaceSearch = React.useCallback(
+    (next: string | URLSearchParams) => {
+      if (!base) return
+      const raw = next.toString().replace(/^\?/, '')
+      replaceExtensionHash(`#ext/${base.slice(4)}${raw ? `?${raw}` : ''}`)
+    },
+    [base],
+  )
   const extension = useExtensions((s) =>
     parsed ? resolveExtensionTab(parsed, s.extensions, s.globalExtensions) : undefined,
   )
@@ -1046,8 +1139,6 @@ export function ExtensionSidebarPanel({ panelId }: { panelId: string }): JSX.Ele
   const [attempt, setAttempt] = React.useState(0)
   const [View, setView] = React.useState<React.ComponentType<ExtensionViewProps> | null>(null)
   const [error, setError] = React.useState<unknown>(null)
-  const emptyQuery = React.useMemo(() => new URLSearchParams(), [])
-  const noopReplace = React.useCallback(() => {}, [])
 
   React.useEffect(() => {
     let current = true
@@ -1094,7 +1185,7 @@ export function ExtensionSidebarPanel({ panelId }: { panelId: string }): JSX.Ele
         {error ? (
           <ExtensionError error={error} retry={retry} />
         ) : View ? (
-          <View search="" query={emptyQuery} replaceSearch={noopReplace} />
+          <View search={search} query={query} replaceSearch={replaceSearch} />
         ) : (
           <p className="p-4 text-sm text-ink-400">Loading…</p>
         )}
@@ -1112,6 +1203,25 @@ export function openExtensionView(path: string): void {
     .openNoteInPane(state.activePaneId, path)
     .then(() => focusEditorNormalMode())
 }
+
+registerMaxaExtensionHostBridge({
+  isLoaded: () => useExtensions.getState().loaded,
+  resolve: (name, view, preferGlobal) => {
+    const { extensions, globalExtensions } = useExtensions.getState()
+    const matches = (e: Extension) =>
+      e.name === name && !e.error && e.views?.some((v) => v.id === view)
+    const localExt = !preferGlobal ? extensions.find(matches) : undefined
+    const globalExt = globalExtensions.find(matches)
+    const chosen = localExt ?? globalExt
+    if (!chosen) return null
+    const isGlobalTarget = !localExt && !!globalExt && webWorkspace.scope === 'project'
+    const viewMeta = chosen.views?.find((v) => v.id === view)
+    const slot: ExtensionViewSlot =
+      chosen.scope === 'singleton' ? 'tab' : (viewMeta?.slot ?? 'tab')
+    return { found: true, isGlobalTarget, slot }
+  },
+  openView: (path) => openExtensionView(path),
+})
 export function extensionIconURL(extension: Extension, view: string): string {
   const path = webWorkspace.mode === 'multi-project'
     ? `${extensionAPIBase(extension)}/ext/${encodeURIComponent(extension.name)}/web/icons/${encodeURIComponent(view)}.svg`
@@ -1132,17 +1242,36 @@ export function ExtensionRuntime(): JSX.Element | null {
     if (window.zen.getAppInfo().runtime !== 'web' || !restored || transitioning) return
     return useStore.subscribe((next, previous) => {
       if (!next.workspaceRestored || next.workspaceTransitioning || next.selectedPath === previous.selectedPath) return
-      const route = parseExtensionHash(location.hash)
-      if (!route) return
-      const registry = useExtensions.getState()
-      const target = hashTabPath(route, registry.extensions, registry.globalExtensions)
-        ?? `ext:${route.global ? 'global:' : ''}${route.name}/${route.view}`
-      const targetParsed = parseExtensionTab(target)
-      const targetExt = targetParsed && resolveExtensionTab(targetParsed, registry.extensions, registry.globalExtensions)
-      if (targetParsed && !targetParsed.global && isSidebarExtensionView(targetExt ?? undefined, targetParsed.view)) {
+      const rawHash = location.hash
+      const route = parseExtensionHash(rawHash)
+      if (route) {
+        const registry = useExtensions.getState()
+        const target = hashTabPath(route, registry.extensions, registry.globalExtensions)
+          ?? `ext:${route.global ? 'global:' : ''}${route.name}/${route.view}`
+        const targetParsed = parseExtensionTab(target)
+        const targetExt = targetParsed && resolveExtensionTab(targetParsed, registry.extensions, registry.globalExtensions)
+        if (targetParsed && !targetParsed.global && isSidebarExtensionView(targetExt ?? undefined, targetParsed.view)) {
+          return
+        }
+        if (target !== extensionTabBasePath(next.selectedPath)) replaceExtensionHash('')
         return
       }
-      if (target !== extensionTabBasePath(next.selectedPath)) replaceExtensionHash('')
+      if (!isInternalHashRoute(rawHash)) return
+      const parsedHash = parseMaxaLink(rawHash)
+      if (!parsedHash) {
+        replaceExtensionHash('')
+        return
+      }
+      const { payload } = parsedHash
+      if (payload.kind === 'git_commit') return
+      const sel = next.selectedPath
+      const stillMatches =
+        (payload.kind === 'approvals' && sel === APPROVALS_TAB_PATH) ||
+        (payload.kind === 'schedule' && sel === SCHEDULE_TAB_PATH) ||
+        (payload.kind === 'chat' && chatKey(sel) === payload.sessionKey) ||
+        (payload.kind === 'file' && parseProjectTab(sel)?.path === payload.path) ||
+        (payload.kind === 'git_diff' && parseProjectDiffTab(sel)?.path === payload.path)
+      if (!stillMatches) replaceExtensionHash('')
     })
   }, [restored, transitioning])
   // Fall back to knowledge panel if an active sidebar extension disappears or is prohibited.
@@ -1189,26 +1318,17 @@ export function ExtensionRuntime(): JSX.Element | null {
     )
       return
     const openHash = () => {
-      if (!location.hash.startsWith('#ext/')) return
-      const parsed = parseExtensionHash(location.hash)
-      const path = parsed && hashTabPath(parsed, extensions, globalExtensions)
-      if (!path) {
+      const rawHash = location.hash
+      if (!rawHash || !isInternalHashRoute(rawHash)) return
+      const target = parseMaxaLink(rawHash)
+      if (!target) {
+        useExtensions.setState({ notice: rawHash.startsWith('#ext/') ? '未知扩展或视图' : '无效或受限的链接' })
+        return
+      }
+      const res = navigateMaxaLink(target, { source: 'hash' })
+      if (!res.ok && res.reason === 'extension_unavailable') {
         useExtensions.setState({ notice: '未知扩展或视图' })
-        return
       }
-      const targetParsed = parseExtensionTab(path)
-      const targetExt = targetParsed && resolveExtensionTab(targetParsed, extensions, globalExtensions)
-      if (targetParsed && !targetParsed.global && isSidebarExtensionView(targetExt ?? undefined, targetParsed.view)) {
-        useProjectTerminal.getState().setOpen(false)
-        useStore.setState({
-          sidebarPanel: `ext:${targetParsed.name}/${targetParsed.view}`,
-          sidebarOpen: true,
-          projectDirectoryOpen: false,
-          settingsOpen: false,
-        })
-        return
-      }
-      openExtensionView(path)
     }
     const showApprovals = () => openApprovals('', webWorkspace.scope === 'global')
     openHash()

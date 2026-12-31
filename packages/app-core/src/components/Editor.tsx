@@ -96,7 +96,8 @@ import { toVimSequence } from "../lib/vim-key-sequence";
 import { registerNoteMoveExCommands } from "../lib/vim-ex-commands";
 import { promptImageWidth, setImageWidthFromInput } from "../lib/image-resize";
 import { copyLinkAtCursor } from "../lib/link-copy";
-import { followLinkTarget } from "../lib/follow-link";
+import { followLinkTarget, followMaxaLink } from "../lib/follow-link";
+import { shouldBlockNonNoteLink, tryOpenProjectCodeLink } from "../lib/navigate-maxa-link";
 import { openLinkPopoverAtCursor } from "../lib/link-popover-open";
 
 let vimCommandsRegistered = false;
@@ -853,6 +854,7 @@ function registerVimCommands(): void {
     if (!link) return;
     const target = link.target;
 
+    if (followMaxaLink(target)) return;
     if (followApplicationLink(target)) return;
     // A wikilink names a note: `[[2024.01.15]]` is not a web address.
     const external = externalUrlForLink(target, link.kind);
@@ -923,9 +925,24 @@ function registerVimCommands(): void {
     // its own tab instead of becoming a create offer for `file.png.md`. (#757)
     if (openWikilinkAttachment(target)) return;
 
+    // In a project workspace, relative code paths open in the project editor.
+    if (link.kind !== "wikilink" && tryOpenProjectCodeLink(target, "markdown")) return;
+
     // A link to a file outside the vault: open it with the OS default app. (#424)
     if (externalFileLink(target)) {
       void openExternalFileLink(target);
+      return;
+    }
+
+    // Never offer to create a note for forbidden paths or non-Markdown file hrefs.
+    const blocked = shouldBlockNonNoteLink(target, link.kind === "wikilink");
+    if (blocked) {
+      useToastStore.getState().addToast(
+        blocked.forbidden
+          ? `该路径受限，不允许访问：${blocked.path}`
+          : `未找到文件或当前工作区不支持打开：${blocked.path}`,
+        blocked.forbidden ? "error" : "info",
+      );
       return;
     }
 

@@ -4,7 +4,9 @@ import { activityBarThickness, useActivityBarPrefs } from './lib/activity-bar-pr
 import { ExtensionRuntime } from './components/ExtensionHost'
 import { ProjectIdentity, useHostProject } from './components/WorkspaceIdentity'
 import { webWorkspace } from './lib/web-workspace'
+import { parseMaxaLink } from '@shared/maxa-links'
 import { useMaxaPanels } from './lib/maxa-panels'
+import { navigateMaxaLink } from './lib/navigate-maxa-link'
 import { requestSettingsTarget } from './lib/settings-navigation'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -384,6 +386,7 @@ function App(): JSX.Element {
   const workspaceReadyLoggedRef = useRef(false)
   const searchPaletteWarmupCleanupRef = useRef<(() => void) | null>(null)
   const pendingOpenNoteRequestsRef = useRef<Array<{ path: string; vault: ReturnType<typeof useStore.getState>['vault'] }>>([])
+  const pendingMaxaLinkRequestsRef = useRef<string[]>([])
   const webOpenRequestRef = useRef<'pending' | 'opening' | 'done'>('pending')
   const webOpenVaultRef = useRef<string | null>(null)
   const vault = useStore((s) => s.vault)
@@ -569,6 +572,22 @@ function App(): JSX.Element {
     })
   }, [])
 
+  useEffect(() => {
+    return window.zen.onMaxaLinkRequested?.((uri) => {
+      const parsed = parseMaxaLink(uri)
+      if (!parsed) {
+        useToastStore.getState().addToast('无法识别或不允许访问的 Maxa 链接', 'error')
+        return
+      }
+      const state = useStore.getState()
+      if (state.vault && state.workspaceRestored && !state.workspaceTransitioning) {
+        navigateMaxaLink(parsed, { source: 'hash' })
+        return
+      }
+      pendingMaxaLinkRequestsRef.current.push(uri)
+    })
+  }, [])
+
   // A browser launch request survives login cancellation/retry in the URL.
   // Consume it only after tabs AND indexes have finished restoring; neither
   // initialized nor workspaceRestored alone establishes that boundary.
@@ -707,6 +726,14 @@ function App(): JSX.Element {
       void useStore.getState().openNoteInTab(request.path)
     }
   }, [vault, workspaceRestored])
+
+  useEffect(() => {
+    if (!vault || !workspaceRestored || workspaceTransitioning || pendingMaxaLinkRequestsRef.current.length === 0) return
+    const requests = pendingMaxaLinkRequestsRef.current.splice(0)
+    for (const uri of requests) {
+      navigateMaxaLink(uri, { source: 'hash' })
+    }
+  }, [vault, workspaceRestored, workspaceTransitioning])
 
   useEffect(() => {
     if (!vault || !workspaceRestored) return

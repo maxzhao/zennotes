@@ -95,13 +95,13 @@ export function isForbiddenGitPath(plane: ProjectGitPlane, path: string): boolea
   return plane === 'vault' ? isForbiddenVaultGitPath(path) : isForbiddenProjectPath(path)
 }
 const prefix = 'zen://project-file/'
-export function projectTab({ project_id, checkout, path, line }: ProjectFileTarget) {
+export function projectTab({ project_id, checkout, path, line, endLine }: ProjectFileTarget) {
   if (isForbiddenProjectPath(path)) {
     throw new Error(`Forbidden project file path: ${path}`)
   }
-  return (
-    prefix + [project_id, checkout, path].map(encodeURIComponent).join('/') + (line ? `?line=${line}` : '')
-  )
+  const hasRange = line !== undefined && line >= 1 && endLine !== undefined && endLine > line
+  const query = line ? `?line=${line}${hasRange ? `-${endLine}` : ''}` : ''
+  return prefix + [project_id, checkout, path].map(encodeURIComponent).join('/') + query
 }
 export function parseProjectTab(value?: string | null): ProjectFileTarget | null {
   if (!value?.startsWith(prefix)) return null
@@ -109,10 +109,25 @@ export function parseProjectTab(value?: string | null): ProjectFileTarget | null
     const [source, query] = value.slice(prefix.length).split('?')
     const [project_id, checkout, path] = source.split('/').map(decodeURIComponent)
     if (!project_id || !checkout || isForbiddenProjectPath(path)) return null
-    if (query && !query.startsWith('line=')) return null
-    const line = query ? Number(query.slice(5)) : undefined
-    if (line !== undefined && (!Number.isSafeInteger(line) || line < 1)) return null
-    const target = { project_id, checkout, path, line }
+    let line: number | undefined
+    let endLine: number | undefined
+    if (query) {
+      const m = /^line=([1-9]\d*)(?:-([1-9]\d*))?$/.exec(query)
+      if (!m) return null
+      line = Number(m[1])
+      if (!Number.isSafeInteger(line) || line < 1) return null
+      if (m[2] !== undefined) {
+        endLine = Number(m[2])
+        if (!Number.isSafeInteger(endLine) || endLine <= line) return null
+      }
+    }
+    const target: ProjectFileTarget = {
+      project_id,
+      checkout,
+      path,
+      ...(line !== undefined ? { line } : {}),
+      ...(endLine !== undefined ? { endLine } : {}),
+    }
     return projectTab(target) === value ? target : null
   } catch {
     return null

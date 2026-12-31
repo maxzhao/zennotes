@@ -27,7 +27,9 @@ import {
 import {
   openWikilinkTarget,
 } from "../lib/wikilink-navigation";
-import { followLinkTarget } from "../lib/follow-link";
+import { followLinkTarget, followMaxaLink } from "../lib/follow-link";
+import { isInternalHashRoute, isMaxaLinkScheme } from "@shared/maxa-links";
+import { shouldBlockNonNoteLink, tryOpenProjectCodeLink } from "../lib/navigate-maxa-link";
 import { findHeadingForAnchor } from "../lib/heading-anchor";
 import { parseOutline } from "../lib/outline";
 import { resolveAssetPathAmong } from "../lib/asset-path-resolution";
@@ -519,19 +521,34 @@ export const Preview = memo(function Preview({
       // there until the next tap. A real pointer that is still over a link
       // puts it back on its next move. (#820)
       setHoveredLink(null);
+      const candidateRawHref =
+        anchor.dataset.localAssetHref || anchor.getAttribute("href") || "";
+      if (
+        !anchor.classList.contains("hashtag") &&
+        (isMaxaLinkScheme(candidateRawHref) || isInternalHashRoute(candidateRawHref))
+      ) {
+        e.preventDefault();
+        followMaxaLink(candidateRawHref);
+        return;
+      }
       if (projectMode) {
         const rawHref = anchor.getAttribute("href") || "";
         if (rawHref && !rawHref.startsWith("#") && !/^[a-z]+:/i.test(rawHref) && !rawHref.startsWith("//")) {
           e.preventDefault();
           const [filePart, frag] = rawHref.split("#");
-          const lineMatch = frag?.match(/^L(\d+)$/i);
+          const lineMatch = frag?.match(/^L(\d+)/i);
           projectMode.onOpenFile(filePart, lineMatch ? Number(lineMatch[1]) : undefined);
         }
         return;
       }
       if (window.zen.getLinks && !anchor.classList.contains("hashtag")) {
         const raw = anchor.dataset.wikilink || anchor.dataset.localAssetHref || anchor.getAttribute("href") || "";
-        if (anchor.classList.contains("wikilink") || (!externalLinkUrl(raw) && !/^[a-z]+:/i.test(raw))) {
+        if (
+          anchor.classList.contains("wikilink") ||
+          isMaxaLinkScheme(raw) ||
+          isInternalHashRoute(raw) ||
+          (!externalLinkUrl(raw) && !/^[a-z]+:/i.test(raw))
+        ) {
           e.preventDefault();
           followLinkTarget(raw, { kind: anchor.classList.contains("wikilink") ? "wikilink" : "markdown", sourcePath: notePathRef.current });
           return;
@@ -649,11 +666,20 @@ export const Preview = memo(function Preview({
         if (notePath && heading) void openWikilinkTarget(notePath, `#${heading.text}`);
         return;
       }
+      if (tryOpenProjectCodeLink(linkHref, "markdown")) {
+        e.preventDefault();
+        return;
+      }
       // A link to a file outside the vault (`~/…`, `file://…`, an absolute path):
       // open it with the OS default app instead of silently doing nothing. (#424)
       if (externalFileLink(href)) {
         e.preventDefault();
         void openExternalFileLink(href);
+        return;
+      }
+      if (shouldBlockNonNoteLink(linkHref)) {
+        e.preventDefault();
+        followLinkTarget(linkHref, { kind: "markdown", sourcePath: notePathRef.current });
         return;
       }
       e.preventDefault();

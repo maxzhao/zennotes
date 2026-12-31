@@ -1376,6 +1376,10 @@ function onOpenNoteRequested(_cb: (relPath: string) => void): () => void {
   return () => {}
 }
 
+function onMaxaLinkRequested(_cb: (uri: string) => void): () => void {
+  return () => {}
+}
+
 function notifyRendererReady(): void {
   // Desktop uses this to flush queued zennotes:// deep-link requests.
   // Browser builds do not register the zennotes:// protocol.
@@ -1761,6 +1765,7 @@ export const httpBridge: ZenBridge = {
   onVaultChange,
   onOpenSettings,
   onOpenNoteRequested,
+  onMaxaLinkRequested,
   notifyRendererReady,
   onAppUpdateState,
 

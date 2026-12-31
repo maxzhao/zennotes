@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   NotificationItem,
   NotificationKind,
@@ -24,7 +24,9 @@ export function NotificationsPanel({
   statusMode: 'unread' | 'all'
 }): JSX.Element {
   useLiveLocale()
-  const { base, project, filter, data, run, busy } = usePlane()
+  const { base, project, filter, id: targetId, data, run, busy } = usePlane()
+  const listRef = useRef<HTMLDivElement>(null)
+  const [highlightedId, setHighlightedId] = useState<string>('')
   const [kind, setKind] = useState<NotificationKind | ''>('')
   const [search, setSearch] = useState('')
   const [items, setItems] = useState<NotificationItem[]>([])
@@ -69,6 +71,26 @@ export function NotificationsPanel({
   useEffect(() => {
     void loadPage(null, false)
   }, [loadPage, data.unread_notifications_count])
+
+  useEffect(() => {
+    if (!targetId || loading) {
+      setHighlightedId('')
+      return
+    }
+    const exists = items.some((item) => item.notification_id === targetId)
+    if (!exists) return
+    setHighlightedId(targetId)
+    const escaped =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(targetId)
+        : targetId.replace(/["\\]/g, '\\$&')
+    const el = listRef.current?.querySelector<HTMLElement>(`[data-notification-id="${escaped}"]`)
+    el?.scrollIntoView?.({ block: 'center' })
+    const timer = window.setTimeout(() => {
+      setHighlightedId((cur) => (cur === targetId ? '' : cur))
+    }, 2400)
+    return () => window.clearTimeout(timer)
+  }, [targetId, loading, items])
 
   useEffect(() => {
     if (!cleanupOpen) {
@@ -256,22 +278,30 @@ export function NotificationsPanel({
       ) : items.length === 0 ? (
         <p className="py-8 text-center text-xs text-ink-500">暂无消息</p>
       ) : (
-        <div className="flex flex-col gap-2">
-          {items.map((item) => (
-            <NotificationNoticeCard
-              key={item.notification_id}
-              item={item}
-              onMarkedRead={(id) => {
-                if (statusMode === 'unread') {
-                  setItems((prev) => prev.filter((row) => row.notification_id !== id))
-                } else {
-                  setItems((prev) =>
-                    prev.map((row) => (row.notification_id === id ? { ...row, status: 'read' } : row)),
-                  )
-                }
-              }}
-            />
-          ))}
+        <div ref={listRef} className="flex flex-col gap-2">
+          {items.map((item) => {
+            const isTarget = highlightedId === item.notification_id
+            return (
+              <div
+                key={item.notification_id}
+                data-notification-highlighted={isTarget ? 'true' : undefined}
+                className={isTarget ? 'rounded-[11px] ring-2 ring-accent ring-offset-1 ring-offset-paper-100' : undefined}
+              >
+                <NotificationNoticeCard
+                  item={item}
+                  onMarkedRead={(id) => {
+                    if (statusMode === 'unread') {
+                      setItems((prev) => prev.filter((row) => row.notification_id !== id))
+                    } else {
+                      setItems((prev) =>
+                        prev.map((row) => (row.notification_id === id ? { ...row, status: 'read' } : row)),
+                      )
+                    }
+                  }}
+                />
+              </div>
+            )
+          })}
         </div>
       )}
 

@@ -1,6 +1,7 @@
 import { getLocale, t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
 import { useProjectAdminServiceReady } from '../../lib/project-files'
+import { buildCurrentMaxaLink, copyMaxaLink, currentMaxaWorkspaceScope } from '../../lib/navigate-maxa-link'
 import { ReadonlySource, ReadonlyVimSurface } from './ReadonlyVimSurface'
 import { ChatVim } from './chat-vim'
 import { SessionTree, treeNodes, useTreePanel } from './SessionTree'
@@ -348,6 +349,15 @@ function Bubble() {
           <button type="button" onClick={() => void navigator.clipboard.writeText(msg.content).catch(c.report)}>
             {tr('sessions.copySource')}
           </button>
+          {id && (
+            <button
+              type="button"
+              data-copy-message-link=""
+              onClick={() => copyMaxaLink({ kind: 'chat', sessionKey: c.key, msg: id }, '消息')}
+            >
+              {getLocale() === 'en-US' ? 'Copy link' : '复制链接'}
+            </button>
+          )}
           {!user && <TraceAction channel={c} message={msg} />}
           {writable && (
             <>
@@ -556,9 +566,12 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
   const [mediaPreview, setMediaPreview] = useState<WebAsset | null>(null)
   const [headerMenu, setHeaderMenu] = useState<{ x: number; y: number }>()
   const [copiedId, setCopiedId] = useState(false)
+  const [copiedLink, setCopiedLink] = useState(false)
   const copyTimerRef = useRef<number>()
+  const copyLinkTimerRef = useRef<number>()
   useEffect(() => () => {
     window.clearTimeout(copyTimerRef.current)
+    window.clearTimeout(copyLinkTimerRef.current)
   }, [])
   const onOpenFileLink = useCallback((action: ChatLinkAction) => {
     if (action.type === 'code') {
@@ -882,6 +895,7 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
     saveId: isHistoricalView ? viewingGenSaveId : v.info.saveId,
     leafSaveId: v.session?.leaf_save_id,
   })
+  const sessionDeepLink = buildCurrentMaxaLink({ kind: 'chat', sessionKey: c.key }, project)
   const handleCopySessionId = () => {
     if (!sessionCopyPayload) return
     void copySessionIdText(sessionCopyPayload).then((ok) => {
@@ -890,6 +904,16 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
       window.clearTimeout(copyTimerRef.current)
       copyTimerRef.current = window.setTimeout(() => setCopiedId(false), 1600)
     })
+  }
+  const handleCopySessionLink = () => {
+    const ok = copyMaxaLink(
+      { workspace: currentMaxaWorkspaceScope(project), payload: { kind: 'chat', sessionKey: c.key } },
+      '会话',
+    )
+    if (!ok) return
+    setCopiedLink(true)
+    window.clearTimeout(copyLinkTimerRef.current)
+    copyLinkTimerRef.current = window.setTimeout(() => setCopiedLink(false), 1600)
   }
   const openChatStyleSettings = () => {
     requestSettingsTarget('chat')
@@ -1021,6 +1045,35 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
                     <span className="zn-chat-status-dot" aria-hidden="true" />
                     <span className="zn-merged-wide">{effectiveStateLabel}</span>
                   </span>
+                </HoverCard>
+                <HoverCard
+                  content={
+                    <HoverCardContent
+                      title={copiedLink ? (isEnLocale ? 'Copied' : '已复制') : (isEnLocale ? 'Copy deep link' : '复制会话深链')}
+                      icon={
+                        copiedLink ? (
+                          <CheckIcon width={12} height={12} aria-hidden="true" />
+                        ) : (
+                          <Glyph name="link" size={12} />
+                        )
+                      }
+                      rows={[['URI', sessionDeepLink]]}
+                    />
+                  }
+                >
+                  <button
+                    type="button"
+                    data-copy-session-link=""
+                    className="zn-merged-btn"
+                    aria-label={isEnLocale ? 'Copy deep link' : '复制会话深链'}
+                    onClick={handleCopySessionLink}
+                  >
+                    {copiedLink ? (
+                      <CheckIcon width={13} height={13} aria-hidden="true" />
+                    ) : (
+                      <Glyph name="link" size={13} />
+                    )}
+                  </button>
                 </HoverCard>
                 {sessionCopyPayload && (
                   <HoverCard
@@ -1205,6 +1258,18 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
                       <Glyph name="sliders" size={13} />
                       <span>{tr('sessions.chatAppearance')}</span>
                     </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreOpen(false)
+                        handleCopySessionLink()
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ink-800 hover:bg-paper-200/80"
+                    >
+                      <Glyph name="link" size={13} />
+                      <span>{isEnLocale ? 'Copy deep link' : '复制会话深链'}</span>
+                    </button>
                     {sessionCopyPayload && (
                       <button
                         type="button"
@@ -1361,6 +1426,35 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
                   <span className="zn-chat-status-dot" aria-hidden="true" />
                   <span>{effectiveStateLabel}</span>
                 </span>
+                <HoverCard
+                  content={
+                    <HoverCardContent
+                      title={copiedLink ? (isEnLocale ? 'Copied' : '已复制') : (isEnLocale ? 'Copy deep link' : '复制会话深链')}
+                      icon={
+                        copiedLink ? (
+                          <CheckIcon width={12} height={12} aria-hidden="true" />
+                        ) : (
+                          <Glyph name="link" size={12} />
+                        )
+                      }
+                      rows={[['URI', sessionDeepLink]]}
+                    />
+                  }
+                >
+                  <button
+                    type="button"
+                    data-copy-session-link=""
+                    className="zn-chat-header-btn zn-chat-header-icon-btn"
+                    aria-label={isEnLocale ? 'Copy deep link' : '复制会话深链'}
+                    onClick={handleCopySessionLink}
+                  >
+                    {copiedLink ? (
+                      <CheckIcon width={13} height={13} aria-hidden="true" />
+                    ) : (
+                      <Glyph name="link" size={13} />
+                    )}
+                  </button>
+                </HoverCard>
                 {sessionCopyPayload && (
                   <HoverCard
                     content={
@@ -1647,7 +1741,13 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
             <ContextMenu
               x={headerMenu.x}
               y={headerMenu.y}
-              items={[sessionIdMenuItem(sessionCopyPayload)]}
+              items={[
+                {
+                  label: isEnLocale ? 'Copy deep link' : '复制会话深链',
+                  onSelect: handleCopySessionLink,
+                },
+                sessionIdMenuItem(sessionCopyPayload),
+              ]}
               onClose={() => setHeaderMenu(undefined)}
             />
           )}

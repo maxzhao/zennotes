@@ -10,6 +10,7 @@ import { projectHighlightStyle } from './CodeEditorCore'
 import { confirmApp } from '../lib/confirm-requests'
 import { buildZeroContextChunkPatch, changesFromGitHunks, chunkDocLines } from '../lib/diff-hunks'
 import { useProjectTerminal } from '../lib/project-terminal-state'
+import { copyMaxaLink } from '../lib/navigate-maxa-link'
 import { useToastStore } from '../lib/toast'
 import { useStore } from '../store'
 import { useWorktree } from './sessions/workbench'
@@ -1213,6 +1214,28 @@ export default function ProjectDiffTab({ target }: { target: ProjectDiffTarget }
               </button>
             </HoverCard>
           )}
+          <HoverCard content={<HoverCardContent title="复制 Diff 深链" icon={<Glyph name="link" size={12} />} />}>
+            <button
+              type="button"
+              data-copy-diff-link=""
+              className={`${btnClass} inline-flex h-6 w-6 items-center justify-center !p-0`}
+              aria-label="复制 Diff 深链"
+              onClick={() =>
+                copyMaxaLink(
+                  {
+                    kind: 'git_diff',
+                    plane: target.plane,
+                    path: target.path,
+                    scope: target.scope,
+                    ...(target.ref ? { ref: target.ref } : {}),
+                  },
+                  'Diff',
+                )
+              }
+            >
+              <Glyph name="link" size={13} />
+            </button>
+          </HoverCard>
           <HoverCard content={<HoverCardContent title="刷新" icon={<Glyph name="refresh" size={12} />} />}>
             <button
               type="button"

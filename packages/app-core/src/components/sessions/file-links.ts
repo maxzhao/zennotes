@@ -1,3 +1,10 @@
+import {
+  isInternalHashRoute,
+  isMaxaLinkScheme,
+  parseLineRangeFragment,
+  parseMaxaLink,
+  type MaxaLinkTarget,
+} from '@shared/maxa-links'
 import { chatTabPath } from '@shared/web-chat'
 import { validateVaultRelativePath } from '@shared/vault-relocation'
 import { isForbiddenProjectPath, projectTab } from '@shared/workbench'
@@ -9,6 +16,7 @@ import { openWikilinkTarget } from '../../lib/wikilink-navigation'
 import { useStore } from '../../store'
 
 export type ChatLinkAction =
+  | { type: 'maxa'; target: MaxaLinkTarget; raw: string; label: string }
   | { type: 'note'; vaultPath: string; anchor?: string; label: string }
   | { type: 'bundle'; relPath: string; label: string }
   | {
@@ -58,14 +66,7 @@ function normalizePosix(path: string): string {
   return path.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/+$/, '')
 }
 
-function parseLineRange(fragment: string): { startLine?: number; endLine?: number } {
-  const m = fragment.match(/^L(\d+)(?:-L?(\d+))?$/i)
-  if (!m) return {}
-  const start = Number.parseInt(m[1], 10)
-  const end = m[2] ? Number.parseInt(m[2], 10) : start
-  if (!Number.isFinite(start) || start <= 0) return {}
-  return { startLine: start, endLine: Math.max(start, Number.isFinite(end) ? end : start) }
-}
+const parseLineRange = parseLineRangeFragment
 
 function parseMediaFragment(fragment: string): { page?: number; timestamp?: number } {
   const pageMatch = fragment.match(/(?:^|&)page=(\d+)/i)
@@ -183,6 +184,13 @@ export function resolveChatLinkTarget(
 
   // Reject unsafe schemes early.
   if (/^(?:javascript|vbscript|data|blob|mailto|tel):/i.test(trimmed)) return null
+
+  // Allow maxa:// semantic deep links and isomorphic internal #hash routes.
+  if (isMaxaLinkScheme(trimmed) || isInternalHashRoute(trimmed)) {
+    const parsed = parseMaxaLink(trimmed)
+    if (!parsed) return null
+    return { type: 'maxa', target: parsed, raw: trimmed, label: trimmed }
+  }
 
   const hashIdx = trimmed.indexOf('#')
   const beforeHash = hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed

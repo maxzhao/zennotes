@@ -1,6 +1,9 @@
 import path from 'node:path'
+import { formatMaxaLink, parseMaxaLink } from '@shared/maxa-links'
 
 export const ZENNOTES_DEEP_LINK_SCHEME = 'zennotes'
+export const MAXA_DEEP_LINK_SCHEME = 'maxa'
+export const APP_DEEP_LINK_SCHEMES = [ZENNOTES_DEEP_LINK_SCHEME, MAXA_DEEP_LINK_SCHEME] as const
 
 export type OpenNoteDeepLinkTarget = 'tab' | 'window'
 
@@ -58,6 +61,24 @@ export function parseCloudAuthDeepLink(rawUrl: string): CloudAuthDeepLinkRequest
   if (!/^[A-Za-z0-9._-]+$/.test(state) || state.length > 128) return null
 
   return { code, state }
+}
+
+/** Validate and canonicalize an OS-dispatched `maxa://` deep link without side effects. */
+export function parseMaxaDeepLink(rawUrl: string): string | null {
+  if (typeof rawUrl !== 'string') return null
+  const trimmed = rawUrl.trim()
+  if (!/^maxa:\/\//i.test(trimmed)) return null
+  const parsed = parseMaxaLink(trimmed)
+  if (!parsed) return null
+  try {
+    return formatMaxaLink(parsed)
+  } catch {
+    return null
+  }
+}
+
+export function isAppDeepLinkArg(arg: string): boolean {
+  return APP_DEEP_LINK_SCHEMES.some((scheme) => arg.toLowerCase().startsWith(`${scheme}:`))
 }
 
 export function parseOpenNoteDeepLink(rawUrl: string): OpenNoteDeepLinkRequest | null {

@@ -326,7 +326,10 @@ import {
   parseOpenNoteDeepLink,
   parseQuickCaptureDeepLink,
   registersDeepLinkSchemeAtLaunch,
+  APP_DEEP_LINK_SCHEMES,
   ZENNOTES_DEEP_LINK_SCHEME,
+  isAppDeepLinkArg,
+  parseMaxaDeepLink,
 } from "./deep-links";
 import {
   argvRequestsNewWindow,
@@ -453,6 +456,7 @@ if (
 }
 let currentZoomFactor = DEFAULT_ZOOM_FACTOR;
 const pendingOpenNoteRequests: string[] = [];
+const pendingMaxaLinkRequests: string[] = [];
 const pendingFloatingNoteRequests: string[] = [];
 const pendingCloudAuthCallbacks: NonNullable<
   ReturnType<typeof parseCloudAuthDeepLink>
@@ -714,29 +718,23 @@ function openAllowedExternalUrl(url: string): void {
 function registerAppDeepLinkProtocol(): void {
   if (!registersDeepLinkSchemeAtLaunch(process.platform)) return;
 
-  try {
-    const defaultApp =
-      (process as NodeJS.Process & { defaultApp?: boolean }).defaultApp ===
-      true;
-    const didRegister =
-      defaultApp && process.argv[1]
-        ? app.setAsDefaultProtocolClient(
-            ZENNOTES_DEEP_LINK_SCHEME,
-            process.execPath,
-            [path.resolve(process.argv[1])],
-          )
-        : app.setAsDefaultProtocolClient(ZENNOTES_DEEP_LINK_SCHEME);
+  const defaultApp =
+    (process as NodeJS.Process & { defaultApp?: boolean }).defaultApp === true;
+  for (const scheme of APP_DEEP_LINK_SCHEMES) {
+    try {
+      const didRegister =
+        defaultApp && process.argv[1]
+          ? app.setAsDefaultProtocolClient(scheme, process.execPath, [
+              path.resolve(process.argv[1]),
+            ])
+          : app.setAsDefaultProtocolClient(scheme);
 
-    if (!didRegister) {
-      console.warn(
-        `Failed to register ${ZENNOTES_DEEP_LINK_SCHEME} URL handler`,
-      );
+      if (!didRegister) {
+        console.warn(`Failed to register ${scheme} URL handler`);
+      }
+    } catch (err) {
+      console.warn(`Failed to register ${scheme} URL handler`, err);
     }
-  } catch (err) {
-    console.warn(
-      `Failed to register ${ZENNOTES_DEEP_LINK_SCHEME} URL handler`,
-      err,
-    );
   }
 }
 
@@ -748,11 +746,26 @@ function dispatchOpenNoteRequest(win: BrowserWindow, relPath: string): void {
   win.webContents.send(IPC.APP_OPEN_NOTE_REQUESTED, relPath);
 }
 
+function dispatchMaxaLinkRequest(win: BrowserWindow, uri: string): void {
+  if (win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  win.webContents.send(IPC.APP_MAXA_LINK_REQUESTED, uri);
+}
+
 function flushPendingOpenNoteRequests(win = mainWindow): void {
   if (!win || win.isDestroyed() || !mainWindowReadyForAppEvents) return;
 
   const requests = pendingOpenNoteRequests.splice(0);
   for (const relPath of requests) dispatchOpenNoteRequest(win, relPath);
+}
+
+function flushPendingMaxaLinkRequests(win = mainWindow): void {
+  if (!win || win.isDestroyed() || !mainWindowReadyForAppEvents) return;
+
+  const requests = pendingMaxaLinkRequests.splice(0);
+  for (const uri of requests) dispatchMaxaLinkRequest(win, uri);
 }
 
 function queueOpenNoteRequest(relPath: string): void {
@@ -765,6 +778,19 @@ function queueOpenNoteRequest(relPath: string): void {
 
   if (app.isReady()) {
     void ensureMainWindow().then(() => flushPendingOpenNoteRequests());
+  }
+}
+
+function queueMaxaLinkRequest(uri: string): void {
+  pendingMaxaLinkRequests.push(uri);
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    flushPendingMaxaLinkRequests(mainWindow);
+    return;
+  }
+
+  if (app.isReady()) {
+    void ensureMainWindow().then(() => flushPendingMaxaLinkRequests());
   }
 }
 
@@ -791,9 +817,14 @@ async function flushPendingFloatingNoteRequests(): Promise<void> {
   }
 }
 
-type ExternalOpenUrlResult = "none" | "note" | "quick-capture" | "auth";
+type ExternalOpenUrlResult = "none" | "note" | "quick-capture" | "auth" | "maxa";
 
 function handleExternalOpenUrl(rawUrl: string): ExternalOpenUrlResult {
+  const maxaUri = parseMaxaDeepLink(rawUrl);
+  if (maxaUri) {
+    queueMaxaLinkRequest(maxaUri);
+    return "maxa";
+  }
   const cloudAuthRequest = parseCloudAuthDeepLink(rawUrl);
   if (cloudAuthRequest) {
     queueCloudAuthCallback(cloudAuthRequest);
@@ -813,7 +844,7 @@ function handleExternalOpenUrl(rawUrl: string): ExternalOpenUrlResult {
 function handleStartupDeepLinks(argv: string[]): ExternalOpenUrlResult {
   let result: ExternalOpenUrlResult = "none";
   for (const arg of argv) {
-    if (arg.startsWith(`${ZENNOTES_DEEP_LINK_SCHEME}:`)) {
+    if (isAppDeepLinkArg(arg)) {
       const next = handleExternalOpenUrl(arg);
       if (next !== "none") result = next;
     }
@@ -3597,6 +3628,7 @@ function registerIpc(): void {
     if (win !== mainWindow) return;
     mainWindowReadyForAppEvents = true;
     flushPendingOpenNoteRequests(win);
+    flushPendingMaxaLinkRequests(win);
     void flushPendingFloatingNoteRequests();
   });
   handle(IPC.APP_ZOOM_IN, async (e) => {
@@ -6251,7 +6283,7 @@ app.on("open-url", (event, url) => {
   event.preventDefault();
   if (handleExternalOpenUrl(url) === "none") {
     console.warn(
-      `Ignoring unsupported ${ZENNOTES_DEEP_LINK_SCHEME} URL: ${url}`,
+      `Ignoring unsupported ${APP_DEEP_LINK_SCHEMES.join("/")} URL: ${url}`,
     );
   }
 });

@@ -88,9 +88,14 @@ function ensureSanitizerHooks(): void {
       data.forceKeepAttr = true
       return
     }
-    // Preserve `file://` hrefs on anchor elements only (never resource `src`) so
-    // note preview and chat file-link handlers can route or confirm them safely.
-    if (value && node.nodeName === 'A' && data.attrName === 'href' && /^file:\/\//i.test(value)) {
+    // Preserve `maxa://` and `file://` hrefs on anchor elements only (never resource `src`)
+    // so note preview and chat link handlers can route or confirm them safely.
+    if (
+      value &&
+      node.nodeName === 'A' &&
+      data.attrName === 'href' &&
+      /^(?:maxa:\/\/|file:\/\/)/i.test(value)
+    ) {
       data.forceKeepAttr = true
       return
     }

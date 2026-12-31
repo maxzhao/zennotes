@@ -873,6 +873,47 @@
   background: color-mix(in srgb, rgb(var(--z-accent)) 12%, transparent);
   text-decoration-style: solid;
 }
+.zn-chat-markdown a.zn-chat-maxa-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  max-width: 100%;
+  vertical-align: -0.14em;
+  padding: 0.06rem 0.42rem 0.06rem 0.22rem;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, rgb(var(--z-accent)) 32%, transparent);
+  background: color-mix(in srgb, rgb(var(--z-accent)) 9%, transparent);
+  text-decoration: none;
+  font-size: 0.9em;
+  line-height: 1.35;
+}
+.zn-chat-markdown a.zn-chat-maxa-pill:hover,
+.zn-chat-markdown a.zn-chat-maxa-pill:focus-visible {
+  border-color: color-mix(in srgb, rgb(var(--z-accent)) 58%, transparent);
+  background: color-mix(in srgb, rgb(var(--z-accent)) 16%, transparent);
+  text-decoration: none;
+}
+.zn-chat-markdown .zn-chat-maxa-kind {
+  flex: none;
+  padding: 0.02rem 0.35rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, rgb(var(--z-accent)) 18%, transparent);
+  color: rgb(var(--z-accent));
+  font-size: 0.78em;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.zn-chat-markdown .zn-chat-maxa-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.zn-chat-markdown a.zn-chat-maxa-invalid {
+  cursor: not-allowed;
+  text-decoration: line-through;
+  @apply text-ink-400;
+}
 .zn-chat-markdown [data-selection] {
   cursor: pointer;
   border-radius: 4px;

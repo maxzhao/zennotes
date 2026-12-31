@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 import {
   buildOpenNoteDeepLink,
   cloudSignInUsesLoopback,
+  isAppDeepLinkArg,
   parseCloudAuthDeepLink,
+  parseMaxaDeepLink,
   parseOpenNoteDeepLink,
   parseQuickCaptureDeepLink,
   registersDeepLinkSchemeAtLaunch
@@ -134,5 +136,36 @@ describe('cloudSignInUsesLoopback', () => {
   it('uses the loopback in development builds everywhere, as before', () => {
     expect(cloudSignInUsesLoopback(false, 'darwin')).toBe(true)
     expect(cloudSignInUsesLoopback(false, 'win32')).toBe(true)
+  })
+})
+
+describe('parseMaxaDeepLink and isAppDeepLinkArg', () => {
+  it('accepts and canonicalizes valid maxa:// deep links', () => {
+    expect(parseMaxaDeepLink('maxa://pipeline/combat-v2?phase=p2')).toBe(
+      'maxa://pipeline/combat-v2?phase=p2'
+    )
+    expect(parseMaxaDeepLink('MAXA://git/commit/6a274390?plane=vault')).toBe(
+      'maxa://git/commit/6a274390?plane=vault'
+    )
+    expect(parseMaxaDeepLink('maxa://p/alpha/file/src/app.ts#L10-L20')).toBe(
+      'maxa://p/alpha/file/src/app.ts#L10-L20'
+    )
+    expect(parseMaxaDeepLink('maxa://app/apps/demo')).toBe('maxa://app/apps/demo')
+  })
+
+  it('rejects non-maxa schemes, hash routes, malformed URIs, and forbidden paths', () => {
+    expect(parseMaxaDeepLink('zennotes://open?path=a.md')).toBeNull()
+    expect(parseMaxaDeepLink('#approvals')).toBeNull()
+    expect(parseMaxaDeepLink('maxa://file/../secret.ts')).toBeNull()
+    expect(parseMaxaDeepLink('maxa://note/history/old.md')).toBeNull()
+    expect(parseMaxaDeepLink('maxa://git/commit/not-a-sha')).toBeNull()
+    expect(parseMaxaDeepLink('maxa://')).toBeNull()
+  })
+
+  it('recognizes both zennotes: and maxa: startup argv links', () => {
+    expect(isAppDeepLinkArg('zennotes://open?path=a.md')).toBe(true)
+    expect(isAppDeepLinkArg('maxa://task/T-042')).toBe(true)
+    expect(isAppDeepLinkArg('MAXA://approvals')).toBe(true)
+    expect(isAppDeepLinkArg('https://example.com')).toBe(false)
   })
 })

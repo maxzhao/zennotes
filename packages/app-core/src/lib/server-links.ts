@@ -5,6 +5,7 @@ import { useToastStore } from './toast'
 import { openWikilinkTarget } from './wikilink-navigation'
 import { assetTabPath } from './asset-tabs'
 import { offerCreateNoteFromLink } from './create-note-from-link'
+import { shouldBlockNonNoteLink, tryOpenProjectCodeLink } from './navigate-maxa-link'
 
 export function useServerLinks(
   kind: 'outgoing' | 'backlinks' | 'unresolved',
@@ -60,11 +61,26 @@ export async function followServerLink(
           ? r.kind === 'wikilink' || r.kind === 'embed'
           : r.kind === 'markdown') && rawTarget(r.raw) === rawTarget(wanted)
     )
-    if (!ref)
+    const handleNonNoteOrForbidden = (): boolean => {
+      if (kind === 'markdown' && tryOpenProjectCodeLink(target, 'markdown')) return true
+      const blocked = shouldBlockNonNoteLink(target, kind === 'wikilink')
+      if (!blocked) return false
+      useToastStore.getState().addToast(
+        blocked.forbidden
+          ? `该路径受限，不允许访问：${blocked.path}`
+          : `未找到文件或当前工作区不支持打开：${blocked.path}`,
+        blocked.forbidden ? 'error' : 'info',
+      )
+      return true
+    }
+    if (!ref) {
+      if (handleNonNoteOrForbidden()) return
       throw new Error('Save this link before following it; it is not in the server index yet.')
+    }
     if (ref.status === 'ambiguous')
       throw new Error(`Ambiguous link: ${target}. Candidates: ${ref.candidates.join(', ')}`)
     if (ref.status === 'missing') {
+      if (handleNonNoteOrForbidden()) return
       await offerCreateNoteFromLink(target)
       return
     }

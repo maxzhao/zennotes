@@ -9,6 +9,11 @@ it('selects CMD mode only for a leading > and parses a trailing line jump', () =
 it('binds code tabs to the exact checkout, path and line without path traversal', () => {
   const target = { project_id: 'p', checkout: '/dev/测试', path: 'src/a#?.ts', line: 9 }
   expect(parseProjectTab(projectTab(target))).toEqual(target)
+  const ranged = { ...target, line: 10, endLine: 20 }
+  expect(projectTab(ranged)).toContain('?line=10-20')
+  expect(parseProjectTab(projectTab(ranged))).toEqual(ranged)
+  expect(parseProjectTab(projectTab(target).replace('?line=9', '?line=20-10'))).toBeNull()
+  expect(parseProjectTab(projectTab(target).replace('?line=9', '?line=10-10'))).toBeNull()
   expect(projectTab({ ...target, checkout: '/main' })).not.toBe(projectTab(target))
   expect(() => projectTab({ ...target, path: '../outside' })).toThrow('Forbidden project file path')
   expect(parseProjectTab('zen://project-file/p/%2Fdev%2F%E6%B5%8B%E8%AF%95/..%2Foutside')).toBeNull()

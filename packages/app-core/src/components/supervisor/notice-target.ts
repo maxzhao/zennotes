@@ -1,19 +1,15 @@
 import type { ApprovalCard, EventFeedTarget, NotificationItem, SupervisorOverview, SupervisorProject } from '@zennotes/bridge-contract/supervisor'
-const PIPELINE_WORKBENCH_TAB_PATH = 'ext:pipeline-admin/workbench'
-import { globalExtensionTabPath, replaceExtensionHash } from '../../lib/extension-path'
-import { navigateWorkspace, webWorkspace } from '../../lib/web-workspace'
-import { useExtensions, openExtensionView } from '../ExtensionHost'
-import { minutesNote } from '../Meetings'
 import {
-  focus,
-  openApprovals,
-  openChatSessionAt,
-  stashPendingSessionJump,
-  stashPendingWorkspaceJump,
-} from '../sessions/navigation'
+  isMaxaLinkScheme,
+  parseMaxaLink,
+  type MaxaWorkspaceScope,
+} from '@shared/maxa-links'
+import { navigateMaxaLink } from '../../lib/navigate-maxa-link'
+import { webWorkspace } from '../../lib/web-workspace'
+import { minutesNote } from '../Meetings'
+import { openApprovals } from '../sessions/navigation'
 import { isGlobalApprovalProjectId } from '../sessions/scope'
-import { markDailyReportReadIfNeeded } from './feed'
-import { openHost, text } from './controls'
+import { text } from './controls'
 
 export function resolveWorkspaceDestination(
   projectId: string | null | undefined,
@@ -63,6 +59,25 @@ export function resolveApprovalSessionKey(card: ApprovalCard, data?: SupervisorO
   )
 }
 
+function workspaceScopeForProject(
+  projectId: string | null | undefined,
+  data?: SupervisorOverview,
+  currentProject?: SupervisorProject,
+): { scope: MaxaWorkspaceScope | null; sameWorkspace: boolean } {
+  if (!projectId) return { scope: { kind: 'current' }, sameWorkspace: true }
+  const { isGlobal, sameWorkspace, targetProject } = resolveWorkspaceDestination(
+    projectId,
+    data,
+    currentProject,
+  )
+  if (sameWorkspace) return { scope: { kind: 'current' }, sameWorkspace: true }
+  if (isGlobal) return { scope: { kind: 'global' }, sameWorkspace: false }
+  if (targetProject?.zennotes_slug) {
+    return { scope: { kind: 'project', slug: targetProject.zennotes_slug }, sameWorkspace: false }
+  }
+  return { scope: null, sameWorkspace: false }
+}
+
 export function openSessionInWorkspace(args: {
   sessionKey: string
   projectId?: string | null
@@ -73,28 +88,27 @@ export function openSessionInWorkspace(args: {
   onBeforeNavigate?: () => void
 }): boolean {
   if (!args.sessionKey) return false
-  const { sameWorkspace, crossWorkspaceDestination } = resolveWorkspaceDestination(
-    args.projectId,
-    args.data,
-    args.currentProject,
+  const { scope } = workspaceScopeForProject(args.projectId, args.data, args.currentProject)
+  if (!scope) return false
+  const res = navigateMaxaLink(
+    {
+      workspace: scope,
+      payload: {
+        kind: 'chat',
+        sessionKey: args.sessionKey,
+        ...(args.messageId ? { msg: args.messageId } : {}),
+        ...(args.requestId ? { req: args.requestId } : {}),
+      },
+    },
+    {
+      source: 'notice',
+      projectId: args.projectId,
+      data: args.data,
+      currentProject: args.currentProject,
+      onBeforeNavigate: args.onBeforeNavigate,
+    },
   )
-  if (sameWorkspace) {
-    args.onBeforeNavigate?.()
-    openChatSessionAt(args.sessionKey, {
-      messageId: args.messageId,
-      requestId: args.requestId,
-    })
-    return true
-  }
-  if (!crossWorkspaceDestination) return false
-  stashPendingSessionJump(crossWorkspaceDestination, {
-    sessionKey: args.sessionKey,
-    messageId: args.messageId,
-    requestId: args.requestId,
-  })
-  args.onBeforeNavigate?.()
-  void navigateWorkspace(crossWorkspaceDestination)
-  return true
+  return res.ok
 }
 
 export function openExtensionTarget(
@@ -103,18 +117,21 @@ export function openExtensionTarget(
   query?: Record<string, string>,
   onBeforeNavigate?: () => void,
 ): boolean {
-  const { extensions, globalExtensions } = useExtensions.getState()
-  const hasLocal = extensions.some((e) => e.name === extName && !e.error && e.views?.some((v) => v.id === viewId))
-  const hasGlobal = globalExtensions.some((e) => e.name === extName && !e.error && e.views?.some((v) => v.id === viewId))
-  if (!hasLocal && !hasGlobal) return false
-  const isGlobalTarget = !hasLocal && hasGlobal && webWorkspace.scope === 'project'
-  const baseTab = isGlobalTarget ? globalExtensionTabPath(extName, viewId) : `ext:${extName}/${viewId}`
   const qs = query ? new URLSearchParams(query).toString() : ''
-  const fullTab = qs ? `${baseTab}?${qs}` : baseTab
-  onBeforeNavigate?.()
-  openExtensionView(fullTab)
-  replaceExtensionHash(`#ext/${isGlobalTarget ? 'global:' : ''}${extName}/${viewId}${qs ? `?${qs}` : ''}`)
-  return true
+  const res = navigateMaxaLink(
+    {
+      workspace: { kind: 'current' },
+      payload: {
+        kind: 'ext',
+        global: false,
+        name: extName,
+        view: viewId,
+        search: qs ? `?${qs}` : '',
+      },
+    },
+    { source: 'notice', onBeforeNavigate },
+  )
+  return res.ok
 }
 
 export function openDailyReportNote(
@@ -127,18 +144,35 @@ export function openDailyReportNote(
 ): void {
   const normalized = notePath.trim().replace(/^\/+/, '').replace(/^\.maxa\//, '')
   if (!normalized || normalized.includes('..')) return
-  opts?.onBeforeNavigate?.()
-  if (webWorkspace.mode === 'legacy' || webWorkspace.scope === 'global') {
-    markDailyReportReadIfNeeded(normalized, opts?.hostBase, opts?.dedupKey)
-    openHost(normalized)
-    return
+  void navigateMaxaLink(
+    {
+      workspace: { kind: 'global' },
+      payload: { kind: 'note', path: normalized },
+    },
+    {
+      source: 'notice',
+      dedupKey: opts?.dedupKey,
+      markReportRead: true,
+      hostBase: opts?.hostBase,
+      onBeforeNavigate: opts?.onBeforeNavigate,
+    },
+  )
+}
+
+function buildQuerySearch(query?: Record<string, string>, extra?: Record<string, string>): string {
+  const params = new URLSearchParams()
+  if (query) {
+    for (const [k, v] of Object.entries(query)) {
+      if (typeof v === 'string' && v.trim()) params.set(k, v.trim())
+    }
   }
-  stashPendingWorkspaceJump(webWorkspace.globalURL, {
-    kind: 'note',
-    path: normalized,
-    dedupKey: opts?.dedupKey,
-  })
-  void navigateWorkspace(webWorkspace.globalURL)
+  if (extra) {
+    for (const [k, v] of Object.entries(extra)) {
+      if (typeof v === 'string' && v.trim()) params.set(k, v.trim())
+    }
+  }
+  const qs = params.toString()
+  return qs ? `?${qs}` : ''
 }
 
 export function openNoticeTarget(
@@ -153,6 +187,36 @@ export function openNoticeTarget(
   } = {},
 ): void {
   const { kind, ref, query } = target
+  const navOpts = {
+    source: 'notice' as const,
+    dedupKey: opts.dedupKey,
+    hostBase: opts.hostBase,
+    projectId: opts.projectId,
+    data: opts.data,
+    currentProject: opts.currentProject,
+    onBeforeNavigate: opts.onBeforeNavigate,
+  }
+  const fallbackApprovals = () => {
+    opts.onBeforeNavigate?.()
+    openApprovals('', webWorkspace.scope === 'global')
+  }
+
+  if (kind === 'maxa' || (ref && isMaxaLinkScheme(ref))) {
+    const parsed = parseMaxaLink(ref)
+    if (parsed) {
+      const ws =
+        parsed.workspace.kind === 'current' && opts.projectId
+          ? workspaceScopeForProject(opts.projectId, opts.data, opts.currentProject).scope
+          : parsed.workspace
+      if (ws) {
+        const res = navigateMaxaLink({ workspace: ws, payload: parsed.payload }, navOpts)
+        if (res.ok) return
+      }
+    }
+    fallbackApprovals()
+    return
+  }
+
   if (kind === 'report') {
     if (ref) {
       openDailyReportNote(ref, {
@@ -162,33 +226,22 @@ export function openNoticeTarget(
       })
       return
     }
-    opts.onBeforeNavigate?.()
-    openApprovals('', webWorkspace.scope === 'global')
+    fallbackApprovals()
     return
   }
+
   if (kind === 'minutes') {
     const owner =
       opts.projectId && !isGlobalApprovalProjectId(opts.projectId)
         ? opts.data?.fleet.find((p) => p.project_id === opts.projectId)
         : undefined
     const note = ref ? minutesNote(ref, owner) : undefined
-    const isGlobalNote = !owner
-    const local = isGlobalNote ? webWorkspace.scope === 'global' || webWorkspace.mode === 'legacy' : owner.project_id === opts.currentProject?.project_id || owner.project_id === webWorkspace.projectId
-    if (note && local) {
-      opts.onBeforeNavigate?.()
-      openHost(note)
-      return
-    }
-    if (note && !local) {
-      const { crossWorkspaceDestination } = resolveWorkspaceDestination(
-        opts.projectId,
-        opts.data,
-        opts.currentProject,
-      )
-      if (crossWorkspaceDestination) {
-        stashPendingWorkspaceJump(crossWorkspaceDestination, { kind: 'note', path: note })
-        opts.onBeforeNavigate?.()
-        void navigateWorkspace(crossWorkspaceDestination)
+    if (note) {
+      const scope: MaxaWorkspaceScope | null = owner
+        ? workspaceScopeForProject(owner.project_id, opts.data, opts.currentProject).scope
+        : { kind: 'global' }
+      if (scope) {
+        navigateMaxaLink({ workspace: scope, payload: { kind: 'note', path: note } }, navOpts)
         return
       }
     }
@@ -205,50 +258,79 @@ export function openNoticeTarget(
         return
       }
     }
-    opts.onBeforeNavigate?.()
-    openApprovals('', webWorkspace.scope === 'global')
+    fallbackApprovals()
     return
   }
+
   if (kind === 'pipeline') {
     const slug = query?.slug && /^[a-z0-9-]+$/.test(query.slug) ? query.slug : ''
-    const targetPath = slug ? `${PIPELINE_WORKBENCH_TAB_PATH}?slug=${slug}` : PIPELINE_WORKBENCH_TAB_PATH
-    if (opts.projectId) {
-      const { sameWorkspace, crossWorkspaceDestination } = resolveWorkspaceDestination(
-        opts.projectId,
-        opts.data,
-        opts.currentProject,
-      )
-      if (!sameWorkspace) {
-        if (crossWorkspaceDestination) {
-          stashPendingWorkspaceJump(crossWorkspaceDestination, {
-            kind: 'tab',
-            path: targetPath,
-          })
-          opts.onBeforeNavigate?.()
-          void navigateWorkspace(crossWorkspaceDestination)
-          return
-        }
-        opts.onBeforeNavigate?.()
-        openApprovals('', webWorkspace.scope === 'global')
-        return
+    const params = new URLSearchParams()
+    if (slug) params.set('slug', slug)
+    const phase = query?.phase?.trim()
+    const tab = query?.tab?.trim()
+    if (phase) params.set('phase', phase)
+    if (tab) params.set('tab', tab)
+    // Preserve any additional query keys when slug was not explicitly passed.
+    if (query) {
+      for (const [k, v] of Object.entries(query)) {
+        if (k !== 'slug' && k !== 'phase' && k !== 'tab' && v.trim()) params.set(k, v.trim())
       }
     }
-    if (openExtensionTarget('pipeline-admin', 'workbench', slug ? { slug } : query, opts.onBeforeNavigate)) return
-    opts.onBeforeNavigate?.()
-    openApprovals('', webWorkspace.scope === 'global')
+    const qs = params.toString()
+    const { scope } = workspaceScopeForProject(opts.projectId, opts.data, opts.currentProject)
+    if (!scope) {
+      fallbackApprovals()
+      return
+    }
+    const res = navigateMaxaLink(
+      {
+        workspace: scope,
+        payload: {
+          kind: 'ext',
+          global: false,
+          name: 'pipeline-admin',
+          view: 'workbench',
+          search: qs ? `?${qs}` : '',
+        },
+      },
+      navOpts,
+    )
+    if (res.ok) return
+    fallbackApprovals()
     return
   }
+
   if (kind === 'cron') {
-    if (openExtensionTarget('supervisor-admin', 'cron', query, opts.onBeforeNavigate)) return
-    opts.onBeforeNavigate?.()
-    openApprovals('', webWorkspace.scope === 'global')
+    const { scope } = workspaceScopeForProject(opts.projectId, opts.data, opts.currentProject)
+    if (!scope) {
+      fallbackApprovals()
+      return
+    }
+    const res = navigateMaxaLink(
+      {
+        workspace: scope,
+        payload: {
+          kind: 'ext',
+          global: false,
+          name: 'supervisor-admin',
+          view: 'cron',
+          search: buildQuerySearch(query),
+        },
+      },
+      navOpts,
+    )
+    if (res.ok) return
+    fallbackApprovals()
     return
   }
+
   if (kind === 'session' && ref) {
     if (
       openSessionInWorkspace({
         sessionKey: ref,
         projectId: opts.projectId,
+        messageId: query?.msg,
+        requestId: query?.req,
         data: opts.data,
         currentProject: opts.currentProject,
         onBeforeNavigate: opts.onBeforeNavigate,
@@ -257,18 +339,35 @@ export function openNoticeTarget(
       return
     }
   }
-  opts.onBeforeNavigate?.()
-  openApprovals('', webWorkspace.scope === 'global')
+  fallbackApprovals()
 }
 
 export function notificationToTarget(item: NotificationItem): EventFeedTarget {
   const sref = item.source_ref ?? {}
+  const rawUrl = text(sref.url)
+  if (rawUrl && isMaxaLinkScheme(rawUrl) && parseMaxaLink(rawUrl)) {
+    return { kind: 'maxa', ref: rawUrl }
+  }
   const tkind = text(sref.target_kind)
   if (tkind === 'report' || item.kind === 'daily_report') {
     return { kind: 'report', ref: text(sref.note_path) }
   }
   if (tkind === 'minutes' || item.kind === 'minutes') {
     return { kind: 'minutes', ref: text(sref.note_path) || text(sref.session_key) }
+  }
+  if (tkind === 'pipeline') {
+    const query: Record<string, string> = {}
+    const slug = text(sref.slug) || text(sref.pipeline_slug)
+    if (slug) query.slug = slug
+    const phase = text(sref.phase)
+    if (phase) query.phase = phase
+    const tab = text(sref.tab)
+    if (tab) query.tab = tab
+    return {
+      kind: 'pipeline',
+      ref: slug || text(sref.pipeline_ref),
+      ...(Object.keys(query).length ? { query } : {}),
+    }
   }
   if (tkind === 'cron_run' || item.kind === 'run_failed') {
     const query: Record<string, string> = {}
@@ -284,5 +383,10 @@ export function notificationToTarget(item: NotificationItem): EventFeedTarget {
       ...(Object.keys(query).length ? { query } : {}),
     }
   }
-  return { kind: 'session', ref: text(sref.session_key) }
+  const msgId = text(sref.message_id)
+  return {
+    kind: 'session',
+    ref: text(sref.session_key),
+    ...(msgId ? { query: { msg: msgId } } : {}),
+  }
 }

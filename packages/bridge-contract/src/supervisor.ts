@@ -298,7 +298,7 @@ export interface ProjectHomeSummary {
 export type HomeSummary = GlobalHomeSummary | ProjectHomeSummary
 
 export interface EventFeedTarget {
-  kind: 'pipeline' | 'report' | 'minutes' | 'cron' | 'session'
+  kind: 'pipeline' | 'report' | 'minutes' | 'cron' | 'session' | 'maxa'
   ref: string
   query?: Record<string, string>
 }
@@ -895,6 +895,7 @@ export interface ProjectFileTarget {
   checkout: string
   path: string
   line?: number
+  endLine?: number
 }
 export interface ProjectFileIndex {
   items: (string | {path: string})[]

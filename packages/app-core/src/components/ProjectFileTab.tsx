@@ -11,6 +11,7 @@ import {
   useProjectAdminServiceReady,
   useProjectFileStore,
 } from '../lib/project-files'
+import { copyMaxaLink } from '../lib/navigate-maxa-link'
 import { useProjectTerminal } from '../lib/project-terminal-state'
 import { useToastStore } from '../lib/toast'
 import { findLeaf } from '../lib/pane-layout'
@@ -120,11 +121,28 @@ export default function ProjectFileTab({ target }: { target: ProjectFileTarget }
     )
   }, [target.path])
 
+  const handleCopyDeepLink = useCallback(() => {
+    copyMaxaLink(
+      {
+        kind: 'file',
+        path: target.path,
+        ...(target.line ? { startLine: target.line, endLine: target.endLine ?? target.line } : {}),
+      },
+      '文件',
+    )
+  }, [target.path, target.line, target.endLine])
+
   const handleOpenInCurrentTree = useCallback(() => {
     if (!tree?.path) return
-    const nextTab = projectTab({ project_id: target.project_id, checkout: tree.path, path: target.path, line: target.line })
+    const nextTab = projectTab({
+      project_id: target.project_id,
+      checkout: tree.path,
+      path: target.path,
+      line: target.line,
+      endLine: target.endLine,
+    })
     void useStore.getState().openNoteInPane(useStore.getState().activePaneId, nextTab)
-  }, [tree?.path, target.project_id, target.path, target.line])
+  }, [tree?.path, target.project_id, target.path, target.line, target.endLine])
 
   const handleOpenRelative = useCallback(
     (relHref: string, line?: number) => {
@@ -295,6 +313,7 @@ export default function ProjectFileTab({ target }: { target: ProjectFileTarget }
                 readOnly={buffer.readonly}
                 lineWrap={lineWrap}
                 highlightLine={target.line}
+                highlightEndLine={target.endLine}
                 onChange={handleChange}
                 onSave={handleSave}
                 ariaLabel={fileName}
@@ -327,6 +346,7 @@ export default function ProjectFileTab({ target }: { target: ProjectFileTarget }
         readOnly={buffer.readonly}
         lineWrap={lineWrap}
         highlightLine={target.line}
+        highlightEndLine={target.endLine}
         onChange={handleChange}
         onSave={handleSave}
         ariaLabel={fileName}
@@ -414,6 +434,9 @@ export default function ProjectFileTab({ target }: { target: ProjectFileTarget }
           )}
           <button type="button" className={btnClass} onClick={handleCopyPath}>
             复制路径
+          </button>
+          <button type="button" data-copy-file-link="" className={btnClass} onClick={handleCopyDeepLink}>
+            复制链接
           </button>
           {downloadUrl && (
             <a className={btnClass} href={downloadUrl} download={fileName}>

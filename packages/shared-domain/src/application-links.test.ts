@@ -19,6 +19,7 @@ describe('application links', () => {
     'mailto:a@b.com',
     'tel:+123',
     'file:///tmp/a.pdf',
+    'maxa://pipeline/combat-v2',
     'zen-asset://a',
     'zen://asset/a',
     'C:\\a.pdf',
@@ -51,6 +52,7 @@ describe('application links', () => {
         'javascript',
         'file',
         'https',
+        'maxa',
         'zen-asset',
         'bad value',
         7

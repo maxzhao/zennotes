@@ -19,7 +19,12 @@ import { resetSummaries, observeNotices } from '../sessions/summary'
 import { navigateWorkspace, webWorkspace } from '../../lib/web-workspace'
 import { captureNavigationContext } from '../../lib/navigation-context'
 import { runWorkspaceTransition } from '../../lib/workspace-transition'
-import { consumePendingWorkspaceJump, peekPendingWorkspaceJump, stashPendingWorkspaceJump } from '../sessions/navigation'
+import {
+  consumePendingWorkspaceJump,
+  peekPendingWorkspaceJump,
+  stashPendingWorkspaceJump,
+  takePendingMaxaLinkJump,
+} from '../sessions/navigation'
 import { useWorkspaceNotices } from '../sessions/desktop'
 import { openDailyReportNote, openNoticeTarget } from '../supervisor/notice-target'
 import {
@@ -1064,10 +1069,14 @@ describe('Batch B (#7 notifications & #1 home dashboard)', () => {
     openDailyReportNote('reports/daily/2026-12-27.md', { dedupKey: 'dk' })
     expect(navigateWorkspace).toHaveBeenCalledWith('/zen/')
     history.replaceState(null, '', '/zen/')
-    const openSpy = vi.spyOn(useStore.getState(), 'openNoteInPane').mockResolvedValue(undefined)
-    const jumpedReport = consumePendingWorkspaceJump()
-    expect(jumpedReport).toMatchObject({ kind: 'note', path: 'reports/daily/2026-12-27.md', dedupKey: 'dk' })
-    expect(openSpy).toHaveBeenCalledWith(expect.any(String), 'reports/daily/2026-12-27.md')
+    const jumpedReport = takePendingMaxaLinkJump()
+    expect(jumpedReport).toMatchObject({
+      dedupKey: 'dk',
+      target: {
+        workspace: { kind: 'current' },
+        payload: { kind: 'note', path: 'reports/daily/2026-12-27.md' },
+      },
+    })
 
     // Major 4: global scope clicking project pipeline & .md minutes stashes jump to project workspace
     Object.assign(webWorkspace, {
@@ -1083,7 +1092,10 @@ describe('Batch B (#7 notifications & #1 home dashboard)', () => {
     )
     expect(navigateWorkspace).toHaveBeenCalledWith('/zen/p/alpha/')
     history.replaceState(null, '', '/zen/p/alpha/')
-    expect(consumePendingWorkspaceJump()).toMatchObject({ kind: 'tab', path: 'ext:pipeline-admin/workbench' })
+    expect(takePendingMaxaLinkJump()?.target).toEqual({
+      workspace: { kind: 'current' },
+      payload: { kind: 'ext', global: false, name: 'pipeline-admin', view: 'workbench', search: '' },
+    })
 
     vi.mocked(navigateWorkspace).mockClear()
     openNoticeTarget(
@@ -1091,7 +1103,10 @@ describe('Batch B (#7 notifications & #1 home dashboard)', () => {
       { projectId: 'p1', data: mockOverview },
     )
     expect(navigateWorkspace).toHaveBeenCalledWith('/zen/p/alpha/')
-    expect(consumePendingWorkspaceJump()).toMatchObject({ kind: 'note', path: 'meetings/review.md' })
+    expect(takePendingMaxaLinkJump()?.target).toEqual({
+      workspace: { kind: 'current' },
+      payload: { kind: 'note', path: 'meetings/review.md' },
+    })
     history.replaceState(null, '', '/')
   })
 

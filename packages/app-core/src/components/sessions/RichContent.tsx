@@ -13,8 +13,15 @@ import { attachInlineDiagramPanZoom } from '../../lib/inline-diagram-pan-zoom'
 import { scanBlocks, type Block } from '../../lib/mdxcn/blocks'
 import { decorate } from '../../lib/mdxcn/decorate'
 import { mountMdxcnPreview } from '../../lib/mdxcn/preview'
+import {
+  formatMaxaLink,
+  isInternalHashRoute,
+  isMaxaLinkScheme,
+  parseMaxaLink,
+} from '@shared/maxa-links'
 import { currentBundleIndex } from '../../bundles'
 import { bundleManifestFromHref } from '../../lib/bundle-links'
+import { describeMaxaLink, navigateMaxaLink } from '../../lib/navigate-maxa-link'
 import { useStore } from '../../store'
 import { MediaViewerModal, UnifiedMediaView, type UnifiedMediaKind } from '../media'
 import { DiagramViewerModal, type ViewerDiagram, type ViewerDiagramKind } from '../DiagramViewerModal'
@@ -565,6 +572,34 @@ export const RichText = memo(function RichText({
         a.setAttribute('tabindex', '0')
         a.classList.add('zn-chat-file-link')
         a.title = tr('sessions.openNoteOrFile0', {0: wikilink})
+      } else if (href && (isMaxaLinkScheme(href) || isInternalHashRoute(href))) {
+        const parsed = parseMaxaLink(href)
+        if (!parsed) {
+          a.setAttribute('data-maxa-invalid', 'true')
+          a.classList.add('zn-chat-maxa-invalid')
+          a.title = getLocale() === 'en-US' ? 'Invalid or restricted Maxa link' : '无效或受限的 Maxa 链接'
+          return
+        }
+        const meta = describeMaxaLink(parsed)
+        const existingText = (a.textContent ?? '').trim()
+        a.setAttribute('data-chat-link-kind', 'maxa')
+        a.setAttribute('data-chat-link-raw', href)
+        a.setAttribute('data-maxa-kind', meta.kind)
+        a.setAttribute('role', 'button')
+        a.setAttribute('tabindex', '0')
+        a.classList.add('zn-chat-file-link', 'zn-chat-maxa-pill')
+        a.title = formatMaxaLink(parsed)
+        const badge = document.createElement('span')
+        badge.className = 'zn-chat-maxa-kind'
+        badge.setAttribute('aria-hidden', 'true')
+        badge.textContent = meta.badge
+        const label = document.createElement('span')
+        label.className = 'zn-chat-maxa-label'
+        label.textContent =
+          !existingText || existingText === href || isMaxaLinkScheme(existingText)
+            ? meta.label
+            : existingText
+        a.replaceChildren(badge, label)
       } else if (href && !/^(?:javascript|vbscript|data|blob|mailto|tel):/i.test(href)) {
         a.setAttribute('data-chat-link-kind', 'href')
         a.setAttribute('data-chat-link-raw', href)
@@ -791,6 +826,13 @@ export const RichText = memo(function RichText({
         notes: useStore.getState().notes,
       })
       if (!action) return
+      if (action.type === 'maxa') {
+        navigateMaxaLink(action.target, {
+          source: 'chat',
+          chatSessionKey: channel.key,
+        })
+        return
+      }
       if (action.type === 'note') {
         void openChatVaultNote(channel.key, action.vaultPath, action.anchor).catch(channel.report)
         return

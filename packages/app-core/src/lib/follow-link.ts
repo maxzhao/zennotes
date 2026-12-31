@@ -1,6 +1,17 @@
+import {
+  isInternalHashRoute,
+  isMaxaLinkScheme,
+  parseMaxaLink,
+} from '@shared/maxa-links'
 import { followServerLink } from './server-links'
 import { followApplicationLink } from './application-link-open'
+import {
+  navigateMaxaLink,
+  shouldBlockNonNoteLink,
+  tryOpenProjectCodeLink,
+} from './navigate-maxa-link'
 import { useStore } from '../store'
+import { useToastStore } from './toast'
 import { createNoteFromLinkNow, offerCreateNoteFromLink } from './create-note-from-link'
 import { externalFileLink, openExternalFileLink } from './external-file-link'
 import { externalUrlForLink, resolveInternalNoteHref, type LineLinkKind } from './internal-links'
@@ -36,7 +47,20 @@ export interface FollowLinkOptions {
   kind?: LineLinkKind
 }
 
+/** Handle `maxa://` URIs and isomorphic internal `#hash` routes before note lookup. */
+export function followMaxaLink(target: string): boolean {
+  if (!isMaxaLinkScheme(target) && !isInternalHashRoute(target)) return false
+  const parsed = parseMaxaLink(target)
+  if (!parsed) {
+    useToastStore.getState().addToast('无法识别或不允许访问的 Maxa 链接', 'error')
+    return true
+  }
+  void navigateMaxaLink(parsed, { source: 'markdown' })
+  return true
+}
+
 export function followLinkTarget(target: string, options: FollowLinkOptions = {}): boolean {
+  if (followMaxaLink(target)) return true
   if (followApplicationLink(target, options.sourcePath)) return true
   const external = externalUrlForLink(target, options.kind ?? 'markdown')
   if (external) {
@@ -71,10 +95,24 @@ export function followLinkTarget(target: string, options: FollowLinkOptions = {}
   // that file in its own tab. Before #757 it fell through to the create offer
   // below and proposed a note named `assets/diagram.png.md`.
   if (openWikilinkAttachment(target)) return true
+  // In a project workspace, scheme-less relative code paths (non-.md with an
+  // extension) open as project files instead of proposing a missing note.
+  if (options.kind !== 'wikilink' && tryOpenProjectCodeLink(target, 'markdown')) return true
   // A link to a file outside the vault (`~/…`, `file://…`, an absolute path):
   // open it with the OS default app instead of treating it as a note. (#424)
   if (externalFileLink(target)) {
     void openExternalFileLink(target)
+    return true
+  }
+  // Never propose creating a `.md` note for forbidden paths or non-Markdown file hrefs.
+  const blocked = shouldBlockNonNoteLink(target, options.kind === 'wikilink')
+  if (blocked) {
+    useToastStore.getState().addToast(
+      blocked.forbidden
+        ? `该路径受限，不允许访问：${blocked.path}`
+        : `未找到文件或当前工作区不支持打开：${blocked.path}`,
+      blocked.forbidden ? 'error' : 'info',
+    )
     return true
   }
   // Dead link — don't leave it a silent dead end. Offer to create the note (with

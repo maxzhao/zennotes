@@ -1,11 +1,13 @@
 import { t as tr } from '@shared/i18n'
 import { defineToolkit } from '@assistant-ui/react'
 import type { ClientCall, WebAsset } from '@zennotes/bridge-contract/web-chat'
+import { formatMaxaLink, parseMaxaLink } from '@shared/maxa-links'
 import { validateVaultRelativePath } from '@shared/vault-relocation'
 import { APPROVALS_TAB_PATH } from '@shared/workspace-tools'
 import { chatTabPath } from '@shared/web-chat'
 import { allLeaves, findLeaf } from '../../lib/pane-layout'
 import { bundleManifestFromHref, redirectBundleTab } from '../../lib/bundle-links'
+import { navigateMaxaLink } from '../../lib/navigate-maxa-link'
 import { useStore } from '../../store'
 
 type Args = ClientCall['args']
@@ -83,6 +85,14 @@ export function clientActions(
       }
     }),
     web_ui_navigate: action(async (args) => {
+      if (args.target === 'maxa') {
+        const rawUri = typeof args.uri === 'string' ? args.uri.trim() : ''
+        const parsed = parseMaxaLink(rawUri)
+        if (!parsed) throw Error('Invalid or forbidden maxa:// URI')
+        const res = navigateMaxaLink(parsed, { source: 'chat', chatSessionKey: key })
+        if (!res.ok) throw Error(`Could not open maxa link (${res.reason ?? 'failed'})`)
+        return { opened: formatMaxaLink(parsed), ...(res.reason ? { reason: res.reason } : {}) }
+      }
       if (args.target === 'approvals') {
         const state = useStore.getState()
         await state.openNoteInPane(state.activePaneId, APPROVALS_TAB_PATH)

@@ -21,6 +21,24 @@ const state = vi.hoisted(() => ({
 const openWikilinkTarget = vi.hoisted(() => vi.fn(() => new Promise<void>(() => undefined)))
 const offerCreateNoteFromLink = vi.hoisted(() => vi.fn())
 const createNoteFromLinkNow = vi.hoisted(() => vi.fn())
+const navigateMaxaLink = vi.hoisted(() => vi.fn(() => ({ ok: true })))
+const tryOpenProjectCodeLink = vi.hoisted(() => vi.fn(() => false))
+const shouldBlockNonNoteLink = vi.hoisted(() =>
+  vi.fn((raw: string, onlyForbidden = false) => {
+    const bare = raw.split('#')[0]?.split('?')[0]?.replace(/^\.\//, '') ?? ''
+    if (!bare || /^[a-z]+:/i.test(bare) || bare.startsWith('#') || bare.startsWith('/')) return null
+    const parts = bare.split('/')
+    const forbidden = parts.some((p) => p === '..') || parts[0] === '.git' || parts[0] === '.maxa'
+    if (forbidden) return { path: bare, forbidden: true }
+    if (onlyForbidden) return null
+    const base = parts.at(-1) ?? ''
+    const dot = base.lastIndexOf('.')
+    if (dot <= 0) return null
+    const ext = base.slice(dot + 1).toLowerCase()
+    if (ext === 'md' || ext === 'markdown') return null
+    return { path: bare, forbidden: false }
+  }),
+)
 
 vi.mock('../store', () => ({
   useStore: { getState: () => state }
@@ -34,7 +52,14 @@ vi.mock('./wikilink-navigation', () => ({
 
 vi.mock('./create-note-from-link', () => ({ offerCreateNoteFromLink, createNoteFromLinkNow }))
 
+vi.mock('./navigate-maxa-link', () => ({
+  navigateMaxaLink,
+  tryOpenProjectCodeLink,
+  shouldBlockNonNoteLink,
+}))
+
 const { followLinkTarget } = await import('./follow-link')
+const { followServerLink } = await import('./server-links')
 const { useToastStore } = await import('./toast')
 
 describe('followLinkTarget: same-note anchors (#601)', () => {
@@ -178,5 +203,84 @@ describe('application links (#764)', () => {
     followLinkTarget('zotero://open-pdf/item')
     await vi.waitFor(() => expect(useToastStore.getState().toasts[0]?.message).toContain('Check that its application is installed'))
     expect(offerCreateNoteFromLink).not.toHaveBeenCalled()
+  })
+})
+
+describe('maxa:// links, internal hash routes, and project code links', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useToastStore.setState({ toasts: [] })
+  })
+
+  it('routes valid maxa:// and #hash links to navigateMaxaLink without prompting to create a note', () => {
+    expect(followLinkTarget('maxa://pipeline/combat-v2?phase=p2')).toBe(true)
+    expect(navigateMaxaLink).toHaveBeenCalledWith(
+      {
+        workspace: { kind: 'current' },
+        payload: { kind: 'ext', global: false, name: 'pipeline-admin', view: 'workbench', search: '?slug=combat-v2&phase=p2' },
+      },
+      { source: 'markdown' },
+    )
+    expect(followLinkTarget('#approvals?tab=unread')).toBe(true)
+    expect(navigateMaxaLink).toHaveBeenCalledWith(
+      {
+        workspace: { kind: 'current' },
+        payload: { kind: 'approvals', tab: 'unread' },
+      },
+      { source: 'markdown' },
+    )
+    expect(offerCreateNoteFromLink).not.toHaveBeenCalled()
+    expect(createNoteFromLinkNow).not.toHaveBeenCalled()
+  })
+
+  it('blocks invalid maxa:// links with a toast and never offers to create a note', () => {
+    expect(followLinkTarget('maxa://file/../secret.ts', { createWithoutAsking: true })).toBe(true)
+    expect(navigateMaxaLink).not.toHaveBeenCalled()
+    expect(offerCreateNoteFromLink).not.toHaveBeenCalled()
+    expect(createNoteFromLinkNow).not.toHaveBeenCalled()
+    expect(useToastStore.getState().toasts[0]?.type).toBe('error')
+  })
+
+  it('opens scheme-less project code paths and never prompts to create a .md note for non-.md files', () => {
+    tryOpenProjectCodeLink.mockReturnValueOnce(true)
+    expect(followLinkTarget('lua/maxa/init.lua#L10-L20')).toBe(true)
+    expect(tryOpenProjectCodeLink).toHaveBeenCalledWith('lua/maxa/init.lua#L10-L20', 'markdown')
+    expect(offerCreateNoteFromLink).not.toHaveBeenCalled()
+
+    tryOpenProjectCodeLink.mockReturnValueOnce(false)
+    expect(followLinkTarget('src/missing.ts')).toBe(true)
+    expect(offerCreateNoteFromLink).not.toHaveBeenCalled()
+    expect(useToastStore.getState().toasts[0]?.type).toBe('info')
+  })
+
+  it.each([
+    ['.git/config', 'markdown'],
+    ['.maxa/tmp/a.json', 'markdown'],
+    ['../secret.ts', 'markdown'],
+    ['../escape.md', 'wikilink'],
+  ] as const)('blocks forbidden relative path %s (%s) without offering or creating a note', (href, kind) => {
+    useToastStore.setState({ toasts: [] })
+    expect(followLinkTarget(href, { kind, createWithoutAsking: true })).toBe(true)
+    expect(offerCreateNoteFromLink).not.toHaveBeenCalled()
+    expect(createNoteFromLinkNow).not.toHaveBeenCalled()
+    expect(useToastStore.getState().toasts[0]?.type).toBe('error')
+  })
+
+  it('handles unsaved draft code and forbidden links before throwing not-indexed error in followServerLink', async () => {
+    const getLinks = vi.fn(async () => [])
+    Object.defineProperty(window, 'zen', { configurable: true, value: { getLinks } })
+
+    useToastStore.setState({ toasts: [] })
+    tryOpenProjectCodeLink.mockReturnValueOnce(true)
+    await followServerLink('lua/maxa/init.lua#L10-L20', 'inbox/Current.md', 'markdown')
+    expect(tryOpenProjectCodeLink).toHaveBeenCalledWith('lua/maxa/init.lua#L10-L20', 'markdown')
+    expect(useToastStore.getState().toasts).toEqual([])
+
+    for (const bad of ['.git/config', '../outside.md']) {
+      useToastStore.setState({ toasts: [] })
+      await followServerLink(bad, 'inbox/Current.md', 'markdown')
+      expect(useToastStore.getState().toasts[0]?.type).toBe('error')
+      expect(useToastStore.getState().toasts[0]?.message).toContain('受限')
+    }
   })
 })

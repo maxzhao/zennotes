@@ -112,7 +112,7 @@ export function tryRunCodeEditorSave(cm?: unknown): boolean {
   return true
 }
 
-const setHighlightLine = StateEffect.define<number | null>()
+const setHighlightRange = StateEffect.define<{ start: number; end: number } | null>()
 
 const highlightLineDeco = Decoration.line({ class: 'bg-accent/12' })
 
@@ -122,12 +122,17 @@ const highlightLineField = StateField.define<DecorationSet>({
   },
   update(decos, tr) {
     for (const effect of tr.effects) {
-      if (effect.is(setHighlightLine)) {
-        if (!effect.value || effect.value < 1 || effect.value > tr.state.doc.lines) {
+      if (effect.is(setHighlightRange)) {
+        if (!effect.value || effect.value.start < 1 || effect.value.start > tr.state.doc.lines) {
           return Decoration.none
         }
-        const line = tr.state.doc.line(effect.value)
-        return Decoration.set([highlightLineDeco.range(line.from)])
+        const start = effect.value.start
+        const end = Math.min(Math.max(effect.value.end, start), tr.state.doc.lines)
+        const ranges = []
+        for (let ln = start; ln <= end; ln++) {
+          ranges.push(highlightLineDeco.range(tr.state.doc.line(ln).from))
+        }
+        return Decoration.set(ranges)
       }
     }
     return decos.map(tr.changes)
@@ -141,6 +146,7 @@ export interface CodeEditorCoreProps {
   readOnly?: boolean
   lineWrap?: boolean
   highlightLine?: number
+  highlightEndLine?: number
   onChange?: (value: string) => void
   onSave?: () => void
   className?: string
@@ -153,6 +159,7 @@ export function CodeEditorCore({
   readOnly = false,
   lineWrap,
   highlightLine,
+  highlightEndLine,
   onChange,
   onSave,
   className = '',
@@ -340,23 +347,31 @@ export function CodeEditorCore({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [readOnly, vimMode, effectiveWrap, editorFontSize, editorLineHeight, editorTabSize])
 
-  // Scroll to and highlight requested ?line=N.
+  // Scroll to, highlight, and select requested ?line=N[-M].
   useEffect(() => {
     const view = viewRef.current
     if (!view) return
     if (!highlightLine || highlightLine < 1 || highlightLine > view.state.doc.lines) {
-      view.dispatch({ effects: setHighlightLine.of(null) })
+      view.dispatch({ effects: setHighlightRange.of(null) })
       return
     }
-    const line = view.state.doc.line(highlightLine)
+    const end =
+      highlightEndLine && highlightEndLine > highlightLine
+        ? Math.min(highlightEndLine, view.state.doc.lines)
+        : highlightLine
+    const startLineObj = view.state.doc.line(highlightLine)
+    const endLineObj = view.state.doc.line(end)
     view.dispatch({
       effects: [
-        setHighlightLine.of(highlightLine),
-        EditorView.scrollIntoView(line.from, { y: 'center' }),
+        setHighlightRange.of({ start: highlightLine, end }),
+        EditorView.scrollIntoView(startLineObj.from, { y: 'center' }),
       ],
-      selection: { anchor: line.from },
+      selection:
+        end > highlightLine
+          ? { anchor: startLineObj.from, head: endLineObj.to }
+          : { anchor: startLineObj.from },
     })
-  }, [highlightLine, value, path])
+  }, [highlightLine, highlightEndLine, value, path])
 
   return (
     <div

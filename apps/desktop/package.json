@@ -189,7 +189,8 @@
       {
         "name": "ZenNotes Links",
         "schemes": [
-          "zennotes"
+          "zennotes",
+          "maxa"
         ]
       }
     ],

@@ -11,10 +11,14 @@ import {
   consumePendingWorkspaceJump,
   openApprovals,
   openChatTab,
+  peekPendingMaxaLinkJump,
   peekPendingWorkspaceJump,
+  takePendingMaxaLinkJump,
 } from './navigation'
+import { isMaxaExtensionHostLoaded, navigateMaxaLink } from '../../lib/navigate-maxa-link'
+import { useExtensions } from '../ExtensionHost'
 import { askKey, markSeen, useSummaries, observeNotices, resetSummaries, useSettled } from './summary'
-import { markDailyReportReadIfNeeded } from '../supervisor/feed'
+import { currentSupervisor, markDailyReportReadIfNeeded, subscribeSupervisor } from '../supervisor/feed'
 
 const preference = 'zen:desktop-notifications'
 export const TAB_STATUS_PREF = 'zen:tab-status-enabled'
@@ -521,6 +525,37 @@ export function useWorkspaceNotices() {
       }
       return true
     }
+    const isMaxaJumpReady = (
+      state: ReturnType<typeof useStore.getState>,
+      payload: NonNullable<ReturnType<typeof peekPendingMaxaLinkJump>>['target']['payload'],
+    ) => {
+      if (!isWorkspaceReadyForJump(state, payload.kind === 'note' ? 'note' : 'tab')) return false
+      const isWeb = window.zen?.getAppInfo?.().runtime === 'web'
+      const needsExtensions =
+        payload.kind === 'ext' ||
+        payload.kind === 'git_commit' ||
+        (payload.kind === 'file' && !!payload.reveal)
+      if (isWeb && needsExtensions && !isMaxaExtensionHostLoaded()) {
+        return false
+      }
+      if (payload.kind === 'file' || payload.kind === 'git_diff') {
+        const sup = currentSupervisor()
+        if (!sup.global && !sup.overview) return false
+      }
+      return true
+    }
+    const tryConsumeMaxaLinkJump = () => {
+      const pending = peekPendingMaxaLinkJump()
+      if (!pending) return
+      if (!isMaxaJumpReady(useStore.getState(), pending.target.payload)) return
+      const jumped = takePendingMaxaLinkJump()
+      if (!jumped) return
+      navigateMaxaLink(jumped.target, {
+        source: 'pending',
+        dedupKey: jumped.dedupKey,
+        markReportRead: jumped.target.payload.kind === 'note' && !!jumped.dedupKey,
+      })
+    }
     const tryConsumeWorkspaceJump = () => {
       const pending = peekPendingWorkspaceJump()
       if (!pending) return
@@ -535,6 +570,7 @@ export function useWorkspaceNotices() {
       const noteReady = isWorkspaceReadyForJump(s, 'note')
       if ((tabReady && !prevTabReady) || (noteReady && !prevNoteReady)) {
         tryConsumeWorkspaceJump()
+        tryConsumeMaxaLinkJump()
       }
       prevTabReady = tabReady
       prevNoteReady = noteReady
@@ -545,14 +581,21 @@ export function useWorkspaceNotices() {
       )
         update()
     })
+    const stopExt = useExtensions.subscribe((s, prev) => {
+      if (s.loaded && !prev.loaded) tryConsumeMaxaLinkJump()
+    })
+    const stopSup = subscribeSupervisor(() => tryConsumeMaxaLinkJump())
     consumePendingSessionJump()
     tryConsumeWorkspaceJump()
+    tryConsumeMaxaLinkJump()
     update()
     window.addEventListener('focus', update)
     document.addEventListener('visibilitychange', update)
     window.addEventListener('zn:workspace-logout', logout)
     return () => {
       unsubscribe()
+      stopExt()
+      stopSup()
       stop()
       stopLayout()
       stopSummaries()

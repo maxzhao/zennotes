@@ -4,6 +4,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import hljs from 'highlight.js'
 import { request } from '../supervisor/feed'
 import { openExternalFileLink } from '../../lib/external-file-link'
+import { isForbiddenProjectPath } from '@shared/workbench'
+import { copyMaxaLink } from '../../lib/navigate-maxa-link'
 import { useProjectAdminServiceReady } from '../../lib/project-files'
 import { openChatFileInTab, resolveChatFileTabTarget } from './file-links'
 import type { SessionChannel } from './channel'
@@ -243,6 +245,25 @@ export function CodeFileDrawer({
             >
               {copied === 'path' ? tr('sessions.copied') : tr('sessions.copyPath')}
             </button>
+            {target.kind === 'code' && !isForbiddenProjectPath(target.path) && (
+              <button
+                type="button"
+                data-copy-code-link=""
+                className="zn-chat-header-btn"
+                onClick={() =>
+                  copyMaxaLink(
+                    {
+                      kind: 'file',
+                      path: target.path,
+                      ...(target.startLine ? { startLine: target.startLine, endLine: target.endLine ?? target.startLine } : {}),
+                    },
+                    '文件',
+                  )
+                }
+              >
+                {getLocale() === 'en-US' ? 'Copy link' : '复制链接'}
+              </button>
+            )}
             {payload && (
               <button
                 type="button"

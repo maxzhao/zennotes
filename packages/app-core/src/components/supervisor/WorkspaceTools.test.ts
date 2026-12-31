@@ -2941,9 +2941,10 @@ it('enables create button immediately when ThreadForm opens from a global pendin
 })
 
 it('opens the linked session and sets a jump target from a pending approval card in Notifications', async () => {
-  const { useSessionJumpTarget, clearSessionJumpTarget, consumePendingSessionJump } = await import(
+  const { useSessionJumpTarget, clearSessionJumpTarget, takePendingMaxaLinkJump } = await import(
     '../sessions/navigation'
   )
+  const { navigateMaxaLink } = await import('../../lib/navigate-maxa-link')
   const open = vi.spyOn(useStore.getState(), 'openNoteInPane').mockResolvedValue(undefined)
   useSessionJumpTarget.setState({ target: null })
   data.needs_you = [
@@ -3006,28 +3007,31 @@ it('opens the linked session and sets a jump target from a pending approval card
     crossBtn!.click()
   })
   expect(navigateWorkspace).toHaveBeenCalledWith(webWorkspace.globalURL)
-  const saved = sessionStorage.getItem('zen:pending-session-jump:v1')
+  const saved = sessionStorage.getItem('zen:pending-maxa-link-jump:v1')
   expect(saved).toBeTruthy()
   expect(JSON.parse(saved!)).toMatchObject({
-    sessionKey: 'web:global:sess-g',
-    messageId: 'msg-g-9',
-    requestId: 'worker_ask:jump-global',
+    uri: 'maxa://chat/web%3Aglobal%3Asess-g?msg=msg-g-9&req=worker_ask%3Ajump-global',
     destinationPath: new URL(webWorkspace.globalURL, location.origin).pathname,
   })
 
   // Landing on the destination workspace consumes the stashed jump target.
   open.mockClear()
   const prevPath = location.pathname
+  const prevScope = webWorkspace.scope
+  Object.assign(webWorkspace, { scope: 'global' })
   history.replaceState(null, '', new URL(webWorkspace.globalURL, location.origin).pathname)
   try {
-    expect(consumePendingSessionJump()).toBe(true)
+    const jumped = takePendingMaxaLinkJump()
+    expect(jumped).not.toBeNull()
+    navigateMaxaLink(jumped!.target, { source: 'pending', dedupKey: jumped!.dedupKey })
     expect(useSessionJumpTarget.getState().target).toMatchObject({
       sessionKey: 'web:global:sess-g',
       messageId: 'msg-g-9',
       requestId: 'worker_ask:jump-global',
     })
-    expect(sessionStorage.getItem('zen:pending-session-jump:v1')).toBeNull()
+    expect(sessionStorage.getItem('zen:pending-maxa-link-jump:v1')).toBeNull()
   } finally {
+    Object.assign(webWorkspace, { scope: prevScope })
     history.replaceState(null, '', prevPath)
     const remaining = useSessionJumpTarget.getState().target
     if (remaining) clearSessionJumpTarget(remaining.nonce)

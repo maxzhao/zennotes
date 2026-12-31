@@ -14,6 +14,7 @@ import {
 import { useStore } from '../../store'
 import { resolveWeekStartDay } from '../../lib/week-start'
 import { webWorkspace, navigateWorkspace } from '../../lib/web-workspace'
+import { clearScheduleJumpTarget, useScheduleJumpTarget } from '../sessions/navigation'
 import { ChevronLeftIcon, ChevronRightIcon } from '../icons'
 import { ScheduleCalendar, calendarRange, type CalendarActions } from './ScheduleCalendar'
 import { EventForm } from './EventForm'
@@ -77,6 +78,17 @@ function CalendarView() {
   const weekStart = resolveWeekStartDay(weekStartPref)
   const today = isoDateLocal(new Date())
   const anchor = view.anchor || today
+  const jumpTarget = useScheduleJumpTarget((s) => s.target)
+
+  useEffect(() => {
+    if (!jumpTarget) return
+    if (jumpTarget.date) {
+      setView((cur) => ({ ...cur, anchor: jumpTarget.date! }))
+    }
+    if (!jumpTarget.booking) {
+      clearScheduleJumpTarget(jumpTarget.nonce)
+    }
+  }, [jumpTarget])
 
   useEffect(() => {
     try {

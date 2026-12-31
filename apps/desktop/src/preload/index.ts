@@ -717,6 +717,11 @@ const api: ZenBridge = {
     ipcRenderer.on(IPC.APP_OPEN_NOTE_REQUESTED, listener)
     return () => ipcRenderer.removeListener(IPC.APP_OPEN_NOTE_REQUESTED, listener)
   },
+  onMaxaLinkRequested: (cb: (uri: string) => void): (() => void) => {
+    const listener = (_: unknown, uri: string): void => cb(uri)
+    ipcRenderer.on(IPC.APP_MAXA_LINK_REQUESTED, listener)
+    return () => ipcRenderer.removeListener(IPC.APP_MAXA_LINK_REQUESTED, listener)
+  },
   onFrameEscape: (cb: () => void): (() => void) => {
     const listener = (): void => cb()
     ipcRenderer.on(IPC.APP_FRAME_ESCAPE, listener)

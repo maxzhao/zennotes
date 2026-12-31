@@ -16,6 +16,7 @@ import { ContextMenu } from '../ContextMenu'
 import { CloseIcon } from '../icons'
 import { Glyph } from '../supervisor/Glyph'
 import { HoverCard, HoverCardContent } from '../ui/HoverCard'
+import { copyMaxaLink } from '../../lib/navigate-maxa-link'
 import { resolveSessionCopyPayload, sessionIdMenuItem } from './session-id'
 import { resolveSessionWorktreeBadge } from '@shared/web-chat'
 import { useSupervisor } from '../supervisor/feed'
@@ -155,7 +156,15 @@ function SideFallbackHeader({ controls }: { controls: SideHeaderControls }) {
         <ContextMenu
           x={headerMenu.x}
           y={headerMenu.y}
-          items={[sessionIdMenuItem(resolveSessionCopyPayload(controls.sessionKey))]}
+          items={[
+            {
+              label: isEn ? 'Copy deep link' : '复制会话深链',
+              onSelect: () => {
+                copyMaxaLink({ kind: 'chat', sessionKey: controls.sessionKey }, '会话')
+              },
+            },
+            sessionIdMenuItem(resolveSessionCopyPayload(controls.sessionKey)),
+          ]}
           onClose={() => setHeaderMenu(undefined)}
         />
       )}
