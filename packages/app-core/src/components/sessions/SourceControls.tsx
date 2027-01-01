@@ -88,9 +88,13 @@ export function resolveSourceMeta(s: Partial<WebSession>): ResolvedSource {
   const topicTitle = asText(ext.topic_title) || asText(ext.topic_name) || asText(flatExt.topic_title)
   const sourceSaveId = asText(origin?.source_save_id) || asText(ext.derived_from_save_id) || asText(flatExt.derived_from_save_id)
   const direction = asText(origin?.direction)
-  const sourceSessionKey =
+  const rawDerivedSessionKey =
     asText(ext.derived_from_session_key) ||
-    asText(flatExt.derived_from_session_key) ||
+    asText(flatExt.derived_from_session_key)
+  const sourceSessionKey =
+    (rawDerivedSessionKey?.startsWith('mandate:') && sourceSaveId
+      ? `nvim:${sourceSaveId}`
+      : rawDerivedSessionKey) ||
     (asText(flatExt.forked_from)?.includes(':') ? asText(flatExt.forked_from) : undefined) ||
     (direction === 'call_meeting' && sourceSaveId ? `nvim:${sourceSaveId}` : undefined)
   const sourceTitle = asText(origin?.source_title)

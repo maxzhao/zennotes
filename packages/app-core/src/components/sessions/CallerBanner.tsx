@@ -1,6 +1,6 @@
 import { useStore } from 'zustand'
 import { getLocale } from '@shared/i18n'
-import { resolveCallerParentKey } from '@shared/web-chat'
+import { resolveNavigableCallerParentKey } from '@shared/web-chat'
 import type { CallerState, SessionOriginInfo, WebSession } from '@zennotes/bridge-contract/web-chat'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
 import { useSupervisor } from '../supervisor/feed'
@@ -45,7 +45,7 @@ export function resolveCallerBannerMeta(
   if (!session) return null
   const direction = asText(session.origin?.direction)
   const ext = session.external_ref
-  const parentSessionKey = resolveCallerParentKey(session)
+  const parentSessionKey = resolveNavigableCallerParentKey(session)
   const explicitCallerState = liveCallerState ?? resolveCallerState(ext)
   const isCallMeeting =
     direction === 'call_meeting' ||

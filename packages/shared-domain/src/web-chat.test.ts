@@ -8,6 +8,7 @@ import {
   nextOccupancy,
   nextOccupyingSessions,
   resolveCallerParentKey,
+  resolveNavigableCallerParentKey,
 } from './web-chat'
 
 const active: SessionRuntime = {
@@ -255,6 +256,42 @@ it('treats waiting parent chat and its call_meeting chain as one conversation wh
   // resolveCallerParentKey prefers derived_from_session_key, falls back to call_meeting source_save_id.
   expect(resolveCallerParentKey(child)).toBe('nvim:parent-1')
   expect(resolveCallerParentKey(childFromOriginOnly)).toBe('nvim:parent-1')
+  expect(resolveNavigableCallerParentKey(child)).toBe('nvim:parent-1')
+
+  // Pipeline mandate parent keeps mandate: for occupancy matching, while navigation prefers nvim:<source_save_id>.
+  const pipelineChild = {
+    session_key: 'nvim:pipe-child-1',
+    origin: {
+      kind: 'pipeline' as const,
+      direction: 'call_meeting',
+      source_save_id: '20270101_154922_995_000002_2qgxhv',
+      external_ref: {
+        derived_from_session_key: 'mandate:mnd_51d8b708896e4501b2336cd8c727cf88',
+        caller_state: 'waiting' as const,
+      },
+    },
+    external_ref: {
+      derived_from_session_key: 'mandate:mnd_51d8b708896e4501b2336cd8c727cf88',
+      caller_state: 'waiting' as const,
+    },
+  }
+  const pipelineOcc = {
+    session_key: 'mandate:mnd_51d8b708896e4501b2336cd8c727cf88',
+    title: 'pipeline:demo',
+    origin_kind: 'pipeline' as const,
+    execution_state: 'running' as const,
+    waiting_for: 'child_meeting' as const,
+    waiting_child_session_key: 'nvim:pipe-child-1',
+  }
+  expect(resolveCallerParentKey(pipelineChild)).toBe('mandate:mnd_51d8b708896e4501b2336cd8c727cf88')
+  expect(isSameCallMeetingConversation(pipelineChild, pipelineOcc)).toBe(true)
+  expect(resolveNavigableCallerParentKey(pipelineChild)).toBe('nvim:20270101_154922_995_000002_2qgxhv')
+  expect(
+    resolveNavigableCallerParentKey({
+      ...pipelineChild,
+      external_ref: {},
+    }),
+  ).toBe('nvim:20270101_154922_995_000002_2qgxhv')
 
   // Waiting parent + matching child are exempt.
   expect(isSameCallMeetingConversation(child, parentOcc)).toBe(true)

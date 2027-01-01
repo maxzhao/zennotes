@@ -1158,3 +1158,57 @@ it('renders CallerBanner above ComposerDock inside SessionTab for a called meeti
     act(() => root.unmount())
   }
 })
+
+it('navigates from pipeline-called meeting CallerBanner and SourceControls to nvim:<source_save_id> instead of mandate:', async () => {
+  const openChatAtSpy = vi.spyOn(navigation, 'openChatSessionAt').mockImplementation(() => {})
+  vi.spyOn(feed, 'useSupervisor').mockReturnValue({
+    global: false,
+    base: '/zen/p/alpha/api/maxa/supervisor/v1',
+    overview: { fleet: [], needs_you: [] } as unknown as SupervisorOverview,
+  })
+  const pipelineChild = makeSession({
+    session_key: 'nvim:20270101_162639_581_000004_j7lcm7',
+    session_mode: 'meeting',
+    is_group: true,
+    execution_state: 'idle',
+    origin_kind: 'pipeline',
+    origin: {
+      kind: 'pipeline',
+      direction: 'call_meeting',
+      pipeline_slug: 'skybreak-zero-product-launch',
+      source_save_id: '20270101_154922_995_000002_2qgxhv',
+      source_title: 'pipeline:skybreak-zero-product-launch (human_feedback)',
+      external_ref: {
+        derived_from_session_key: 'mandate:mnd_51d8b708896e4501b2336cd8c727cf88',
+        caller_state: 'delivered',
+      },
+    },
+    external_ref: {
+      derived_from_session_key: 'mandate:mnd_51d8b708896e4501b2336cd8c727cf88',
+      caller_state: 'delivered',
+    },
+  })
+
+  // SourceControls resolves to the navigable nvim:<source_save_id> key.
+  const srcMeta = resolveSourceMeta(pipelineChild)
+  expect(srcMeta.sourceSessionKey).toBe('nvim:20270101_154922_995_000002_2qgxhv')
+
+  // CallerBanner "返回父单聊查看" opens nvim:<source_save_id> rather than mandate:...
+  const ch = new SessionChannel(pipelineChild.session_key, '/api')
+  ch.state.setState({ network: 'online', running: false, callerState: 'delivered', session: pipelineChild })
+  const root = createRoot(host)
+  try {
+    await act(async () => {
+      root.render(createElement(CallerBanner, { channel: ch }))
+    })
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-caller-return]')!.click()
+    })
+    expect(openChatAtSpy).toHaveBeenCalledWith('nvim:20270101_154922_995_000002_2qgxhv', {
+      title: 'pipeline:skybreak-zero-product-launch (human_feedback)',
+    })
+  } finally {
+    act(() => root.unmount())
+    ch.dispose()
+  }
+})

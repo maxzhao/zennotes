@@ -115,11 +115,39 @@ export function resolveCallerParentKey(
   if (!session) return undefined
   const direction = asTrimmedText(session.origin?.direction)
   const ext = session.external_ref
-  const derivedKey = asTrimmedText(ext?.derived_from_session_key)
+  const originExt = session.origin?.external_ref as WebSession['external_ref']
+  const derivedKey =
+    asTrimmedText(ext?.derived_from_session_key) ||
+    asTrimmedText(originExt?.derived_from_session_key)
   if (derivedKey) return derivedKey
   const sourceSaveId =
     asTrimmedText(session.origin?.source_save_id) ||
-    asTrimmedText(ext?.derived_from_save_id)
+    asTrimmedText(ext?.derived_from_save_id) ||
+    asTrimmedText(originExt?.derived_from_save_id)
+  if (direction === 'call_meeting' && sourceSaveId) return `nvim:${sourceSaveId}`
+  return undefined
+}
+
+export function resolveNavigableCallerParentKey(
+  session?: Partial<Pick<WebSession, 'origin' | 'external_ref'>> | null,
+): string | undefined {
+  if (!session) return undefined
+  const direction = asTrimmedText(session.origin?.direction)
+  const ext = session.external_ref
+  const originExt = session.origin?.external_ref as WebSession['external_ref']
+  const derivedKey =
+    asTrimmedText(ext?.derived_from_session_key) ||
+    asTrimmedText(originExt?.derived_from_session_key)
+  const sourceSaveId =
+    asTrimmedText(session.origin?.source_save_id) ||
+    asTrimmedText(ext?.derived_from_save_id) ||
+    asTrimmedText(originExt?.derived_from_save_id)
+  if (derivedKey) {
+    if (derivedKey.startsWith('mandate:') && sourceSaveId) {
+      return `nvim:${sourceSaveId}`
+    }
+    return derivedKey
+  }
   if (direction === 'call_meeting' && sourceSaveId) return `nvim:${sourceSaveId}`
   return undefined
 }
