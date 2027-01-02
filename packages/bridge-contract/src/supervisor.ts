@@ -404,8 +404,80 @@ export interface SupervisorOverview {
     monthly_soft_cap_usd: number
     daily_tokens: number
     budget_exceeded: boolean
+    active_provider?: string
+    active_model?: string
+    active_zdr?: boolean
+    circuit_breaker?: DecisionCircuitBreaker
   }
   store_quarantined: boolean
+}
+
+export interface DecisionCircuitBreaker {
+  state: string
+  blocking: boolean
+  reason: string | null
+  status_code: number | null
+  cooldown_until: string | null
+  cooldown_remaining_s: number
+  consecutive_transient_failures: number
+  requests_last_60s: number
+  max_requests_per_minute: number
+  key_fingerprint?: string | null
+}
+export interface DecisionModelOption {
+  id: string
+  label: string
+  default: boolean
+  zdr_verified: boolean
+  price_input_per_1m_usd: number | null
+}
+export interface DecisionProviderOption {
+  id: string
+  label: string
+  key_configured: boolean
+  key_env_name: string
+  supports_zdr: boolean
+  models: DecisionModelOption[]
+}
+export interface DecisionSettingsActive {
+  provider: string
+  model: string
+  zdr: boolean
+  key_configured: boolean
+  endpoint_host: string | null
+  updated_at: string | null
+}
+export interface DecisionSettingsEnvDefault {
+  provider: string
+  model: string
+  zdr: boolean
+}
+export interface DecisionSettings {
+  source: 'kv' | 'env'
+  active: DecisionSettingsActive
+  env_default: DecisionSettingsEnvDefault
+  providers: DecisionProviderOption[]
+  circuit_breaker: DecisionCircuitBreaker
+}
+export type DecisionSettingsUpdate =
+  | { provider: string; model?: string; zdr?: boolean }
+  | { reset_to_env: true }
+export interface DecisionSettingsUpdateResponse extends DecisionSettings {
+  ok: true
+  reloaded: boolean
+  breaker_reset: boolean
+}
+export interface DecisionProbeResult {
+  ok: boolean
+  provider: string
+  model: string
+  resolved_model?: string | null
+  latency_ms?: number | null
+  input_tokens?: number | null
+  cost_micro_usd?: number | null
+  status_code?: number | null
+  reason?: string | null
+  circuit_breaker: DecisionCircuitBreaker
 }
 
 export interface MemoryDocument {
@@ -817,6 +889,10 @@ export function supervisorClient(
       post<QuotaRefreshResponse>(base + '/quota/refresh', body ?? {}),
     updateChannelSettings: (body: ChannelSettingsUpdate) =>
       change<ChannelSettingsResponse>(`${base}/channels/settings`, 'PUT', body),
+    getDecisionSettings: () => request<DecisionSettings>(base + '/decisions/settings'),
+    updateDecisionSettings: (body: DecisionSettingsUpdate) =>
+      change<DecisionSettingsUpdateResponse>(base + '/decisions/settings', 'PUT', body),
+    probeDecisionSettings: () => post<DecisionProbeResult>(base + '/decisions/settings/probe', {}),
     tags: (project_id?: string, enabled?: boolean) => {
       const query = new URLSearchParams()
       if (project_id) query.set('project_id', project_id)

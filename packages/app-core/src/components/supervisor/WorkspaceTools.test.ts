@@ -30,7 +30,7 @@ import {
 } from '../sessions/navigation'
 import {ServiceScope} from './ServiceScope'
 import {Approvals} from './Approvals'
-import {Channels,Storage,DecisionAudit,Access,ProjectRouting} from './Settings'
+import {Channels,DecisionModelPanel,Storage,DecisionAudit,Access,ProjectRouting} from './Settings'
 import {MemoryPanel,MemoryStatus} from './MemoryPanel'
 import {RadarPanel} from './RadarPanel'
 import {Sources} from './Sources'
@@ -3040,5 +3040,298 @@ it('opens the linked session and sets a jump target from a pending approval card
     history.replaceState(null, '', prevPath + prevHash)
     const remaining = useSessionJumpTarget.getState().target
     if (remaining) clearSessionJumpTarget(remaining.nonce)
+  }
+})
+
+it('renders DecisionModelPanel provider/model linkage, disables missing-key providers, saves live, resets, and probes', async () => {
+  const hostBase = webWorkspace.hostApiBase + '/maxa/supervisor/v1'
+  const closedBreaker = {
+    state: 'closed',
+    blocking: false,
+    reason: null as string | null,
+    status_code: null as number | null,
+    cooldown_until: null as string | null,
+    cooldown_remaining_s: 0,
+    consecutive_transient_failures: 0,
+    requests_last_60s: 1,
+    max_requests_per_minute: 30,
+  }
+  const providers = [
+    {
+      id: 'gemini',
+      label: 'Google Gemini Direct',
+      key_configured: true,
+      key_env_name: 'GEMINI_API_KEY',
+      supports_zdr: false,
+      models: [
+        {
+          id: 'gemini-decision-2',
+          label: 'Gemini Decision 2 (Direct)',
+          default: true,
+          zdr_verified: false,
+          price_input_per_1m_usd: null,
+        },
+      ],
+    },
+    {
+      id: 'openrouter',
+      label: 'OpenRouter Decisions',
+      key_configured: true,
+      key_env_name: 'OPENROUTER_API_KEY',
+      supports_zdr: true,
+      models: [
+        {
+          id: 'google/gemini-decision-2',
+          label: 'Gemini Decision 2',
+          default: true,
+          zdr_verified: true,
+          price_input_per_1m_usd: 0.1,
+        },
+        {
+          id: 'typesafe/jev-1.16',
+          label: 'TypeSafe Jev 1.16',
+          default: false,
+          zdr_verified: true,
+          price_input_per_1m_usd: 0.042,
+        },
+      ],
+    },
+    {
+      id: 'typesafe',
+      label: 'TypeSafe Direct',
+      key_configured: false,
+      key_env_name: 'TYPESAFE_API_KEY',
+      supports_zdr: false,
+      models: [
+        {
+          id: 'jev-1.16.0',
+          label: 'Jev 1.16',
+          default: true,
+          zdr_verified: false,
+          price_input_per_1m_usd: 0.042,
+        },
+      ],
+    },
+  ]
+  const envDefault = { provider: 'gemini', model: 'gemini-decision-2', zdr: true }
+  let settingsState = {
+    source: 'env' as 'kv' | 'env',
+    active: {
+      provider: 'gemini',
+      model: 'gemini-decision-2',
+      zdr: true,
+      key_configured: true,
+      endpoint_host: 'generativelanguage.googleapis.com',
+      updated_at: null as string | null,
+    },
+    env_default: envDefault,
+    providers,
+    circuit_breaker: closedBreaker,
+  }
+  let probeNext: {
+    ok: boolean
+    provider: string
+    model: string
+    resolved_model: string | null
+    latency_ms: number | null
+    input_tokens: number | null
+    cost_micro_usd: number | null
+    status_code: number | null
+    reason: string | null
+    circuit_breaker: typeof closedBreaker
+  } = {
+    ok: true,
+    provider: 'openrouter',
+    model: 'typesafe/jev-1.16',
+    resolved_model: 'typesafe/jev-1.16-20261216',
+    latency_ms: 412,
+    input_tokens: 180,
+    cost_micro_usd: 8,
+    status_code: 200,
+    reason: null,
+    circuit_breaker: closedBreaker,
+  }
+  const decisionCalls: Array<{ method: string; url: string; body?: unknown }> = []
+  const customFetch = vi.fn(async (url: string, init: RequestInit = {}) => {
+    const method = (init.method ?? 'GET').toUpperCase()
+    if (url.endsWith('/decisions/settings') && method === 'GET') {
+      return Response.json(settingsState)
+    }
+    if (url.endsWith('/decisions/settings') && method === 'PUT') {
+      const body = JSON.parse(String(init.body ?? '{}')) as {
+        provider?: string
+        model?: string
+        zdr?: boolean
+        reset_to_env?: boolean
+      }
+      decisionCalls.push({ method, url, body })
+      if (body.reset_to_env) {
+        settingsState = {
+          ...settingsState,
+          source: 'env',
+          active: {
+            provider: envDefault.provider,
+            model: envDefault.model,
+            zdr: envDefault.zdr,
+            key_configured: true,
+            endpoint_host: 'generativelanguage.googleapis.com',
+            updated_at: '2027-01-02T05:05:00Z',
+          },
+          circuit_breaker: closedBreaker,
+        }
+      } else {
+        const provider = providers.find((p) => p.id === body.provider)!
+        const model = body.model ?? provider.models.find((m) => m.default)!.id
+        settingsState = {
+          ...settingsState,
+          source: 'kv',
+          active: {
+            provider: provider.id,
+            model,
+            zdr: provider.supports_zdr ? (body.zdr ?? true) : false,
+            key_configured: true,
+            endpoint_host: provider.id === 'openrouter' ? 'openrouter.ai' : 'generativelanguage.googleapis.com',
+            updated_at: '2027-01-02T05:04:00Z',
+          },
+          circuit_breaker: closedBreaker,
+        }
+      }
+      data.budget = {
+        ...data.budget,
+        active_provider: settingsState.active.provider,
+        active_model: settingsState.active.model,
+        active_zdr: settingsState.active.zdr,
+      }
+      return Response.json({ ...settingsState, ok: true, reloaded: true, breaker_reset: true })
+    }
+    if (url.endsWith('/decisions/settings/probe') && method === 'POST') {
+      decisionCalls.push({ method, url, body: JSON.parse(String(init.body ?? '{}')) })
+      return Response.json(probeNext)
+    }
+    return http(url, init)
+  })
+  const setSelectValue = (el: HTMLSelectElement, value: string) => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(el, value)
+    el.dispatchEvent(new Event('change', { bubbles: true }))
+  }
+
+  vi.stubGlobal('fetch', customFetch)
+  try {
+    await act(async () => {
+      root.render(
+        createElement(ServiceScope, { host: true, children: createElement(DecisionModelPanel) }),
+      )
+    })
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // Initial single-model provider shows read-only model and disables missing-key option.
+    expect(host.querySelector('[data-decision-source="env"]')).toBeTruthy()
+    expect(host.querySelector('[data-decision-single-model]')?.textContent).toContain('gemini-decision-2')
+    expect(host.querySelector('select[aria-label="模型"]')).toBeNull()
+    const providerSelect = host.querySelector<HTMLSelectElement>('select[aria-label="渠道"]')!
+    const missingOption = Array.from(providerSelect.options).find((opt) => opt.value === 'typesafe')!
+    expect(missingOption.disabled).toBe(true)
+    expect(host.querySelector('[data-decision-missing-keys]')?.textContent).toContain('TYPESAFE_API_KEY')
+    const saveBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('保存并生效'))!
+    const resetBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('恢复默认'))!
+    expect(saveBtn.disabled).toBe(true)
+    expect(resetBtn.disabled).toBe(true)
+
+    // Switching to multi-model provider reveals model select and ZDR toggle.
+    await act(async () => setSelectValue(providerSelect, 'openrouter'))
+    const modelSelect = host.querySelector<HTMLSelectElement>('select[aria-label="模型"]')!
+    expect(modelSelect.value).toBe('google/gemini-decision-2')
+    const zdrCheckbox = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    expect(zdrCheckbox.checked).toBe(true)
+
+    await act(async () => setSelectValue(modelSelect, 'typesafe/jev-1.16'))
+    await act(async () => zdrCheckbox.click())
+    expect(saveBtn.disabled).toBe(false)
+    await act(async () => saveBtn.click())
+
+    expect(decisionCalls[0]).toEqual({
+      method: 'PUT',
+      url: `${hostBase}/decisions/settings`,
+      body: { provider: 'openrouter', model: 'typesafe/jev-1.16', zdr: false },
+    })
+    expect(host.querySelector('[data-decision-source="kv"]')).toBeTruthy()
+    expect(resetBtn.disabled).toBe(false)
+
+    // Probe success renders latency, tokens, and resolved model.
+    const probeBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('测试连通性'))!
+    await act(async () => probeBtn.click())
+    expect(decisionCalls[1]).toEqual({
+      method: 'POST',
+      url: `${hostBase}/decisions/settings/probe`,
+      body: {},
+    })
+    const okResult = host.querySelector('[data-decision-probe-result="ok"]')
+    expect(okResult?.textContent).toContain('typesafe/jev-1.16-20261216')
+    expect(okResult?.textContent).toContain('412')
+    expect(okResult?.textContent).toContain('180')
+
+    // Probe failure updates breaker badge to blocking and shows alert.
+    probeNext = {
+      ok: false,
+      provider: 'openrouter',
+      model: 'typesafe/jev-1.16',
+      resolved_model: null,
+      latency_ms: null,
+      input_tokens: null,
+      cost_micro_usd: null,
+      status_code: 403,
+      reason: 'auth_circuit_open:http_403',
+      circuit_breaker: {
+        ...closedBreaker,
+        state: 'open_auth',
+        blocking: true,
+        reason: 'auth_circuit_open:http_403',
+        status_code: 403,
+        cooldown_remaining_s: 3500,
+      },
+    }
+    await act(async () => probeBtn.click())
+    expect(host.querySelector('[data-decision-breaker="blocking"]')?.textContent).toContain('熔断阻塞中')
+    expect(host.querySelector('[data-decision-probe-result="error"]')?.textContent).toContain('HTTP 403')
+
+    // Reset restores env default.
+    await act(async () => resetBtn.click())
+    expect(decisionCalls[3]).toEqual({
+      method: 'PUT',
+      url: `${hostBase}/decisions/settings`,
+      body: { reset_to_env: true },
+    })
+    expect(host.querySelector('[data-decision-source="env"]')).toBeTruthy()
+
+    // DecisionAudit heading reflects dynamic active_model instead of hardcoded gemini-decision-2.
+    data.budget = {
+      ...data.budget,
+      active_provider: 'openrouter',
+      active_model: 'typesafe/jev-1.16',
+      active_zdr: true,
+    }
+    await act(async () => {
+      root.unmount()
+    })
+    root = createRoot(host)
+    await act(async () => {
+      root.render(
+        createElement(ServiceScope, { host: true, children: createElement(DecisionAudit) }),
+      )
+    })
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    const budgetHeading = Array.from(host.querySelectorAll('section.sv-card > h3')).find((el) =>
+      el.textContent?.includes('typesafe/jev-1.16'),
+    )
+    expect(budgetHeading).toBeTruthy()
+    expect(host.textContent).not.toContain('gemini-decision-2')
+  } finally {
+    vi.stubGlobal('fetch', http)
   }
 })

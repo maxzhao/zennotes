@@ -87,6 +87,11 @@ function failure(status: number, code: string, title?: string) {
     session_not_loaded: tr('supervisor.sessionNotLoaded'),
     session_locked_by_local_nvim: tr('supervisor.sessionLockedByLocalNvim'),
     session_readonly: tr('supervisor.sessionReadOnly'),
+    invalid_provider: tr('supervisor.invalidProvider'),
+    invalid_model: tr('supervisor.invalidModel'),
+    provider_key_missing: tr('supervisor.providerKeyMissing'),
+    human_only_endpoint: tr('supervisor.humanOnlyEndpoint'),
+    store_quarantined: tr('supervisor.storeQuarantined'),
   }
   if (Object.hasOwn(known, code)) return known[code]
   return status === 503
@@ -628,6 +633,11 @@ function observe(scope: Snapshot) {
                 void refresh()
                 return
               }
+              if (update.type === 'decision_settings_updated') {
+                runtimeVersion++
+                void refresh()
+                return
+              }
               if (update.type === 'approvals_cleaned') {
                 runtimeVersion++
                 useSettled.setState(new Set<string>(), true)
@@ -802,6 +812,7 @@ function observe(scope: Snapshot) {
         for (const type of [
           ...instanceEvents,
           'quota_updated',
+          'decision_settings_updated',
           'session_runtime_changed',
           'session.cross_checkout_derived',
           'session_meta_updated',

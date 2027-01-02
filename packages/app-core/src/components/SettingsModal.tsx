@@ -9,7 +9,7 @@ import { useI18n } from '../lib/i18n'
 import {SignOut} from './SignOut'
 import {usePreferences, workspaceScope, editPreferences, resetPreference, type Scope} from '../lib/server-preferences'
 import { useSupervisor } from './supervisor/feed';
-import { Channels, QuotaPanel, Storage } from './supervisor/Settings';
+import { Channels, DecisionModelPanel, QuotaPanel, Storage } from './supervisor/Settings';
 import { ServiceScope } from './supervisor/ServiceScope';
 import { Glyph } from './supervisor/Glyph';
 import {
@@ -2248,8 +2248,35 @@ export function SettingsModal(): JSX.Element {
       id: "quota",
       title: tr('settings.quota'),
       description: tr('settings.viewAndRefreshAntigravityQuota'),
-      keywords: ["配额", "刷新配额", "quota", "agy"],
-      content: <div className="sv rounded-lg" style={{ height: "auto" }}><ServiceScope><QuotaPanel /></ServiceScope></div>,
+      keywords: [
+        "配额",
+        "刷新配额",
+        "quota",
+        "agy",
+        "决策模型",
+        "决策网关",
+        "decision",
+        "decision-2",
+        "openrouter",
+        "gemini",
+        "typesafe",
+        "jev",
+        "zdr",
+        "渠道",
+        "模型",
+        "provider",
+        "model",
+      ],
+      content: (
+        <div className="sv rounded-lg" style={{ height: "auto" }}>
+          <ServiceScope host>
+            <div className="sv-stack">
+              <QuotaPanel />
+              <DecisionModelPanel />
+            </div>
+          </ServiceScope>
+        </div>
+      ),
     },
     {id:"storage",title:tr('settings.storageAndMaintenance'),description:tr('settings.usageColdArchivesAndCompaction'),keywords:["存储","维护","vacuum","清理"],content:<div className="sv rounded-lg" style={{height:'auto'}}><ServiceScope host><Storage/></ServiceScope></div>},
     {

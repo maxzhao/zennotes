@@ -6,6 +6,10 @@ import { useEffect, useState } from 'react'
 import type {
   ChannelHealth,
   ChannelId,
+  DecisionModelOption,
+  DecisionProbeResult,
+  DecisionProviderOption,
+  DecisionSettings,
   Quota,
   QuotaAccount,
   QuotaBucket,
@@ -839,6 +843,342 @@ export function QuotaPanel() {
     </section>
   )
 }
+function defaultModelId(provider?: DecisionProviderOption): string {
+  if (!provider?.models.length) return ''
+  return (provider.models.find((m) => m.default) ?? provider.models[0]).id
+}
+function formatModelOptionLabel(model: DecisionModelOption): string {
+  const parts = [model.label]
+  if (model.price_input_per_1m_usd != null)
+    parts.push(tr('supervisor.decisionPricePer1m', { 0: String(model.price_input_per_1m_usd) }))
+  if (model.zdr_verified) parts.push(tr('supervisor.decisionZdrVerified'))
+  return parts.join(' · ')
+}
+export function DecisionModelPanel() {
+  useLiveLocale()
+
+  const { base, busy, run } = usePlane()
+  const settings = useResource<DecisionSettings>('/decisions/settings')
+  const [savedSettings, setSavedSettings] = useState<DecisionSettings>()
+  const [probeState, setProbeState] = useState<DecisionProbeResult | null>(null)
+  const [probing, setProbing] = useState(false)
+  const current = savedSettings ?? settings.data
+  const active = current?.active
+  const activeKey = active ? `${active.provider}:${active.model}:${active.zdr}` : ''
+  const syncKey = current ? `${current.source}:${activeKey}:${active?.updated_at ?? ''}` : ''
+  const [providerId, setProviderId] = useState('')
+  const [modelId, setModelId] = useState('')
+  const [zdr, setZdr] = useState(true)
+
+  useEffect(() => {
+    if (settings.data) setSavedSettings(undefined)
+  }, [settings.data])
+
+  useEffect(() => {
+    setProbeState(null)
+  }, [activeKey])
+
+  useEffect(() => {
+    if (!current) return
+    setProviderId(current.active.provider)
+    setModelId(current.active.model)
+    setZdr(current.active.zdr)
+  }, [syncKey])
+
+  const providers = current?.providers ?? []
+  const selectedProvider = providers.find((p) => p.id === providerId)
+  const selectedModels = selectedProvider?.models ?? []
+  const selectedModel = selectedModels.find((m) => m.id === modelId) ?? selectedModels[0]
+  const missingProviders = providers.filter((p) => !p.key_configured)
+  const breaker = probeState?.circuit_breaker ?? current?.circuit_breaker
+  const dirty =
+    !!active &&
+    (providerId !== active.provider ||
+      modelId !== active.model ||
+      (selectedProvider?.supports_zdr ? zdr !== active.zdr : false))
+  const canSave =
+    !!selectedProvider &&
+    selectedProvider.key_configured &&
+    !!selectedModel &&
+    dirty &&
+    !busy
+
+  function handleProviderChange(nextId: string) {
+    setProviderId(nextId)
+    const nextProvider = providers.find((p) => p.id === nextId)
+    if (!nextProvider) {
+      setModelId('')
+      return
+    }
+    if (active && nextId === active.provider) {
+      setModelId(active.model)
+      setZdr(active.zdr)
+    } else {
+      setModelId(defaultModelId(nextProvider))
+      setZdr(nextProvider.supports_zdr)
+    }
+  }
+
+  return (
+    <section className="sv-card" data-decision-settings="">
+      <div className="sv-row">
+        <div className="sv-grow">
+          <h3>{tr('supervisor.decisionModel')}</h3>
+          <small>{tr('supervisor.decisionModelDesc')}</small>
+        </div>
+        {current && (
+          <>
+            <span className="sv-pill" data-decision-source={current.source}>
+              {current.source === 'kv'
+                ? tr('supervisor.decisionSourceKv')
+                : tr('supervisor.decisionSourceEnv')}
+            </span>
+            {breaker && (
+              <span
+                className="sv-pill"
+                data-decision-breaker={breaker.blocking ? 'blocking' : breaker.state}
+                style={breaker.blocking ? { color: 'var(--warn)' } : undefined}
+              >
+                {breaker.blocking
+                  ? tr('supervisor.decisionBreakerOpen')
+                  : tr('supervisor.decisionBreakerClosed')}
+                {breaker.blocking && breaker.cooldown_remaining_s > 0
+                  ? ` · ${tr('supervisor.decisionBreakerCooldown', { 0: Math.ceil(breaker.cooldown_remaining_s) })}`
+                  : ''}
+              </span>
+            )}
+          </>
+        )}
+      </div>
+
+      <Empty
+        error={settings.error}
+        loading={!current && !settings.error}
+        empty={!!current && !providers.length}
+        hint={tr('supervisor.decisionNoProviders')}
+      />
+
+      {current && active && providers.length > 0 && (
+        <form
+          className="sv-stack"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (!canSave || !selectedProvider || !selectedModel) return
+            run(async () => {
+              const res = await api(base).updateDecisionSettings({
+                provider: selectedProvider.id,
+                model: selectedModel.id,
+                ...(selectedProvider.supports_zdr ? { zdr } : {}),
+              })
+              setSavedSettings(res)
+              setProbeState(null)
+              return tr('supervisor.decisionSaved', {
+                0: res.active.provider,
+                1: res.active.model,
+              })
+            })
+          }}
+        >
+          {!active.key_configured && (
+            <p className="sv-warn" role="alert">
+              {tr('supervisor.decisionActiveMissingKey')}
+            </p>
+          )}
+          {breaker?.blocking && breaker.reason && (
+            <p className="sv-warn" role="alert">
+              {meta(
+                breaker.reason,
+                breaker.status_code != null ? `HTTP ${breaker.status_code}` : null,
+                breaker.cooldown_remaining_s > 0
+                  ? tr('supervisor.decisionBreakerCooldown', {
+                      0: Math.ceil(breaker.cooldown_remaining_s),
+                    })
+                  : null,
+              )}
+            </p>
+          )}
+
+          <div className="sv-grid">
+            <label className="sv-stack">
+              <span>{tr('supervisor.decisionProvider')}</span>
+              <select
+                aria-label={tr('supervisor.decisionProvider')}
+                value={providerId}
+                disabled={busy}
+                onChange={(e) => handleProviderChange(e.target.value)}
+              >
+                {providers.map((p) => (
+                  <option key={p.id} value={p.id} disabled={!p.key_configured}>
+                    {p.key_configured
+                      ? p.label
+                      : `${p.label}（${tr('supervisor.decisionKeyMissingHint', { 0: p.key_env_name })}）`}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {selectedModels.length > 1 ? (
+              <label className="sv-stack">
+                <span>{tr('supervisor.decisionModelSelect')}</span>
+                <select
+                  aria-label={tr('supervisor.decisionModelSelect')}
+                  value={selectedModel?.id ?? ''}
+                  disabled={busy}
+                  onChange={(e) => setModelId(e.target.value)}
+                >
+                  {selectedModels.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {formatModelOptionLabel(m)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <div className="sv-stack" data-decision-single-model="">
+                <span>{tr('supervisor.decisionModelSelect')}</span>
+                <div className="sv-row">
+                  <code>{selectedModel?.id || active.model}</code>
+                  <small>
+                    {meta(
+                      selectedModel?.label,
+                      tr('supervisor.decisionSingleModel'),
+                      selectedModel?.price_input_per_1m_usd != null
+                        ? tr('supervisor.decisionPricePer1m', {
+                            0: String(selectedModel.price_input_per_1m_usd),
+                          })
+                        : null,
+                    )}
+                  </small>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {selectedProvider?.supports_zdr && (
+            <div className="sv-row">
+              <label className="sv-row">
+                <input
+                  type="checkbox"
+                  aria-label={tr('supervisor.decisionZdrLabel')}
+                  checked={zdr}
+                  disabled={busy}
+                  onChange={(e) => setZdr(e.target.checked)}
+                />
+                <span>{tr('supervisor.decisionZdrLabel')}</span>
+              </label>
+              {selectedModel && (
+                <span className="sv-pill">
+                  {selectedModel.zdr_verified
+                    ? tr('supervisor.decisionZdrVerified')
+                    : tr('supervisor.decisionZdrUnverified')}
+                </span>
+              )}
+            </div>
+          )}
+
+          {missingProviders.length > 0 && (
+            <small data-decision-missing-keys="">
+              {missingProviders
+                .map((p) => `${p.label}：${tr('supervisor.decisionKeyMissingHint', { 0: p.key_env_name })}`)
+                .join('；')}
+            </small>
+          )}
+
+          <small>
+            {meta(
+              tr('supervisor.decisionEnvDefault', {
+                0: current.env_default.provider,
+                1: current.env_default.model,
+              }),
+              active.endpoint_host
+                ? tr('supervisor.decisionEndpointHost', { 0: active.endpoint_host })
+                : null,
+              active.updated_at ? when(active.updated_at) : null,
+            )}
+          </small>
+
+          {probeState && (
+            <p
+              role={probeState.ok ? 'status' : 'alert'}
+              className={probeState.ok ? undefined : 'sv-warn'}
+              data-decision-probe-result={probeState.ok ? 'ok' : 'error'}
+            >
+              {probeState.ok
+                ? tr('supervisor.decisionProbeOk', {
+                    0: probeState.resolved_model || `${probeState.provider} / ${probeState.model}`,
+                    1: probeState.latency_ms ?? '—',
+                    2: probeState.input_tokens ?? '—',
+                  })
+                : tr('supervisor.decisionProbeFailed', {
+                    0: meta(
+                      probeState.reason,
+                      probeState.status_code != null ? `HTTP ${probeState.status_code}` : null,
+                    ) || tr('supervisor.probeFailed'),
+                  })}
+            </p>
+          )}
+
+          <div className="sv-row">
+            <button type="submit" className="sv-primary" disabled={!canSave}>
+              {tr('supervisor.decisionSaveApply')}
+            </button>
+            <button
+              type="button"
+              disabled={busy || current.source !== 'kv'}
+              onClick={() =>
+                run(async () => {
+                  const res = await api(base).updateDecisionSettings({ reset_to_env: true })
+                  setSavedSettings(res)
+                  setProbeState(null)
+                  return tr('supervisor.decisionResetDone', {
+                    0: res.active.provider,
+                    1: res.active.model,
+                  })
+                })
+              }
+            >
+              {tr('supervisor.decisionResetEnv')}
+            </button>
+            <button
+              type="button"
+              aria-busy={probing}
+              disabled={busy || probing}
+              onClick={() =>
+                run(async () => {
+                  setProbing(true)
+                  setProbeState(null)
+                  try {
+                    const res = await api(base).probeDecisionSettings()
+                    setProbeState(res)
+                    if (!res.ok) {
+                      throw new Error(
+                        tr('supervisor.decisionProbeFailed', {
+                          0: meta(
+                            res.reason,
+                            res.status_code != null ? `HTTP ${res.status_code}` : null,
+                          ) || tr('supervisor.probeFailed'),
+                        }),
+                      )
+                    }
+                    return tr('supervisor.decisionProbeOk', {
+                      0: res.resolved_model || `${res.provider} / ${res.model}`,
+                      1: res.latency_ms ?? '—',
+                      2: res.input_tokens ?? '—',
+                    })
+                  } finally {
+                    setProbing(false)
+                  }
+                })
+              }
+            >
+              {probing ? tr('supervisor.decisionProbing') : tr('supervisor.decisionProbe')}
+            </button>
+          </div>
+        </form>
+      )}
+    </section>
+  )
+}
 function ChannelDisplayNameForm({
   channel,
   label,
@@ -1030,7 +1370,9 @@ export function DecisionAudit() {
       <QuotaPanel />
       <div className="sv-grid">
         <section className="sv-card">
-          <h3>gemini-decision-2</h3>{tr('supervisor.month')}{b.monthly_spend_usd} / ${b.monthly_soft_cap_usd}
+          <h3>{b.active_model || 'gemini-decision-2'}</h3>
+          {b.active_provider && <small>{meta(b.active_provider, b.active_zdr ? 'ZDR' : null)}</small>}
+          {tr('supervisor.month')}{b.monthly_spend_usd} / ${b.monthly_soft_cap_usd}
           <small>
             {tr('supervisor.today2')}{b.daily_spend_usd} / ${b.daily_soft_cap_usd}
           </small>
