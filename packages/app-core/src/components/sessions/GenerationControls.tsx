@@ -28,6 +28,16 @@ export function clearSessionGeneration(sessionKey: string) {
   selectSessionGeneration(sessionKey, undefined)
 }
 
+if (typeof window !== 'undefined') {
+  window.addEventListener('zn:chat-tab-last-close', (event) => {
+    const key = (event as CustomEvent<{ sessionKey?: string }>).detail?.sessionKey
+    if (key) clearSessionGeneration(key)
+  })
+  window.addEventListener('zn:workspace-logout', () => {
+    useActiveGeneration.setState({ bySession: {} })
+  })
+}
+
 interface CacheEntry {
   items: SessionGenerationItem[]
   total: number

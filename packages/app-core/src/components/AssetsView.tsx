@@ -3,6 +3,7 @@ import { useAssetPages, useAssetWindow } from './assets/use-asset-pages'
 import { AssetLightbox } from './assets/AssetLightbox'
 import { referencingNotes } from './asset-previews/asset-data'
 import { MediaPlayer } from './asset-previews/AssetPreview'
+import { useTabUiState } from '../lib/tab-ui-state'
 import { usePaneScroll } from '../lib/use-tab-scroll-memory'
 import type { AssetMeta } from '@shared/ipc'
 import { useStore, type AssetSortColumn, type AssetSortOrder } from '../store'
@@ -125,7 +126,7 @@ export function AssetsView(): JSX.Element {
   const deleteAsset = useStore((s) => s.deleteAsset)
   const renameAssetFile = useStore((s) => s.renameAsset)
   const vaultRoot = useStore((s) => s.vault?.root ?? null)
-  const [filter, setFilter] = useState('')
+  const [filter, setFilter] = useTabUiState<string>('assets.filter', '')
   const [menu, setMenu] = useState<{ x: number; y: number; asset: AssetMeta } | null>(null)
   const [usageMenu, setUsageMenu] = useState<{ x: number; y: number; notes: string[] } | null>(null)
   // Sort lives in the store (and config.toml), not local state, so leaving the
@@ -140,26 +141,31 @@ export function AssetsView(): JSX.Element {
     void openNoteInTab(path).then(() => focusEditorNormalMode())
   }
 
-  const [kind, setKind] = useState('')
-  const [grid, setGrid] = useState(false)
-  const [q, setQ] = useState('')
-  const [preview, setPreview] = useState<number | null>(null)
+  const [kind, setKind] = useTabUiState<string>('assets.kind', '')
+  const [grid, setGrid] = useTabUiState<boolean>('assets.grid', false)
+  const [q, setQ] = useTabUiState<string>('assets.q', () => filter.trim())
+  const [preview, setPreview] = useTabUiState<number | null>('assets.preview', null)
   const click = useRef<number>()
   useEffect(() => {
-    const timer = window.setTimeout(() => setQ(filter.trim()), 220)
+    const nextQ = filter.trim()
+    if (nextQ === q) return
+    const timer = window.setTimeout(() => setQ(nextQ), 220)
     return () => window.clearTimeout(timer)
-  }, [filter])
+  }, [filter, q, setQ])
   const params = useMemo(() => ({ q, kind, sort: sort.key === 'modified' ? 'updated' as const : sort.key, order: sort.dir }), [q, kind, sort])
   const { page, more, sentinel, loading, error, retry } = useAssetPages(params, scrollRef, assetFiles)
   const assets = page.items
   const range = useAssetWindow(scrollRef, grid, assets.length)
-  const previous = useRef(params)
+  const paramsKey = `${params.q}\0${params.kind}\0${params.sort}\0${params.order}\0${vaultRoot ?? ''}`
+  const previousKey = useRef(paramsKey)
   useEffect(() => {
-    if (params !== previous.current && scrollRef.current) scrollRef.current.scrollTop = 0
-    previous.current = params
-    setPreview(null)
+    if (paramsKey !== previousKey.current) {
+      if (scrollRef.current) scrollRef.current.scrollTop = 0
+      setPreview(null)
+      previousKey.current = paramsKey
+    }
     return () => window.clearTimeout(click.current)
-  }, [params, vaultRoot])
+  }, [paramsKey, setPreview])
   const move = (index: number) => {
     if (index < 0 || index >= page.total) return
     if (index + 2 >= assets.length && page.nextCursor) more()

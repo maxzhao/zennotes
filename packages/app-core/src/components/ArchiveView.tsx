@@ -2,6 +2,7 @@ import { runNoteLifecycleAction } from '../lib/note-lifecycle-actions'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ContextMenuItem } from './ContextMenu'
 import type { NoteMeta } from '@shared/ipc'
+import { useTabUiState } from '../lib/tab-ui-state'
 import { isArchiveViewActive, useStore } from '../store'
 import { toProjectRelativePath } from '../lib/vault-layout'
 import { ArchiveIcon, ArrowUpRightIcon, TrashIcon } from './icons'
@@ -57,8 +58,8 @@ export function ArchiveView(): JSX.Element {
   const absolutePathLabel =
     workspaceMode === 'remote' ? 'Copy Server Path' : 'Copy Absolute Path'
 
-  const [filter, setFilter] = useState('')
-  const [cursorIndex, setCursorIndex] = useState(0)
+  const [filter, setFilter] = useTabUiState<string>('archive.filter', '')
+  const [cursorIndex, setCursorIndex] = useTabUiState<number>('archive.cursorIndex', 0)
   const [menu, setMenu] = useState<{ x: number; y: number; path: string } | null>(null)
   const filterRef = useRef<HTMLInputElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)

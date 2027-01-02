@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AtlasVaultSettings } from '@shared/ipc'
 import { atlasIncludes, graphWithVisibleLinks, projectAtlasSettings } from '../lib/atlas-filters'
+import { useTabUiState } from '../lib/tab-ui-state'
 import { useStore, isAtlasViewActive } from '../store'
 import {
   atlasIsTap,
@@ -109,18 +110,18 @@ export function AtlasView(): JSX.Element {
   const initialViewport = useMemo(() => {
     try { return parseAtlasViewport(localStorage.getItem(viewportKey)) } catch { return null }
   }, [viewportKey])
-  const [mode3d, setMode3d] = useState(initialViewport?.mode3d ?? false)
-  const [lens, setLens] = useState<Lens>(1)
-  const [edgeMode, setEdgeMode] = useState(0) // 0 quiet · 1 all · 2 off
-  const [filterQ, setFilterQ] = useState('')
-  const [filterOpen, setFilterOpen] = useState(false)
+  const [mode3d, setMode3d] = useTabUiState<boolean>('atlas.mode3d', () => initialViewport?.mode3d ?? false)
+  const [lens, setLens] = useTabUiState<Lens>('atlas.lens', 1)
+  const [edgeMode, setEdgeMode] = useTabUiState<number>('atlas.edgeMode', 0) // 0 quiet · 1 all · 2 off
+  const [filterQ, setFilterQ] = useTabUiState<string>('atlas.filterQ', '')
+  const [filterOpen, setFilterOpen] = useTabUiState<boolean>('atlas.filterOpen', false)
   const [status, setStatus] = useState('')
-  const [focusedNodePath, setFocusedNodePath] = useState<string | null>(null)
+  const [focusedNodePath, setFocusedNodePath] = useTabUiState<string | null>('atlas.focusedNodePath', null)
   const filterRef = useRef<HTMLInputElement | null>(null)
 
   const settings = useStore(s => s.vaultSettings)
-  const [optionsOpen, setOptionsOpen] = useState(false)
-  const [draft, setDraft] = useState<AtlasVaultSettings | null>(null)
+  const [optionsOpen, setOptionsOpen] = useTabUiState<boolean>('atlas.optionsOpen', false)
+  const [draft, setDraft] = useTabUiState<AtlasVaultSettings | null>('atlas.draft', null)
   const config = useMemo(() => draft ?? projectAtlasSettings(settings), [draft, settings])
   const saveTimer = useRef<number>()
   const pending = useRef<AtlasVaultSettings | null>(null)

@@ -1,6 +1,7 @@
 import { t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useTabUiState } from '../../lib/tab-ui-state'
 import { seatLabels, seatStatus } from '@shared/session-activity'
 import type { MeetingSeat, SessionTreeNode } from '@zennotes/bridge-contract/web-chat'
 import { ContextMenu } from '../ContextMenu'
@@ -18,13 +19,27 @@ import {
   ROSTER_WIDTH_MIN,
   toggleRoster,
   useChatLayout,
+  type RosterUiState,
 } from './layout'
 import { activeNode, canCancel, liveExecution, mergeTreeNode, type SessionChannel } from './channel'
 
 export function useTreePanel(key: string, meeting: boolean) {
   const header = useRef<HTMLElement>(null)
   const [drawer, setDrawer] = useState(true)
-  const open = useChatLayout((s) => s.roster[key] ?? false)
+  const [rosterState, setRosterState] = useTabUiState<RosterUiState>('session.roster', {
+    open: false,
+    manual: false,
+  })
+  const rosterStateRef = useRef(rosterState)
+  rosterStateRef.current = rosterState
+  const layoutOpen = useChatLayout((s) => s.roster[key] ?? false)
+  const open = rosterState.manual ? rosterState.open : layoutOpen
+  useLayoutEffect(() => {
+    if (!meeting) return
+    if (rosterState.manual && useChatLayout.getState().roster[key] !== rosterState.open) {
+      useChatLayout.setState((s) => ({ roster: { ...s.roster, [key]: rosterState.open } }))
+    }
+  }, [key, meeting, rosterState.manual, rosterState.open])
   useLayoutEffect(() => {
     const node = header.current
     if (!meeting || !node) return
@@ -34,13 +49,15 @@ export function useTreePanel(key: string, meeting: boolean) {
       if (next === wide) return
       wide = next
       setDrawer(!wide)
+      if (rosterStateRef.current.manual) return
+      setRosterState({ open: next, manual: false })
       useChatLayout.setState((s) => ({ roster: { ...s.roster, [key]: next } }))
     }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(node)
     return () => observer.disconnect()
-  }, [key, meeting])
+  }, [key, meeting, setRosterState])
   return { header, open: meeting && open, drawer }
 }
 
@@ -242,7 +259,11 @@ export function SessionTree({
     useChatLayout.setState({ rosterWidth: clamped })
   }
   const [busy, setBusy] = useState(false)
-  const [folded, fold] = useState(new Set<string>())
+  const [foldedIds, setFoldedIds] = useTabUiState<string[]>('session.treeFolded', [])
+  const folded = useMemo(() => new Set(foldedIds), [foldedIds])
+  const fold = (updater: (old: Set<string>) => Set<string>) => {
+    setFoldedIds((prev) => Array.from(updater(new Set(prev))))
+  }
   const [pending, stop] = useState(new Set<string>())
   const [localPreview, setLocalPreview] = useState<string>()
   const preview = onSelectPreview ? previewNodeId : localPreview

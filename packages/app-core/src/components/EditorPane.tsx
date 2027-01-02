@@ -263,6 +263,13 @@ import {
   type TabScrollPosition
 } from '../lib/tab-scroll-memory'
 import { PaneScrollContext, restoreWhenReady } from '../lib/use-tab-scroll-memory'
+import {
+  canonicalTabPath,
+  moveNoteCodeBlockFolds,
+  moveTabUiState,
+  TabInstanceContext,
+  tabInstanceIdForPaneTab,
+} from '../lib/tab-ui-state'
 import { activeOutlineLineForCursor, parseOutline } from '../lib/outline'
 import {
   editorLandingTopMargin,
@@ -2627,6 +2634,11 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
       const remembered = recallTabScroll(tabScrollKey(paneId, prevPath))
       if (remembered) rememberTabScroll(tabScrollKey(paneId, nextPath), remembered)
       forgetTabScroll(tabScrollKey(paneId, prevPath))
+      moveTabUiState(
+        tabInstanceIdForPaneTab(paneId, prevPath),
+        tabInstanceIdForPaneTab(paneId, nextPath),
+      )
+      moveNoteCodeBlockFolds(prevPath, nextPath)
       lastRestoredPathRef.current = nextPath
       // A history saved under the old name would never be asked for again.
       forgetNoteUndoFile(prevPath)
@@ -5008,6 +5020,19 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
           )}
           {content && <VersionConflictBanner path={content.path} />}
           <PaneScrollContext.Provider value={{ paneId, tabPath: activeTab ?? 'zen://home' }}>
+          <TabInstanceContext.Provider
+            value={
+              activeTab
+                ? {
+                    instanceId: tabInstanceIdForPaneTab(paneId, activeTab),
+                    paneId,
+                    path: activeTab,
+                    canonicalPath: canonicalTabPath(activeTab),
+                    kind: 'pane',
+                  }
+                : null
+            }
+          >
           {isExtensionTabPath(activeTab) ? (
             <ExtensionTab key={extensionTabBasePath(activeTab) ?? activeTab!} path={activeTab!} />
           ) : isWorkflowsTabPath(activeTab) ? (
@@ -5057,6 +5082,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
           ) : activeTab && isAssetTabPath(activeTab) ? (
             isDatabaseCsvPath(assetPathFromTab(activeTab) ?? '') ? (
               <DatabaseView
+                key={activeTab}
                 tabPath={databaseTabPath(assetPathFromTab(activeTab) as string)}
                 isActive={isActive}
               />
@@ -5066,7 +5092,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
           ) : activeTab && isDiagramTabPath(activeTab) ? (
             <LazyDiagramTabView diagram={diagramFromTabPath(activeTab)} />
           ) : activeTab && isDatabaseTabPath(activeTab) ? (
-            <DatabaseView tabPath={activeTab} isActive={isActive} />
+            <DatabaseView key={activeTab} tabPath={activeTab} isActive={isActive} />
           ) : mermaidFile && activeTab ? (
             <Suspense fallback={<div role="status" className="p-4 text-sm">{tr('editor.loadingMermaidEditor')}</div>}>
               {content && <MermaidFileEditor key={activeTab} note={content} />}
@@ -5218,6 +5244,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
               }}
             />
           )}
+          </TabInstanceContext.Provider>
           </PaneScrollContext.Provider>
         </div>
         {isActive && <MaxaSidePanes />}

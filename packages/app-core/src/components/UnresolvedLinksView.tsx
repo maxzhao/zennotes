@@ -6,6 +6,7 @@ import {
   type UnresolvedLinkGroup,
   type WikilinkOccurrence
 } from '@shared/unresolved-links'
+import { useTabUiState } from '../lib/tab-ui-state'
 import { isUnresolvedLinksViewActive, useStore } from '../store'
 import { databaseLinkTargetsFor, vaultUnresolvedLinks } from '../lib/unresolved-links'
 import { createNoteFromLinkNow } from '../lib/create-note-from-link'
@@ -84,8 +85,8 @@ function LegacyUnresolvedLinksView(): JSX.Element {
   const selectNote = useStore((s) => s.selectNote)
   const systemFolderLabels = useStore((s) => s.systemFolderLabels)
 
-  const [filter, setFilter] = useState('')
-  const [cursor, setCursor] = useState(0)
+  const [filter, setFilter] = useTabUiState<string>('unresolvedLinks.filter', '')
+  const [cursor, setCursor] = useTabUiState<number>('unresolvedLinks.cursor', 0)
   const [bodies, setBodies] = useState<Map<string, LoadedBody>>(() => new Map())
   const rootRef = useRef<HTMLDivElement | null>(null)
   const filterRef = useRef<HTMLInputElement | null>(null)
@@ -177,12 +178,22 @@ function LegacyUnresolvedLinksView(): JSX.Element {
     return out
   }, [groups, bodies, filter])
 
+  const allBodiesReady = useMemo(() => {
+    for (const group of groups) {
+      for (const note of group.sources) {
+        if (bodies.get(note.path)?.updatedAt !== note.updatedAt) return false
+      }
+    }
+    return true
+  }, [groups, bodies])
+
   const safeCursor = Math.min(cursor, Math.max(0, rows.length - 1))
   const current = rows[safeCursor] ?? null
 
   useEffect(() => {
+    if (!allBodiesReady) return
     if (safeCursor !== cursor) setCursor(safeCursor)
-  }, [cursor, safeCursor])
+  }, [allBodiesReady, cursor, safeCursor])
 
   useEffect(() => {
     if (!current) return

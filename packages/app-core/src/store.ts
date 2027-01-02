@@ -5,7 +5,7 @@ import { useVersionConflicts, VersionConflictError, conflictKey } from './lib/ve
 import type { LocalVaultRelocation } from './lib/workspace-relocation'
 import { captureNavigationContext } from './lib/navigation-context'
 import { webWorkspace } from './lib/web-workspace'
-import { isChatTabPath } from '@shared/web-chat'
+import { chatKey, isChatTabPath } from '@shared/web-chat'
 import { isWorkspaceTool } from '@shared/workspace-tools'
 import {
   extensionTabBasePath,
@@ -125,6 +125,19 @@ import { ATLAS_TAB_PATH, isAtlasTabPath } from '@shared/atlas-view'
 import { HELP_TAB_PATH, isHelpTabPath } from '@shared/help'
 import { isMermaidPath } from '@shared/ipc'
 import { clearTabScrollMemory, forgetTabScroll, tabScrollKey } from './lib/tab-scroll-memory'
+import {
+  clearNoteCodeBlockFolds,
+  clearNoteCodeBlockFoldsByPrefix,
+  clearTabUiState,
+  getLiveSideSessionKeys,
+  hasLiveSideSession,
+  moveNoteCodeBlockFolds,
+  moveTabUiState,
+  notifyChatLastClose,
+  reconcileTabUiStates,
+  tabInstanceIdForPaneTab,
+  tabInstanceIdForSide,
+} from './lib/tab-ui-state'
 import { ARCHIVE_TAB_PATH, isArchiveTabPath } from '@shared/archive'
 import { TRASH_TAB_PATH, isTrashTabPath } from '@shared/trash'
 import { ASSETS_VIEW_TAB_PATH } from '@shared/assets-view'
@@ -4734,6 +4747,34 @@ async function mutateFolderContents(
   }
 }
 
+function syncTabUiAfterPathRewrite(
+  oldLayout: PaneLayout,
+  prefix: string,
+  nextPrefix: string | null
+): void {
+  for (const leaf of allLeaves(oldLayout)) {
+    for (const tab of leaf.tabs) {
+      const csv = csvPathFromDatabaseTab(tab)
+      const asset = isAssetTabPath(tab) ? assetPathFromTab(tab) : null
+      const file = csv ?? asset ?? tab
+      if (!mutationContains(prefix, file)) continue
+      const fromId = tabInstanceIdForPaneTab(leaf.id, tab)
+      if (nextPrefix === null) {
+        clearTabUiState(fromId)
+        if (!csv && !asset && !isWorkspaceVirtualTabPath(file)) clearNoteCodeBlockFolds(file)
+      } else {
+        const mapped = nextPrefix + file.slice(prefix.length)
+        const nextTab = csv ? databaseTabPath(mapped) : asset ? assetTabPath(mapped) : mapped
+        moveTabUiState(fromId, tabInstanceIdForPaneTab(leaf.id, nextTab))
+        if (!csv && !asset && !isWorkspaceVirtualTabPath(file)) moveNoteCodeBlockFolds(file, mapped)
+      }
+    }
+  }
+  if (nextPrefix === null) {
+    clearNoteCodeBlockFoldsByPrefix(prefix)
+  }
+}
+
 function rewriteFolderWorkspace(
   s: Store,
   prefix: string,
@@ -5277,6 +5318,7 @@ export const useStore = create<Store>((set, get) => {
         noteIndexRequest += 1
         taskIndexRevision += 1
         if (nextPath) folderReadVersions.set(nextPath, (folderReadVersions.get(nextPath) ?? 0) + 1)
+        const prevLayout = get().paneLayout
         set((s) => {
           const rewritten = rewriteFolderWorkspace(s, path, nextPath)
           const manualNoteOrder = { ...rewritten.manualNoteOrder }
@@ -5321,6 +5363,7 @@ export const useStore = create<Store>((set, get) => {
             )
           }
         })
+        syncTabUiAfterPathRewrite(prevLayout, path, nextPath)
         savePrefs(collectPrefs(get()))
         writeManualOrder(get().vault?.root ?? '', get().manualNoteOrder)
         await get().applyFavorites(
@@ -5375,6 +5418,7 @@ export const useStore = create<Store>((set, get) => {
       noteIndexRequest += 1
       taskIndexRevision += 1
       assetIndexRequest += 1
+      const prevLayout = get().paneLayout
       set((s) => ({
         ...rewriteFolderWorkspace(s, oldPrefix, newPrefix),
         view:
@@ -5417,6 +5461,7 @@ export const useStore = create<Store>((set, get) => {
           )
         }
       }))
+      syncTabUiAfterPathRewrite(prevLayout, oldPrefix, newPrefix)
       savePrefs(collectPrefs(get()))
       writeManualOrder(get().vault?.root ?? '', get().manualNoteOrder)
       await get().applyFavorites(
@@ -5865,6 +5910,12 @@ export const useStore = create<Store>((set, get) => {
       workspaceRestored: true,
       ...active
     })
+    reconcileTabUiStates([
+      ...allLeaves(ensured.layout).flatMap((leaf) =>
+        leaf.tabs.map((tab) => tabInstanceIdForPaneTab(leaf.id, tab))
+      ),
+      ...getLiveSideSessionKeys().map((sessionKey) => tabInstanceIdForSide(sessionKey))
+    ])
     recordRendererPerf('workspace.restore', performance.now() - startedAt, {
       panes: allLeaves(ensured.layout).length,
       eagerNotes: pathsToLoad.length
@@ -5918,6 +5969,12 @@ export const useStore = create<Store>((set, get) => {
       const pruned = prunePanePanels(s.panePanels, (path) => existing.has(path))
       return pruned === s.panePanels ? {} : { panePanels: pruned }
     })
+    reconcileTabUiStates([
+      ...allLeaves(get().paneLayout).flatMap((leaf) =>
+        leaf.tabs.map((tab) => tabInstanceIdForPaneTab(leaf.id, tab))
+      ),
+      ...getLiveSideSessionKeys().map((sessionKey) => tabInstanceIdForSide(sessionKey))
+    ])
     get().persistWorkspace()
     const prefetchPaths = workspaceRestorePrefetchContentPaths(
       get().paneLayout,
@@ -9211,6 +9268,7 @@ export const useStore = create<Store>((set, get) => {
       await mutateFolderContents(get, prefix, isCurrent, canReconcile, async () => {
         await bridge.emptyTrash()
         if (!canReconcile()) return null
+        const prevLayout = get().paneLayout
         set(s => ({
           ...rewriteFolderWorkspace(s, prefix, null),
           notes: s.notes.filter(note => !note.path.startsWith(prefix)),
@@ -9218,6 +9276,7 @@ export const useStore = create<Store>((set, get) => {
           view: s.view.kind === 'folder' && s.view.folder === 'trash'
             ? {kind:'folder',folder:'trash',subpath:''} : s.view
         }))
+        syncTabUiAfterPathRewrite(prevLayout, prefix, null)
         savePrefs(collectPrefs(get()))
         writeManualOrder(vault.root, get().manualNoteOrder)
         await get().applyFavorites(get().vaultSettings.favorites.filter(path => !path.startsWith(prefix)))
@@ -9294,6 +9353,7 @@ export const useStore = create<Store>((set, get) => {
             restored = landed
           }
           const meta = notes.find((note) => note.path === to)
+          const prevLayout = get().paneLayout
           set((s) => {
             const rewritten = rewriteFolderWorkspace(s, from, to)
             const contents = rewritten.noteContents!
@@ -9304,6 +9364,7 @@ export const useStore = create<Store>((set, get) => {
               ...activeFieldsFrom(rewritten.paneLayout!, rewritten.activePaneId!, contents, rewritten.noteDirty!)
             }
           })
+          syncTabUiAfterPathRewrite(prevLayout, from, to)
         }
         savePrefs(collectPrefs(get()))
       } finally {
@@ -11276,6 +11337,31 @@ export const useStore = create<Store>((set, get) => {
       }
     })
     forgetTabScroll(tabScrollKey(paneId, path))
+    const closedInstanceId = tabInstanceIdForPaneTab(paneId, path)
+    const remainingLeaves = allLeaves(get().paneLayout)
+    const stillInSamePaneCanonical =
+      remainingLeaves
+        .find((l) => l.id === paneId)
+        ?.tabs.some((t) => tabInstanceIdForPaneTab(paneId, t) === closedInstanceId) ?? false
+    if (!stillInSamePaneCanonical) {
+      clearTabUiState(closedInstanceId)
+    }
+    const openInAnyPane = remainingLeaves.some((l) => l.tabs.includes(path))
+    if (isChatTabPath(path)) {
+      const closedKey = chatKey(path)
+      if (closedKey && !openInAnyPane && !hasLiveSideSession(closedKey)) {
+        // Keep unsent drafts in zen:chat-drafts:v1; clear composer prefs & generation selection.
+        notifyChatLastClose(closedKey)
+      }
+    } else if (!isWorkspaceVirtualTabPath(path)) {
+      const stillOpenNote =
+        openInAnyPane ||
+        get().pinnedRefPath === path ||
+        linkPopoverHolds(get(), path)
+      if (!stillOpenNote) {
+        clearNoteCodeBlockFolds(path)
+      }
+    }
   },
 
   reorderTabInPane: (paneId, dragPath, targetPath, position) => {
@@ -11346,6 +11432,12 @@ export const useStore = create<Store>((set, get) => {
         ...activeFieldsFrom(ensured.layout, targetPaneId, nextContents, nextDirty)
       }
     })
+    if (sourcePaneId !== targetPaneId) {
+      moveTabUiState(
+        tabInstanceIdForPaneTab(sourcePaneId, path),
+        tabInstanceIdForPaneTab(targetPaneId, path),
+      )
+    }
   },
 
   splitPaneWithTab: async ({ targetPaneId, edge, path, sourcePaneId }) => {
@@ -11366,10 +11458,16 @@ export const useStore = create<Store>((set, get) => {
         return
       }
     }
+    let movedToLeafId: string | null = null
     set((cur) => {
       let layout = cur.paneLayout
+      let removedFromSource = false
       if (sourcePaneId && sourcePaneId !== targetPaneId) {
-        layout = updateLeaf(layout, sourcePaneId, (l) => leafWithoutTab(l, path)) ?? makeLeaf()
+        const sourceBefore = findLeaf(layout, sourcePaneId)
+        if (sourceBefore?.tabs.includes(path)) {
+          layout = updateLeaf(layout, sourcePaneId, (l) => leafWithoutTab(l, path)) ?? makeLeaf()
+          removedFromSource = true
+        }
       }
       // After removing the source tab, the target pane id must still
       // exist. If the source WAS the target, that's only valid when the
@@ -11380,11 +11478,15 @@ export const useStore = create<Store>((set, get) => {
           // Only one tab and we're trying to split it off itself — nothing to do.
           return cur
         }
-        layout = updateLeaf(layout, targetPaneId, (l) => leafWithoutTab(l, path)) ?? layout
+        if (sameLeaf.tabs.includes(path)) {
+          layout = updateLeaf(layout, targetPaneId, (l) => leafWithoutTab(l, path)) ?? layout
+          removedFromSource = true
+        }
       }
       const targetLeaf = findLeaf(layout, targetPaneId)
       if (!targetLeaf) return cur
       const newLeaf = makeLeaf([path], path)
+      if (removedFromSource) movedToLeafId = newLeaf.id
       layout = splitLeaf(layout, targetPaneId, edge, newLeaf)
       const stillOpen =
         cur.pinnedRefPath === path ||
@@ -11415,6 +11517,12 @@ export const useStore = create<Store>((set, get) => {
         ...activeFieldsFrom(layout, newLeaf.id, nextContents, nextDirty)
       }
     })
+    if (sourcePaneId && movedToLeafId) {
+      moveTabUiState(
+        tabInstanceIdForPaneTab(sourcePaneId, path),
+        tabInstanceIdForPaneTab(movedToLeafId, path),
+      )
+    }
   },
 
   setPaneModeForPath: (paneId, path, mode) => {
@@ -11554,6 +11662,7 @@ export const useStore = create<Store>((set, get) => {
       noteIndexRequest += 1
       taskIndexRevision += 1
       assetIndexRequest += 1
+      const prevLayout = get().paneLayout
       set((s) => ({
         ...rewriteFolderWorkspace(s, prefix, null),
         notes: s.notes.filter((note) => !note.path.startsWith(prefix)),
@@ -11574,6 +11683,7 @@ export const useStore = create<Store>((set, get) => {
           folderColors: removeFolderColors(s.vaultSettings.folderColors, folder, subpath)
         }
       }))
+      syncTabUiAfterPathRewrite(prevLayout, prefix, null)
       savePrefs(collectPrefs(get()))
       writeManualOrder(get().vault?.root ?? '', get().manualNoteOrder)
       await get().applyFavorites(

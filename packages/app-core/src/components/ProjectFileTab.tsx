@@ -20,6 +20,7 @@ import { useToastStore } from '../lib/toast'
 import { findLeaf } from '../lib/pane-layout'
 import { findExistingTabLeaf } from '../lib/workspace-tabs'
 import { useStore } from '../store'
+import { useTabUiState } from '../lib/tab-ui-state'
 import { useWorktree } from './sessions/workbench'
 import { CodeEditorCore } from './CodeEditorCore'
 import { LazyPreview } from './LazyPreview'
@@ -66,12 +67,12 @@ export default function ProjectFileTab({ target }: { target: ProjectFileTarget }
   const extReady = useProjectAdminServiceReady()
   const { tree } = useWorktree()
 
-  const [mdMode, setMdMode] = useState<MdViewMode>('split')
-  const [svgMode, setSvgMode] = useState<'preview' | 'source'>('preview')
-  const [tableMode, setTableMode] = useState<'table' | 'source'>('table')
-  const [lineWrap, setLineWrap] = useState<boolean>(() => useStore.getState().wordWrap)
+  const [mdMode, setMdMode] = useTabUiState<MdViewMode>('projectFile.mdMode', 'split')
+  const [svgMode, setSvgMode] = useTabUiState<'preview' | 'source'>('projectFile.svgMode', 'preview')
+  const [tableMode, setTableMode] = useTabUiState<'table' | 'source'>('projectFile.tableMode', 'table')
+  const [lineWrap, setLineWrap] = useTabUiState<boolean>('projectFile.lineWrap', () => useStore.getState().wordWrap)
   const [backlinks, setBacklinks] = useState<UriBacklinksResult | null>(null)
-  const [backlinksOpen, setBacklinksOpen] = useState(false)
+  const [backlinksOpen, setBacklinksOpen] = useTabUiState<boolean>('projectFile.backlinksOpen', false)
   const backlinksRef = useRef<HTMLDivElement | null>(null)
 
   const fileBacklinkUri = useMemo(
@@ -111,18 +112,38 @@ export default function ProjectFileTab({ target }: { target: ProjectFileTarget }
     return () => window.removeEventListener('focus', onFocus)
   }, [key, extReady])
 
+  const prevBacklinkUriRef = useRef(fileBacklinkUri)
+  const prevErrorCodeRef = useRef(buffer?.errorCode)
   // Query cross-plane Vault backlinks for `maxa://file/<relPath>`.
   useEffect(() => {
+    const uriChanged = prevBacklinkUriRef.current !== fileBacklinkUri
+    const isProtected = buffer?.errorCode === 'sensitive_file_protected'
+    const becameProtected = isProtected && prevErrorCodeRef.current !== 'sensitive_file_protected'
+    prevBacklinkUriRef.current = fileBacklinkUri
+    prevErrorCodeRef.current = buffer?.errorCode
     setBacklinks(null)
-    setBacklinksOpen(false)
-    if (!window.zen?.getBacklinksByUri || buffer?.errorCode === 'sensitive_file_protected') return
+    if (uriChanged || becameProtected) {
+      setBacklinksOpen(false)
+    }
+    if (!window.zen?.getBacklinksByUri || isProtected) {
+      if (isProtected) setBacklinksOpen(false)
+      return
+    }
     let cancelled = false
     void fetchBacklinksByUri(fileBacklinkUri)
       .then((res) => {
-        if (!cancelled) setBacklinks(res.count > 0 ? res : null)
+        if (cancelled) return
+        if (res.count > 0) {
+          setBacklinks(res)
+        } else {
+          setBacklinks(null)
+          setBacklinksOpen(false)
+        }
       })
       .catch(() => {
-        if (!cancelled) setBacklinks(null)
+        if (cancelled) return
+        setBacklinks(null)
+        setBacklinksOpen(false)
       })
     return () => {
       cancelled = true

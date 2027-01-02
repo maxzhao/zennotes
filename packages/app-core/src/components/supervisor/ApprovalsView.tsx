@@ -1,6 +1,7 @@
 import { t as tr } from '@shared/i18n'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef } from 'react'
+import { useTabUiState } from '../../lib/tab-ui-state'
 import { useApprovalSelection, useApprovalSelectionNonce, type ApprovalsCenterTab } from '../sessions/navigation'
 import { askKey, useSettled } from '../sessions/summary'
 import { ServiceScope } from './ServiceScope'
@@ -16,14 +17,20 @@ export default function ApprovalsView() {
   const { all, id, tab: requestedTab } = useApprovalSelection()
   const nonce = useApprovalSelectionNonce((s) => s.value)
   const settled = useSettled()
-  const [filter, setFilter] = useState('')
-  const [userTab, setUserTab] = useState<ApprovalsCenterTab | null>(
-    requestedTab ?? (id ? 'approvals' : null),
+  const [filter, setFilter] = useTabUiState<string>('approvals.filter', '')
+  const [userTab, setUserTab] = useTabUiState<ApprovalsCenterTab | null>(
+    'approvals.userTab',
+    () => requestedTab ?? (id ? 'approvals' : null),
   )
+  const [handledNonce, setHandledNonce] = useTabUiState<number>('approvals.handledNonce', nonce)
+  const lastNonceRef = useRef(handledNonce)
 
   useEffect(() => {
+    if (nonce === lastNonceRef.current) return
+    lastNonceRef.current = nonce
+    setHandledNonce(nonce)
     setUserTab(requestedTab ?? (id ? 'approvals' : null))
-  }, [nonce, requestedTab, id])
+  }, [nonce, requestedTab, id, setHandledNonce, setUserTab])
 
   const showGlobal = global || all
   const settledCount = (overview?.needs_you ?? []).filter((c) => settled.has(askKey(c.request_id))).length

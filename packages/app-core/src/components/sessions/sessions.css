@@ -767,6 +767,80 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.zn-chat-code-wrap {
+  margin-block: var(--chat-para-gap, 0.45rem);
+  max-width: 100%;
+  border-radius: 0.625rem;
+  overflow: hidden;
+  @apply border border-paper-300/90 bg-paper-200;
+}
+.zn-chat-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-height: 28px;
+  padding: 0.22rem 0.4rem 0.22rem 0.7rem;
+  @apply border-b border-paper-300/75 bg-paper-50/75;
+}
+.zn-chat-code-lang {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: none;
+  font-family: var(--z-mono-font, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  @apply text-ink-500;
+}
+.zn-chat-code-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  flex: none;
+  transition: opacity 140ms ease;
+}
+@media (hover: hover) {
+  .zn-chat-code-wrap:not(:hover):not(:focus-within) .zn-chat-code-actions {
+    opacity: 0.72;
+  }
+}
+.zn-chat-code-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding-inline: 0.45rem;
+  border-radius: 0.35rem;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  @apply text-ink-700 hover:bg-paper-200 hover:text-ink-900;
+}
+.zn-chat-code-btn:focus-visible {
+  outline: 2px solid rgb(var(--z-accent) / 0.6);
+  outline-offset: 1px;
+}
+.zn-chat-code-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.zn-chat-code-btn[data-copy-state='copied'] {
+  color: rgb(var(--z-green));
+}
+.zn-chat-code-btn[data-copy-state='failed'] {
+  color: rgb(var(--z-red));
+}
+.zn-chat-markdown .zn-chat-code-wrap > pre,
+.zn-chat-markdown .zn-chat-code-wrap > .zn-chat-diagram-pending {
+  margin: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 0.7rem 0.85rem;
+}
 .zn-chat-table-wrap {
   position: relative;
   margin-block: var(--chat-para-gap, 0.45rem);
@@ -1284,7 +1358,7 @@
   inset: 0;
   background: color-mix(in srgb, theme('colors.paper.100') 82%, transparent);
 }
-.zn-project-background ~ div .zn-chat-body :is(pre, .zn-chat-table-wrap) {
+.zn-project-background ~ div .zn-chat-body :is(pre, .zn-chat-table-wrap, .zn-chat-code-wrap) {
   @apply bg-paper-50;
 }
 .zn-queued-bar {

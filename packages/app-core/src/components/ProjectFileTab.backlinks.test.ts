@@ -23,6 +23,13 @@ vi.mock('../lib/project-files', async (importOriginal) => {
 import { useStore } from '../store'
 import { projectFileKey, useProjectFileStore } from '../lib/project-files'
 import { fetchBacklinksByUri } from '../lib/server-links'
+import {
+  getTabUiStateSlice,
+  resetTabUiStateForTest,
+  setTabUiStateSlice,
+  TabInstanceContext,
+  tabInstanceIdForPaneTab,
+} from '../lib/tab-ui-state'
 import { makeExtensionAPI } from './ExtensionHost'
 import ProjectFileTab from './ProjectFileTab'
 
@@ -282,5 +289,54 @@ describe('P1 cross-plane backlinks (bridge helper, ExtensionHost API, ProjectFil
       root.render(createElement(ProjectFileTab, { target: secretTarget }))
     })
     expect(getBacklinksByUri).not.toHaveBeenCalled()
+  })
+
+  it('preserves backlinksOpen across remount when backlinks exist and closes when empty', async () => {
+    resetTabUiStateForTest()
+    const getBacklinksByUri = vi.fn(async () => ({
+      uri: 'maxa://file/lua/maxa/init.lua',
+      canonical: 'maxa://file/lua/maxa/init.lua',
+      count: 1,
+      references: [{ source: 'specs/runtime.md', title: 'Runtime', line: 1, raw: 'maxa://file/lua/maxa/init.lua' }],
+    }))
+    Object.defineProperty(window, 'zen', { configurable: true, value: { getBacklinksByUri } })
+    const tabPath = `zen://project-file/${target.path}`
+    const ctx = {
+      instanceId: tabInstanceIdForPaneTab('pane-file', tabPath),
+      paneId: 'pane-file',
+      path: tabPath,
+      canonicalPath: tabPath,
+      kind: 'pane' as const,
+    }
+    setTabUiStateSlice(ctx.instanceId, 'projectFile.backlinksOpen', true)
+
+    await act(async () => {
+      root.render(createElement(TabInstanceContext.Provider, { value: ctx }, createElement(ProjectFileTab, { target })))
+    })
+    await act(async () => {
+      await vi.waitFor(() => {
+        expect(host.querySelector('[data-file-backlinks-trigger]')?.textContent).toBe('关联笔记 (1)')
+      })
+    })
+    expect(host.querySelector('[data-file-backlinks-menu]')).not.toBeNull()
+    expect(getTabUiStateSlice(ctx.instanceId, 'projectFile.backlinksOpen', false)).toBe(true)
+
+    getBacklinksByUri.mockResolvedValue({
+      uri: 'maxa://file/lua/maxa/init.lua',
+      canonical: 'maxa://file/lua/maxa/init.lua',
+      count: 0,
+      references: [],
+    })
+    act(() => root.render(createElement('div', null, 'away')))
+    await act(async () => {
+      root.render(createElement(TabInstanceContext.Provider, { value: ctx }, createElement(ProjectFileTab, { target })))
+    })
+    await act(async () => {
+      await vi.waitFor(() => {
+        expect(getTabUiStateSlice(ctx.instanceId, 'projectFile.backlinksOpen', true)).toBe(false)
+      })
+    })
+    expect(host.querySelector('[data-file-backlinks-trigger]')).toBeNull()
+    resetTabUiStateForTest()
   })
 })

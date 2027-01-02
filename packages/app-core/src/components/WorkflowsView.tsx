@@ -22,6 +22,7 @@ import type {
   WorkflowUndoResult,
   WriteWorkflowInput
 } from '@bridge-contract/workflows'
+import { useTabUiState } from '../lib/tab-ui-state'
 import { WORKFLOWS_REL_DIR } from '@shared/workflows-view'
 import { NODE_DEFS, nodeDef } from '@shared/workflows/nodes'
 import type { NodeCategory, NodeDef, ParamSpec } from '@shared/workflows/nodes'
@@ -1162,8 +1163,8 @@ export function WorkflowsView(): JSX.Element {
   const [items, setItems] = useState<LoadedWorkflow[] | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [reloadToken, setReloadToken] = useState(0)
-  const [cursor, setCursor] = useState(0)
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [cursor, setCursor] = useTabUiState<number>('workflows.cursor', 0)
+  const [selectedId, setSelectedId] = useTabUiState<string | null>('workflows.selectedId', null)
   // Tagged with the workflow it describes: a plan that arrives after the
   // selection moved on would otherwise label the new graph with the old
   // workflow's counts, which is worse than showing none.
@@ -1184,11 +1185,11 @@ export function WorkflowsView(): JSX.Element {
 
   // Authoring state. `draft === null` is the read-only view; nothing below here
   // matters until the editor is open.
-  const [draft, setDraft] = useState<WorkflowDraft | null>(null)
+  const [draft, setDraft] = useTabUiState<WorkflowDraft | null>('workflows.draft', null)
   // The draft text the graph is drawn from: the same string, one debounce tick
   // behind, so the canvas keeps up with typing without re-planning the vault on
   // every keystroke.
-  const [previewText, setPreviewText] = useState('')
+  const [previewText, setPreviewText] = useState(() => draft?.text ?? '')
   const [saving, setSaving] = useState(false)
   // A draft/active flip in flight. Separate from `saving`, which is about the
   // author's own edit: these two writes can never overlap on one file (the flip
@@ -1207,7 +1208,7 @@ export function WorkflowsView(): JSX.Element {
    * the two is what would make a structural edit yank the user into a view they
    * did not ask for.
    */
-  const [textMode, setTextMode] = useState(false)
+  const [textMode, setTextMode] = useTabUiState<boolean>('workflows.textMode', false)
 
   // Canvas editing state. All three are view state over the same draft text:
   // nothing here is a second representation of the workflow.
@@ -1220,7 +1221,7 @@ export function WorkflowsView(): JSX.Element {
    * reading a single id, and a group simply reads as no single node, so nothing
    * that edits one step can fire against five.
    */
-  const [selectedNodeIds, setSelectedNodeIds] = useState<readonly string[]>([])
+  const [selectedNodeIds, setSelectedNodeIds] = useTabUiState<readonly string[]>('workflows.selectedNodeIds', [])
   const selectedNodeId = selectedNodeIds.length === 1 ? selectedNodeIds[0] : null
   /**
    * Select exactly one node, or nothing. Accepts the updater form because the
@@ -1262,8 +1263,8 @@ export function WorkflowsView(): JSX.Element {
   // the LAST entry in it, not the only one), and the reference is the answer to
   // "how do I know what to write", so both are plain view state: nothing here
   // touches the vault.
-  const [galleryOpen, setGalleryOpen] = useState(false)
-  const [referenceOpen, setReferenceOpen] = useState(false)
+  const [galleryOpen, setGalleryOpen] = useTabUiState<boolean>('workflows.galleryOpen', false)
+  const [referenceOpen, setReferenceOpen] = useTabUiState<boolean>('workflows.referenceOpen', false)
   /**
    * A workflow that arrived from outside, reviewed and awaiting an answer.
    *
@@ -1566,13 +1567,26 @@ export function WorkflowsView(): JSX.Element {
   // workflow that was just created wants its source step under the inspector,
   // and this reset is the only thing that runs late enough to be trusted with
   // that. Consumed here so it can never leak onto the next workflow.
+  const lastSettledActiveIdRef = useRef<string | null | undefined>(undefined)
   useEffect(() => {
+    if (items === null) return
+    if (lastSettledActiveIdRef.current === undefined) {
+      lastSettledActiveIdRef.current = activeId
+      if (pendingNodeId.current !== null) {
+        const wanted = pendingNodeId.current
+        pendingNodeId.current = null
+        setSelectedNodeId(wanted)
+      }
+      return
+    }
+    if (lastSettledActiveIdRef.current === activeId) return
+    lastSettledActiveIdRef.current = activeId
     const wanted = pendingNodeId.current
     pendingNodeId.current = null
     setSelectedNodeId(wanted)
     setConnectError(null)
     setPicker(null)
-  }, [activeId])
+  }, [activeId, items])
 
   // A refusal is an answer to a gesture, not a state of the workflow, so it
   // fades on its own. Long enough to read a sentence, short enough that it is
@@ -1607,8 +1621,9 @@ export function WorkflowsView(): JSX.Element {
   }, [list, selectedId, tutorialStep])
 
   useEffect(() => {
+    if (items === null) return
     if (cursor > 0 && cursor >= list.length) setCursor(Math.max(0, list.length - 1))
-  }, [cursor, list.length])
+  }, [cursor, items, list.length])
 
   const activeNote = useMemo(
     () => (selectedPath ? (notes.find((note) => note.path === selectedPath) ?? null) : null),

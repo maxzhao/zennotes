@@ -3020,6 +3020,125 @@ it('enhances chat tables with wrapper, colgroup heuristics, copy, and wide modal
     }
   }))
 
+it('enhances chat code blocks with header, language label, copy feedback, diagram pending support, and CodeViewerModal', () =>
+  withChat('chat-code-blocks', async (_host, channel) => {
+    const { useChatDisplayPrefs } = await import('./chat-display-prefs')
+    const { setLocale } = await import('@shared/i18n')
+    const prevWrap = useChatDisplayPrefs.getState().codeWrap
+    const writeText = vi.fn(() => Promise.resolve())
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const win = window as unknown as { zen?: Window['zen'] }
+    const prevZen = win.zen
+    const root = document.createElement('div')
+    document.body.appendChild(root)
+    const r = createRoot(root)
+    try {
+      setLocale('zh-CN')
+      useChatDisplayPrefs.setState({ codeWrap: true })
+      const md = [
+        '```typescript',
+        '/* line 1',
+        'line 2 */',
+        'const greet = "hi"',
+        '```',
+        '',
+        '```',
+        '```',
+        '',
+        '```mermaid',
+        'graph LR',
+        '  A --> B',
+        '```',
+      ].join('\n')
+
+      act(() => r.render(createElement(RichText, { text: md, channel, streaming: true })))
+      const wraps = root.querySelectorAll<HTMLElement>('.zn-chat-code-wrap')
+      expect(wraps).toHaveLength(3)
+
+      // First block: language header + copy + expand
+      const firstHeader = wraps[0]!.querySelector<HTMLElement>(':scope > .zn-chat-code-header')
+      expect(firstHeader?.querySelector('.zn-chat-code-lang')?.textContent).toBe('typescript')
+      const copyBtn = wraps[0]!.querySelector<HTMLButtonElement>('[data-chat-code-action="copy"]')!
+      const expandBtn = wraps[0]!.querySelector<HTMLButtonElement>('[data-chat-code-action="expand"]')!
+      expect(copyBtn.disabled).toBe(false)
+      expect(expandBtn.disabled).toBe(false)
+
+      // Copy succeeds with feedback and restores after 1500ms
+      vi.useFakeTimers()
+      act(() => copyBtn.click())
+      expect(writeText).toHaveBeenCalledWith('/* line 1\nline 2 */\nconst greet = "hi"\n')
+      expect(copyBtn.textContent).toBe('已复制')
+      expect(copyBtn.dataset.copyState).toBe('copied')
+      act(() => vi.advanceTimersByTime(1500))
+      expect(copyBtn.textContent).toBe('复制代码')
+      expect(copyBtn.dataset.copyState).toBeUndefined()
+
+      // Empty code block disables copy & expand
+      const emptyCopy = wraps[1]!.querySelector<HTMLButtonElement>('[data-chat-code-action="copy"]')!
+      const emptyExpand = wraps[1]!.querySelector<HTMLButtonElement>('[data-chat-code-action="expand"]')!
+      expect(emptyCopy.disabled).toBe(true)
+      expect(emptyExpand.disabled).toBe(true)
+
+      // Streaming deferred diagram retains language label and copy action
+      expect(wraps[2]!.querySelector('.zn-chat-code-lang')?.textContent).toBe('mermaid')
+      expect(wraps[2]!.querySelector('pre.zn-chat-diagram-pending')).not.toBeNull()
+
+      // Expand opens CodeViewerModal inheriting codeWrap=true
+      act(() => expandBtn.click())
+      const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!
+      expect(dialog.textContent).toContain('代码宽窗预览')
+      expect(dialog.textContent).toContain('typescript · 3 行')
+      const viewer = dialog.querySelector<HTMLElement>('.zn-code-viewer')!
+      expect(viewer.getAttribute('data-wrap')).toBe('true')
+      expect(viewer.getAttribute('data-line-numbers')).toBe('false')
+
+      // Toggle wrap off
+      const wrapBtn = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+        b.textContent === '不折行',
+      )!
+      act(() => wrapBtn.click())
+      expect(viewer.getAttribute('data-wrap')).toBe('false')
+
+      // Toggle line numbers on: multiline comment stays balanced & textContent omits line numbers
+      const lnBtn = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+        b.textContent === '行号',
+      )!
+      act(() => lnBtn.click())
+      expect(viewer.getAttribute('data-line-numbers')).toBe('true')
+      const lines = viewer.querySelectorAll<HTMLElement>('.zn-code-viewer-line')
+      expect(lines).toHaveLength(3)
+      expect(lines[0]?.getAttribute('data-line')).toBe('1')
+      expect(lines[1]?.getAttribute('data-line')).toBe('2')
+      expect(lines[2]?.getAttribute('data-line')).toBe('3')
+      expect(lines[0]?.textContent).toBe('/* line 1')
+      expect(lines[1]?.textContent).toBe('line 2 */')
+      expect(lines[0]?.querySelector('span.hljs-comment')?.textContent).toBe('/* line 1')
+      expect(lines[1]?.querySelector('span.hljs-comment')?.textContent).toBe('line 2 */')
+      expect(viewer.querySelector('code')?.textContent).toBe('/* line 1line 2 */const greet = "hi"')
+
+      // Copy inside modal reports failure cleanly when clipboard bridge is unavailable
+      delete win.zen
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+      const modalCopy = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+        b.textContent === '复制代码',
+      )!
+      act(() => modalCopy.click())
+      expect(modalCopy.textContent).toBe('复制失败')
+      expect(modalCopy.dataset.copyState).toBe('failed')
+
+      // Inline copy failure feedback also displays properly
+      act(() => copyBtn.click())
+      expect(copyBtn.textContent).toBe('复制失败')
+      expect(copyBtn.dataset.copyState).toBe('failed')
+    } finally {
+      vi.useRealTimers()
+      useChatDisplayPrefs.setState({ codeWrap: prevWrap })
+      win.zen = prevZen
+      act(() => r.unmount())
+      root.remove()
+    }
+  }))
+
 it('fills and expands composer on Ctrl/Meta+click and mobile long-press without direct sending', () =>
   withChat('suggestion-fill', async (host, channel) => {
     const { EditorView } = await import('@codemirror/view')

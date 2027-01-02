@@ -4,6 +4,17 @@ import { chatKey, chatTabPath } from '@shared/web-chat'
 import { allLeaves, findLeaf } from '../../lib/pane-layout'
 import { useStore } from '../../store'
 import { webWorkspace } from '../../lib/web-workspace'
+import {
+  clearTabUiState,
+  getTabUiStateSlice,
+  hasTabUiStateSlice,
+  moveTabUiState,
+  notifyChatLastClose,
+  registerLiveSidesProvider,
+  setTabUiStateSlice,
+  tabInstanceIdForPaneTab,
+  tabInstanceIdForSide,
+} from '../../lib/tab-ui-state'
 
 export type ChatSide = 'dock' | 'overlay'
 export interface OverlayPos {
@@ -109,6 +120,19 @@ function loadLayout(remote?: unknown): Layout {
   }
 }
 export const useChatLayout = create<Layout>(()=>loadLayout())
+registerLiveSidesProvider(() => Object.keys(useChatLayout.getState().sides))
+if (typeof window !== 'undefined') {
+  window.addEventListener('zn:chat-tab-last-close', (event) => {
+    const key = (event as CustomEvent<{ sessionKey?: string }>).detail?.sessionKey
+    if (!key) return
+    useChatLayout.setState((s) => {
+      if (!Object.hasOwn(s.roster, key)) return s
+      const next = { ...s.roster }
+      delete next[key]
+      return { roster: next }
+    })
+  })
+}
 let restoring = false
 function restoreLayout(remote: unknown) {
   if (!remote) return
@@ -199,12 +223,21 @@ export function releaseSide(key: string) {
   ) {
     useStore.getState().setFocusedPanel('editor')
   }
+  clearTabUiState(tabInstanceIdForSide(key))
+  if (chatRefs(key) === 0) {
+    // Keep unsent drafts in zen:chat-drafts:v1; clear composer prefs, generation selection, and roster.
+    notifyChatLastClose(key)
+  }
 }
 // Add destination before releasing source. The channel never observes a zero
 // count, including during an asynchronous pane close or a split transition.
 export async function moveSide(key: string, side: ChatSide) {
-  useChatLayout.setState((s) => ({ sides: { ...s.sides, [key]: side }, visible: key, collapsed: undefined, sideFocused: true }))
   const path = chatTabPath(key)
+  const sourcePane = allLeaves(useStore.getState().paneLayout).find((p) => p.tabs.includes(path))
+  if (sourcePane) {
+    moveTabUiState(tabInstanceIdForPaneTab(sourcePane.id, path), tabInstanceIdForSide(key))
+  }
+  useChatLayout.setState((s) => ({ sides: { ...s.sides, [key]: side }, visible: key, collapsed: undefined, sideFocused: true }))
   const { paneLayout, closeTabInPane } = useStore.getState()
   for (const pane of allLeaves(paneLayout)) if (pane.tabs.includes(path)) await closeTabInPane(pane.id, path)
 }
@@ -214,11 +247,58 @@ export async function moveMain(key: string) {
   const leaves = allLeaves(state.paneLayout)
   const preferred = leaves.find((p) => p.id === state.activePaneId && p.tabs.includes(path))
   const existing = preferred ?? leaves.find((p) => p.tabs.includes(path))
-  await state.openNoteInPane(existing?.id ?? state.activePaneId, path)
+  const targetPaneId = existing?.id ?? state.activePaneId
+  if (useChatLayout.getState().sides[key]) {
+    moveTabUiState(tabInstanceIdForSide(key), tabInstanceIdForPaneTab(targetPaneId, path))
+  }
+  await state.openNoteInPane(targetPaneId, path)
   if (allLeaves(useStore.getState().paneLayout).some((p) => p.tabs.includes(path))) releaseSide(key)
 }
+export interface RosterUiState {
+  open: boolean
+  manual: boolean
+}
+
 export function toggleRoster(key: string) {
-  useChatLayout.setState((s) => ({ roster: { ...s.roster, [key]: !s.roster[key] } }))
+  const path = chatTabPath(key)
+  const state = useStore.getState()
+  const matchingPanes = allLeaves(state.paneLayout).filter((p) => p.tabs.includes(path))
+  const hasSide = !!useChatLayout.getState().sides[key]
+  const preferredId =
+    matchingPanes.find((p) => p.id === state.activePaneId)
+      ? tabInstanceIdForPaneTab(state.activePaneId, path)
+      : matchingPanes[0]
+        ? tabInstanceIdForPaneTab(matchingPanes[0].id, path)
+        : hasSide
+          ? tabInstanceIdForSide(key)
+          : null
+  const currentOpen =
+    preferredId && hasTabUiStateSlice(preferredId, 'session.roster', 'session')
+      ? getTabUiStateSlice<RosterUiState>(
+          preferredId,
+          'session.roster',
+          { open: Boolean(useChatLayout.getState().roster[key]), manual: false },
+          'session',
+        ).open
+      : Boolean(useChatLayout.getState().roster[key])
+  const nextOpen = !currentOpen
+  useChatLayout.setState((s) => ({ roster: { ...s.roster, [key]: nextOpen } }))
+  for (const pane of matchingPanes) {
+    setTabUiStateSlice<RosterUiState>(
+      tabInstanceIdForPaneTab(pane.id, path),
+      'session.roster',
+      { open: nextOpen, manual: true },
+      'session',
+    )
+  }
+  if (hasSide) {
+    setTabUiStateSlice<RosterUiState>(
+      tabInstanceIdForSide(key),
+      'session.roster',
+      { open: nextOpen, manual: true },
+      'session',
+    )
+  }
 }
 export function clearChatLayout() {
   useChatLayout.setState(empty, true)

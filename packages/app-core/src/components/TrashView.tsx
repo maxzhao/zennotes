@@ -1,6 +1,7 @@
 import { runNoteLifecycleAction, runEmptyTrash } from '../lib/note-lifecycle-actions'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DeletedAsset, NoteMeta } from '@shared/ipc'
+import { useTabUiState } from '../lib/tab-ui-state'
 import { isTrashViewActive, useStore } from '../store'
 import { ArrowUpRightIcon, TrashIcon } from './icons'
 import { CopyButton } from './CopyButton'
@@ -39,8 +40,8 @@ export function TrashView(): JSX.Element {
   const amActive = useStore(isTrashViewActive)
   const trashLabel = getSystemFolderLabel('trash', systemFolderLabels)
 
-  const [filter, setFilter] = useState('')
-  const [cursorIndex, setCursorIndex] = useState(0)
+  const [filter, setFilter] = useTabUiState<string>('trash.filter', '')
+  const [cursorIndex, setCursorIndex] = useTabUiState<number>('trash.cursorIndex', 0)
   const [deletedAssets, setDeletedAssets] = useState<DeletedAsset[]>([])
   const filterRef = useRef<HTMLInputElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)

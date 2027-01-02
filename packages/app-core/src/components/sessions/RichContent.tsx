@@ -23,7 +23,8 @@ import { currentBundleIndex } from '../../bundles'
 import { bundleManifestFromHref } from '../../lib/bundle-links'
 import { describeMaxaLink, navigateMaxaLink } from '../../lib/navigate-maxa-link'
 import { useStore } from '../../store'
-import { MediaViewerModal, UnifiedMediaView, type UnifiedMediaKind } from '../media'
+import { countCodeLines, getCodeLanguage } from '../../lib/code-block-copy'
+import { CodeViewerModal, MediaViewerModal, UnifiedMediaView, type UnifiedMediaKind } from '../media'
 import { DiagramViewerModal, type ViewerDiagram, type ViewerDiagramKind } from '../DiagramViewerModal'
 import { useChatDisplayPrefs } from './chat-display-prefs'
 import {
@@ -348,6 +349,82 @@ interface ChatTableEntry {
   markdown: string
 }
 
+interface ChatCodeEntry {
+  html: string
+  text: string
+  language: string
+  className: string
+  lineCount: number
+  isDiagramPending: boolean
+}
+
+function enhanceChatCodeBlocks(
+  fragment: DocumentFragment,
+  labels: { copy: string; expand: string },
+): ChatCodeEntry[] {
+  const codeBlocks: ChatCodeEntry[] = []
+  const nodes = Array.from(fragment.querySelectorAll<HTMLPreElement>('pre'))
+  for (const pre of nodes) {
+    if (pre.closest('.zn-chat-code-wrap')) continue
+    const code = pre.querySelector<HTMLElement>(':scope > code')
+    if (!code) continue
+
+    const text = code.textContent ?? ''
+    const language = getCodeLanguage(code)
+    const idx = codeBlocks.length
+    codeBlocks.push({
+      html: code.innerHTML,
+      text,
+      language,
+      className: code.className,
+      lineCount: countCodeLines(text),
+      isDiagramPending: pre.classList.contains('zn-chat-diagram-pending'),
+    })
+
+    const isEmpty = text.length === 0
+    const wrap = document.createElement('div')
+    wrap.className = 'zn-chat-code-wrap'
+    wrap.setAttribute('data-chat-code-idx', String(idx))
+
+    const header = document.createElement('div')
+    header.className = 'zn-chat-code-header'
+
+    const lang = document.createElement('span')
+    lang.className = 'zn-chat-code-lang'
+    lang.textContent = language
+
+    const actions = document.createElement('div')
+    actions.className = 'zn-chat-code-actions'
+
+    const copyBtn = document.createElement('button')
+    copyBtn.type = 'button'
+    copyBtn.className = 'zn-chat-code-btn'
+    copyBtn.textContent = labels.copy
+    copyBtn.setAttribute('data-chat-code-action', 'copy')
+    copyBtn.setAttribute('data-code-idx', String(idx))
+    copyBtn.setAttribute('aria-label', labels.copy)
+    copyBtn.disabled = isEmpty
+
+    const expandBtn = document.createElement('button')
+    expandBtn.type = 'button'
+    expandBtn.className = 'zn-chat-code-btn'
+    expandBtn.textContent = labels.expand
+    expandBtn.setAttribute('data-chat-code-action', 'expand')
+    expandBtn.setAttribute('data-code-idx', String(idx))
+    expandBtn.setAttribute('aria-label', labels.expand)
+    expandBtn.disabled = isEmpty
+
+    actions.append(copyBtn, expandBtn)
+    header.append(lang, actions)
+
+    if (pre.parentNode) {
+      pre.parentNode.insertBefore(wrap, pre)
+      wrap.append(header, pre)
+    }
+  }
+  return codeBlocks
+}
+
 const WIDE_CHAR_RE = /[\u1100-\u115f\u2e80-\u9fff\uac00-\ud7a3\uff00-\uff60\uffe0-\uffe6]/
 
 function visualWidth(text: string): number {
@@ -514,6 +591,7 @@ export const RichText = memo(function RichText({
   const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string; relPath?: string } | null>(null)
   const [expandedDiagram, setExpandedDiagram] = useState<ViewerDiagram | null>(null)
   const [expandedTable, setExpandedTable] = useState<ChatTableEntry | null>(null)
+  const [expandedCode, setExpandedCode] = useState<ChatCodeEntry | null>(null)
   const [tableWrap, setTableWrap] = useState(true)
   const [modalTableCopied, setModalTableCopied] = useState(false)
   const themeId = useStore((s) => s.themeId)
@@ -527,6 +605,8 @@ export const RichText = memo(function RichText({
   const themeKey = `${themeId}:${themeMode}`
   const copyTableLabel = tr('sessions.copyTable')
   const expandTableLabel = tr('sessions.expandTable')
+  const copyCodeLabel = tr('sessions.copyCode')
+  const expandCodeLabel = tr('sessions.expandCode')
   useEffect(() => () => {
     for (const timer of copyFeedbackTimers.current.values()) window.clearTimeout(timer)
     copyFeedbackTimers.current.clear()
@@ -620,6 +700,7 @@ export const RichText = memo(function RichText({
           const pre = document.createElement('pre')
           pre.className = 'zn-chat-diagram-pending'
           const code = document.createElement('code')
+          code.className = `language-${spec.kind}`
           code.textContent = el.getAttribute(spec.attr) ?? el.textContent ?? ''
           pre.appendChild(code)
           el.replaceWith(pre)
@@ -637,9 +718,13 @@ export const RichText = memo(function RichText({
       copy: copyTableLabel,
       expand: expandTableLabel,
     })
+    const codeBlocks = enhanceChatCodeBlocks(template.content, {
+      copy: copyCodeLabel,
+      expand: expandCodeLabel,
+    })
     const bundleCandidates = channel ? extractBundleCandidates(text) : []
-    return { html: template.innerHTML, actions, bundleCandidates, tables }
-  }, [text, channel, !!onSelect, deferDiagrams, streaming, mathRenderer, copyTableLabel, expandTableLabel])
+    return { html: template.innerHTML, actions, bundleCandidates, tables, codeBlocks }
+  }, [text, channel, !!onSelect, deferDiagrams, streaming, mathRenderer, copyTableLabel, expandTableLabel, copyCodeLabel, expandCodeLabel])
 
   const indexedBundles = useMemo(() => {
     if (!channel || !render.bundleCandidates.length) return { found: [] as string[], toProbe: [] as string[] }
@@ -778,6 +863,36 @@ export const RichText = memo(function RichText({
 
   function handleClick(target: EventTarget, event?: { preventDefault(): void }) {
     if (!(target instanceof Element)) return
+    const codeBtn = target.closest<HTMLElement>('[data-chat-code-action]')
+    if (codeBtn) {
+      event?.preventDefault()
+      const action = codeBtn.getAttribute('data-chat-code-action')
+      const idx = Number(codeBtn.getAttribute('data-code-idx'))
+      const entry = render.codeBlocks[idx]
+      if (!entry || !entry.text.length) return
+      if (action === 'copy') {
+        const copied = writeClipboardText(entry.text)
+        codeBtn.dataset.copyState = copied ? 'copied' : 'failed'
+        const feedbackLabel = copied ? tr('sessions.copied') : tr('sessions.copyFailed')
+        codeBtn.textContent = feedbackLabel
+        codeBtn.setAttribute('aria-label', feedbackLabel)
+        const prev = copyFeedbackTimers.current.get(codeBtn)
+        if (prev !== undefined) window.clearTimeout(prev)
+        const timer = window.setTimeout(() => {
+          copyFeedbackTimers.current.delete(codeBtn)
+          if (codeBtn.isConnected) {
+            const idleLabel = tr('sessions.copyCode')
+            codeBtn.textContent = idleLabel
+            codeBtn.setAttribute('aria-label', idleLabel)
+            delete codeBtn.dataset.copyState
+          }
+        }, 1500)
+        copyFeedbackTimers.current.set(codeBtn, timer)
+      } else if (action === 'expand') {
+        setExpandedCode(entry)
+      }
+      return
+    }
     const tableBtn = target.closest<HTMLElement>('[data-chat-table-action]')
     if (tableBtn) {
       event?.preventDefault()
@@ -967,6 +1082,17 @@ export const RichText = memo(function RichText({
             dangerouslySetInnerHTML={{ __html: expandedTable.html }}
           />
         </MediaViewerModal>
+      )}
+      {expandedCode && (
+        <CodeViewerModal
+          html={expandedCode.html}
+          text={expandedCode.text}
+          language={expandedCode.language}
+          codeClassName={expandedCode.className}
+          lineCount={expandedCode.lineCount}
+          defaultWrap={useChatDisplayPrefs.getState().codeWrap}
+          onClose={() => setExpandedCode(null)}
+        />
       )}
     </>
   )

@@ -13,6 +13,7 @@ import { useProjectTerminal } from '../lib/project-terminal-state'
 import { copyMaxaLink } from '../lib/navigate-maxa-link'
 import { useToastStore } from '../lib/toast'
 import { findExistingTabLeaf } from '../lib/workspace-tabs'
+import { useTabUiState } from '../lib/tab-ui-state'
 import { useStore } from '../store'
 import { useWorktree } from './sessions/workbench'
 import { Glyph, glyphPath, type GlyphName } from './supervisor/Glyph'
@@ -63,6 +64,8 @@ interface ChunkMeta {
   snippet: string
   headerLabel: string
 }
+
+type ChunkCommentMeta = Pick<ChunkMeta, 'index' | 'newStart' | 'newEnd' | 'headerLabel' | 'snippet'>
 
 interface HunkWidgetState {
   busyIndex: number | null
@@ -439,11 +442,11 @@ export default function ProjectDiffTab({ target }: { target: ProjectDiffTarget }
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<GitServiceError | null>(null)
   const [busyChunk, setBusyChunk] = useState<number | null>(null)
-  const [activeChunkIndex, setActiveChunkIndex] = useState(0)
+  const [activeChunkIndex, setActiveChunkIndex] = useTabUiState<number>('projectDiff.activeChunkIndex', 0)
   const [chunkTotal, setChunkTotal] = useState(0)
-  const [commentTarget, setCommentTarget] = useState<{ mode: 'file' | 'chunk'; chunk?: ChunkMeta } | null>(null)
-  const [commentDraft, setCommentDraft] = useState('')
-  const [queueExpanded, setQueueExpanded] = useState(false)
+  const [commentTarget, setCommentTarget] = useTabUiState<{ mode: 'file' | 'chunk'; chunk?: ChunkCommentMeta } | null>('projectDiff.commentTarget', null)
+  const [commentDraft, setCommentDraft] = useTabUiState<string>('projectDiff.commentDraft', '')
+  const [queueExpanded, setQueueExpanded] = useTabUiState<boolean>('projectDiff.queueExpanded', false)
   const [reloadTick, setReloadTick] = useState(0)
 
   const rootRef = useRef<HTMLElement | null>(null)
@@ -455,7 +458,7 @@ export default function ProjectDiffTab({ target }: { target: ProjectDiffTarget }
   const vimCompBRef = useRef<Compartment | null>(null)
   const chunksRef = useRef<readonly Chunk[]>([])
   const chunkMetasRef = useRef<ChunkMeta[]>([])
-  const activeChunkRef = useRef(0)
+  const activeChunkRef = useRef(activeChunkIndex)
   const keySeqRef = useRef('')
 
   const fileName = target.path.split('/').pop() || target.path
@@ -664,7 +667,16 @@ export default function ProjectDiffTab({ target }: { target: ProjectDiffTarget }
 
   const handleOpenChunkComment = useCallback((chunk: ChunkMeta) => {
     syncActiveChunkHighlight(chunk.index, false)
-    setCommentTarget({ mode: 'chunk', chunk })
+    setCommentTarget({
+      mode: 'chunk',
+      chunk: {
+        index: chunk.index,
+        newStart: chunk.newStart,
+        newEnd: chunk.newEnd,
+        headerLabel: chunk.headerLabel,
+        snippet: chunk.snippet,
+      },
+    })
     setCommentDraft('')
   }, [syncActiveChunkHighlight])
 
@@ -935,8 +947,16 @@ export default function ProjectDiffTab({ target }: { target: ProjectDiffTarget }
         const stopObserve = observeViewportWidth([mergeView.a, mergeView.b])
         captureChunks(mergeView.b)
         const initialCounts = computeCommentCounts()
-        mergeView.a.dispatch({ effects: [setActiveChunk.of(activeChunkRef.current), setHunkWidgetMeta.of({ busyIndex: busyChunk, commentCounts: initialCounts })] })
-        mergeView.b.dispatch({ effects: [setActiveChunk.of(activeChunkRef.current), setHunkWidgetMeta.of({ busyIndex: busyChunk, commentCounts: initialCounts })] })
+        const restoredIdx = activeChunkRef.current
+        const restoredChunk = restoredIdx > 0 ? chunksRef.current[restoredIdx] : undefined
+        const scrollA = restoredChunk
+          ? [EditorView.scrollIntoView(Math.min(restoredChunk.fromA, mergeView.a.state.doc.length), { y: 'center' })]
+          : []
+        const scrollB = restoredChunk
+          ? [EditorView.scrollIntoView(Math.min(restoredChunk.fromB, mergeView.b.state.doc.length), { y: 'center' })]
+          : []
+        mergeView.a.dispatch({ effects: [setActiveChunk.of(restoredIdx), setHunkWidgetMeta.of({ busyIndex: busyChunk, commentCounts: initialCounts }), ...scrollA] })
+        mergeView.b.dispatch({ effects: [setActiveChunk.of(restoredIdx), setHunkWidgetMeta.of({ busyIndex: busyChunk, commentCounts: initialCounts }), ...scrollB] })
         cleanup = () => {
           stopObserve()
           viewARef.current = null
@@ -969,7 +989,12 @@ export default function ProjectDiffTab({ target }: { target: ProjectDiffTarget }
         const stopObserve = observeViewportWidth([view])
         captureChunks(view)
         const initialCounts = computeCommentCounts()
-        view.dispatch({ effects: [setActiveChunk.of(activeChunkRef.current), setHunkWidgetMeta.of({ busyIndex: busyChunk, commentCounts: initialCounts })] })
+        const restoredIdx = activeChunkRef.current
+        const restoredChunk = restoredIdx > 0 ? chunksRef.current[restoredIdx] : undefined
+        const scrollB = restoredChunk
+          ? [EditorView.scrollIntoView(Math.min(restoredChunk.fromB, view.state.doc.length), { y: 'center' })]
+          : []
+        view.dispatch({ effects: [setActiveChunk.of(restoredIdx), setHunkWidgetMeta.of({ busyIndex: busyChunk, commentCounts: initialCounts }), ...scrollB] })
         cleanup = () => {
           stopObserve()
           viewBRef.current = null

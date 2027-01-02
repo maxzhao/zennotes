@@ -29,6 +29,7 @@ import { scoreMatch } from '../../lib/fuzzy-score'
 import { Glyph } from '../supervisor/Glyph'
 import { PlusIcon } from '../icons'
 import { canCancel, canSend, isWaitingChildMeeting, liveExecution, type SessionChannel } from './channel'
+import { useTabUiState } from '../../lib/tab-ui-state'
 
 const draftInsert = new WeakSet<SessionChannel>()
 const encoder = new TextEncoder()
@@ -336,8 +337,9 @@ export function Composer({
 
   const chat = useContext(ChatVim)
   const vimMode = useAppStore((s) => s.vimMode)
-  const [delivery, chooseDelivery] = useState<Delivery>('queue')
-  const deliveryRef = useRef<Delivery>('queue')
+  const [delivery, chooseDelivery] = useTabUiState<Delivery>('session.composerDelivery', 'queue')
+  const deliveryRef = useRef<Delivery>(delivery)
+  deliveryRef.current = delivery
   const editor = useRef<EditorView>(),
     mount = useRef<HTMLDivElement>(null),
     input = useRef<HTMLInputElement>(null),

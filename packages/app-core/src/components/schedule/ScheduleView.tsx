@@ -11,6 +11,7 @@ import {
   type CalendarScale,
   type ScheduleViewState,
 } from '@shared/schedule'
+import { useTabUiState } from '../../lib/tab-ui-state'
 import { findExistingTabLeaf } from '../../lib/workspace-tabs'
 import { useStore } from '../../store'
 import { resolveWeekStartDay } from '../../lib/week-start'
@@ -72,10 +73,15 @@ export function ScheduleView(): JSX.Element {
 }
 function CalendarView() {
   const [view, setView] = useState<ScheduleViewState>(() => ({ ...loadViewState(), mode: 'calendar' }))
-  const [project, selectProject] = useState('')
-  const [creating, create] = useState(false)
-  const [selected, inspect] = useState<import('@shared/schedule').ScheduleMeetingItem>()
-  const [editorOpen, setEditorOpen] = useState(false)
+  const [project, selectProject] = useTabUiState<string>('schedule.project', '')
+  const [creating, create] = useTabUiState<boolean>('schedule.creating', false)
+  const [selectedState, setSelectedState] = useTabUiState<import('@shared/schedule').ScheduleMeetingItem | null>('schedule.selected', null)
+  const selected = selectedState ?? undefined
+  const inspect = useCallback(
+    (item?: import('@shared/schedule').ScheduleMeetingItem) => setSelectedState(item ?? null),
+    [setSelectedState],
+  )
+  const [editorOpen, setEditorOpen] = useTabUiState<boolean>('schedule.editorOpen', false)
   const weekStartPref = useStore((s) => s.calendarWeekStart)
   const weekStart = resolveWeekStartDay(weekStartPref)
   const today = isoDateLocal(new Date())

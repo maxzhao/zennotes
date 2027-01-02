@@ -84,6 +84,7 @@ import { CHAT_WIDTH_PRESETS, chatDisplayRootProps, useChatDisplayPrefs } from '.
 import { CodeFileDrawer, type CodeFilePreviewTarget } from './CodeFileDrawer'
 import { openChatFileInTab, resolveChatFileTabTarget, type ChatLinkAction } from './file-links'
 import { roleTag } from '../Meetings'
+import { useTabUiState } from '../../lib/tab-ui-state'
 import './sessions.css'
 
 const LONG_PRESS_MS = 450
@@ -209,7 +210,7 @@ function Bubble() {
     (s) => !readonlyView && canSend(s) && s.network === 'online' && !s.running && !s.ask,
   )
   const preparing = useStore(c.state, (s) => s.sending && s.preparing)
-  const [rawView, setRawView] = useState(false)
+  const [rawView, setRawView] = useTabUiState<boolean>(`session.rawMsg:${id}`, false)
   if (!msg) return null
   if (msg.kind === 'handoff_boundary' || msg.kind === 'turn_aborted')
     return (
@@ -482,13 +483,13 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
   const allTreeNodes = treeNodes(displaySeats, displayTree)
   const hasTree = meeting || allTreeNodes.length > 0
   const { header, open: roster, drawer } = useTreePanel(c.key, hasTree)
-  const [previewNodeId, setPreviewNodeId] = useState<string>()
+  const [previewNodeId, setPreviewNodeId] = useTabUiState<string | null>('session.previewNodeId', null)
   const openNodePreview = useCallback(
     (nodeId: string) => {
       if (!roster) toggleRoster(c.key)
       setPreviewNodeId(nodeId)
     },
-    [c.key, roster],
+    [c.key, roster, setPreviewNodeId],
   )
   const activeSeatNodes =
     meeting && !isHistoricalView
@@ -497,8 +498,8 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
           .sort((a, b) => Number(b.kind === 'manager') - Number(a.kind === 'manager'))
       : []
   const vimMode = useAppStore(s => s.vimMode)
-  const [mode, setMode] = useState(tr('sessions.composerNORMAL'))
-  const [delivery, setDelivery] = useState('queue')
+  const [mode, setMode] = useState(() => tr('sessions.composerNORMAL'))
+  const [delivery, setDelivery] = useTabUiState<string>('session.composerDelivery', 'queue')
   const [frozen, freeze] = useState<typeof v>()
   const transcript = frozen ?? v
   const displayMessages = useMemo<TimelineMessage[]>(
@@ -571,8 +572,8 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
     }
   }, [c, primaryCheckout, forkingToPrimary])
   const projectRoot = v.session?.checkout || project?.project_root || null
-  const [codePreview, setCodePreview] = useState<CodeFilePreviewTarget | null>(null)
-  const [mediaPreview, setMediaPreview] = useState<WebAsset | null>(null)
+  const [codePreview, setCodePreview] = useTabUiState<CodeFilePreviewTarget | null>('session.codePreview', null)
+  const [mediaPreview, setMediaPreview] = useTabUiState<WebAsset | null>('session.mediaPreview', null)
   const [headerMenu, setHeaderMenu] = useState<{ x: number; y: number }>()
   const [copiedId, setCopiedId] = useState(false)
   const [copiedLink, setCopiedLink] = useState(false)
@@ -1740,8 +1741,8 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
                 drawer={drawer}
                 writable={!isHistoricalView && canSend(v) && v.network === 'online'}
                 insert={(mention) => composer.current?.insert(mention)}
-                previewNodeId={previewNodeId}
-                onSelectPreview={setPreviewNodeId}
+                previewNodeId={previewNodeId ?? undefined}
+                onSelectPreview={(id) => setPreviewNodeId(id ?? null)}
               />
             )}
           </div>

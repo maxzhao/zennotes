@@ -9,6 +9,11 @@ import { Glyph } from '../supervisor/Glyph'
 import { HoverCard, HoverCardContent } from '../ui/HoverCard'
 import { Composer, StopControls, type ComposerHandle } from './Composer'
 import { loadChatDraft, type SessionChannel } from './channel'
+import {
+  chatComposerPrefPrefix,
+  clearAllChatComposerPrefs,
+  useTabUiState,
+} from '../../lib/tab-ui-state'
 
 // Track the dispatched sentMessageId that auto-collapsed each session's composer so
 // switching tabs (unmount/remount) keeps it collapsed while a failed send (which
@@ -29,8 +34,13 @@ function setAutoCollapsedComposer(key: string, sentMessageId?: string) {
 }
 
 if (typeof window !== 'undefined') {
+  window.addEventListener('zn:chat-tab-last-close', (event) => {
+    const key = (event as CustomEvent<{ sessionKey?: string }>).detail?.sessionKey
+    if (key) setAutoCollapsedComposer(key, undefined)
+  })
   window.addEventListener('zn:workspace-logout', () => {
     useAutoCollapsedComposers.setState({}, true)
+    clearAllChatComposerPrefs()
   })
 }
 
@@ -74,7 +84,7 @@ export function QueuedMessagesBar({ channel }: { channel: SessionChannel }) {
   const pendingIds = useZustandStore(channel.state, (s) => s.pendingQueueIds)
   const removingIds = useZustandStore(channel.state, (s) => s.removingQueueIds)
   const online = useZustandStore(channel.state, (s) => s.network === 'online')
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useTabUiState<boolean>('session.queuedExpanded', false)
   const barRef = useRef<HTMLElement>(null)
   useEffect(() => {
     if (items.length <= QUEUE_COLLAPSE_THRESHOLD) setExpanded(false)
@@ -161,7 +171,7 @@ export function ComposerDock({
 }) {
   useLiveLocale()
 
-  const pref = 'zen:chat:composer:' + channel.key
+  const pref = chatComposerPrefPrefix(channel.key)
   const inputId = useId()
   const [manualState, setManualState] = useState<'1' | '0' | null>(() =>
     loadCollapsedPref(pref + ':collapsed'),

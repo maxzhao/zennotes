@@ -1,6 +1,7 @@
 import { GrabButton } from '../lib/context-copy'
 import { useTasksContext } from '../lib/context-tasks'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useTabUiState } from '../lib/tab-ui-state'
 import { isTasksViewActive, useStore, type KanbanCardSort, type TasksListOrder, type TasksViewMode } from '../store'
 import { filterTasksForDisplay, inferDailyTaskDueDates, type VaultTask } from '@shared/tasks'
 import { buildDailyNoteDateByPath } from '../lib/vault-layout'
@@ -120,7 +121,7 @@ export function TasksView(): JSX.Element {
 
   // Collapse state is local — survives within a session but not across app
   // restarts. Done is collapsed by default because it's usually noise.
-  const [collapsed, setCollapsed] = useState<Record<GroupKey, boolean>>({
+  const [collapsed, setCollapsed] = useTabUiState<Record<GroupKey, boolean>>('tasks.collapsed', {
     today: false,
     upcoming: false,
     undated: false,
@@ -149,8 +150,8 @@ export function TasksView(): JSX.Element {
   // Vim-style command line. Not backed by CodeMirror (Tasks has no CM
   // view) — just a tiny bottom-of-panel input that dispatches a handful
   // of ex commands.
-  const [exOpen, setExOpen] = useState(false)
-  const [exValue, setExValue] = useState('')
+  const [exOpen, setExOpen] = useTabUiState<boolean>('tasks.exOpen', false)
+  const [exValue, setExValue] = useTabUiState<string>('tasks.exValue', '')
   const [menu, setMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null)
 
   // "Today" is computed once per render from the clock — stable enough for a

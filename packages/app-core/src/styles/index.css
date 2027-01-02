@@ -2418,51 +2418,89 @@ html[data-completed-task-style="gray-strikethrough"] .cm-editor .cm-task-done * 
    same theme-adaptive palette the editor uses above, so a fenced block reads the
    same in the editor and the preview (and adapts to every theme) instead of a
    fixed light hljs theme clashing with dark ones. */
-:is(.prose-zen, .zn-chat-markdown) code.hljs {
+:is(.prose-zen, .zn-chat-markdown, .zn-code-viewer) code.hljs {
   color: rgb(var(--z-fg));
   background: transparent;
 }
-:is(.prose-zen, .zn-chat-markdown) :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-doctag, .hljs-name) {
+:is(.prose-zen, .zn-chat-markdown, .zn-code-viewer) :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-doctag, .hljs-name) {
   color: rgb(var(--z-accent));
   font-weight: 600;
 }
-:is(.prose-zen, .zn-chat-markdown) :is(.hljs-string, .hljs-regexp, .hljs-char, .hljs-symbol, .hljs-bullet, .hljs-addition),
-:is(.prose-zen, .zn-chat-markdown) .hljs-meta .hljs-string {
+:is(.prose-zen, .zn-chat-markdown, .zn-code-viewer) :is(.hljs-string, .hljs-regexp, .hljs-char, .hljs-symbol, .hljs-bullet, .hljs-addition),
+:is(.prose-zen, .zn-chat-markdown, .zn-code-viewer) .hljs-meta .hljs-string {
   color: rgb(var(--z-green));
 }
-:is(.prose-zen, .zn-chat-markdown) :is(.hljs-comment, .hljs-quote, .hljs-deletion) {
+:is(.prose-zen, .zn-chat-markdown, .zn-code-viewer) :is(.hljs-comment, .hljs-quote, .hljs-deletion) {
   color: rgb(var(--z-fg-2));
   font-style: italic;
   opacity: 0.85;
 }
-:is(.prose-zen, .zn-chat-markdown) .hljs-number {
+:is(.prose-zen, .zn-chat-markdown, .zn-code-viewer) .hljs-number {
   color: rgb(var(--z-yellow));
 }
-:is(.prose-zen, .zn-chat-markdown) :is(.hljs-type, .hljs-title.class_),
-:is(.prose-zen, .zn-chat-markdown) .hljs-class .hljs-title {
+:is(.prose-zen, .zn-chat-markdown, .zn-code-viewer) :is(.hljs-type, .hljs-title.class_),
+:is(.prose-zen, .zn-chat-markdown, .zn-code-viewer) .hljs-class .hljs-title {
   color: rgb(var(--z-purple));
 }
-:is(.prose-zen, .zn-chat-markdown) :is(.hljs-built_in, .hljs-title, .hljs-title.function_),
-:is(.prose-zen, .zn-chat-markdown) .hljs-function .hljs-title {
+:is(.prose-zen, .zn-chat-markdown, .zn-code-viewer) :is(.hljs-built_in, .hljs-title, .hljs-title.function_),
+:is(.prose-zen, .zn-chat-markdown, .zn-code-viewer) .hljs-function .hljs-title {
   color: rgb(var(--z-blue));
 }
-:is(.prose-zen, .zn-chat-markdown) :is(.hljs-attr, .hljs-attribute, .hljs-variable, .hljs-template-variable, .hljs-property, .hljs-params) {
+:is(.prose-zen, .zn-chat-markdown, .zn-code-viewer) :is(.hljs-attr, .hljs-attribute, .hljs-variable, .hljs-template-variable, .hljs-property, .hljs-params) {
   color: rgb(var(--z-fg));
 }
-:is(.prose-zen, .zn-chat-markdown) :is(.hljs-tag, .hljs-selector-id, .hljs-selector-class) {
+:is(.prose-zen, .zn-chat-markdown, .zn-code-viewer) :is(.hljs-tag, .hljs-selector-id, .hljs-selector-class) {
   color: rgb(var(--z-red));
 }
-:is(.prose-zen, .zn-chat-markdown) :is(.hljs-operator, .hljs-punctuation) {
+:is(.prose-zen, .zn-chat-markdown, .zn-code-viewer) :is(.hljs-operator, .hljs-punctuation) {
   color: rgb(var(--z-fg-2));
 }
-:is(.prose-zen, .zn-chat-markdown) .hljs-meta {
+:is(.prose-zen, .zn-chat-markdown, .zn-code-viewer) .hljs-meta {
   color: rgb(var(--z-accent-soft));
 }
-:is(.prose-zen, .zn-chat-markdown) .hljs-emphasis {
+:is(.prose-zen, .zn-chat-markdown, .zn-code-viewer) .hljs-emphasis {
   font-style: italic;
 }
-:is(.prose-zen, .zn-chat-markdown) .hljs-strong {
+:is(.prose-zen, .zn-chat-markdown, .zn-code-viewer) .hljs-strong {
   font-weight: 700;
+}
+.zn-code-viewer {
+  -webkit-user-select: text;
+  user-select: text;
+}
+.zn-code-viewer-pre {
+  margin: 0;
+  min-width: 100%;
+  font-family: var(--z-mono-font, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  font-size: var(--chat-code-font-size, 13px);
+  line-height: 1.55;
+  color: rgb(var(--z-fg));
+  background: transparent;
+  white-space: pre;
+  tab-size: 2;
+}
+.zn-code-viewer[data-wrap="true"] .zn-code-viewer-pre,
+.zn-code-viewer[data-wrap="true"] .zn-code-viewer-pre code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.zn-code-viewer-numbered .zn-code-viewer-line {
+  display: block;
+  position: relative;
+  min-height: 1.55em;
+  padding-left: 3.5rem;
+}
+.zn-code-viewer-numbered .zn-code-viewer-line::before {
+  content: attr(data-line);
+  position: absolute;
+  left: 0;
+  width: 2.75rem;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: theme("colors.ink.400");
+  -webkit-user-select: none;
+  user-select: none;
+  pointer-events: none;
 }
 
 /*
@@ -2976,21 +3014,47 @@ html[data-completed-task-style="gray-strikethrough"] .prose-zen li.task-list-ite
 }
 .prose-zen .zen-code-block-toolbar {
   position: absolute;
-  top: 8px;
+  top: 4px;
+  left: 12px;
   right: 8px;
   z-index: 1;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
   gap: 8px;
+  pointer-events: none;
+}
+.prose-zen .zen-code-lang-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: none;
+  font-family: var(--z-mono-font, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  color: theme("colors.ink.500");
+}
+.prose-zen .zen-code-lang-label:empty {
+  visibility: hidden;
+}
+.prose-zen .zen-code-block-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: none;
+  pointer-events: auto;
 }
 .prose-zen .zen-code-fold-button,
-.prose-zen .zen-code-copy-button {
+.prose-zen .zen-code-copy-button,
+.prose-zen .zen-code-expand-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 24px;
-  min-width: 52px;
+  height: 22px;
+  min-width: 48px;
   border: 1px solid rgb(var(--z-bg-3) / 0.72);
   border-radius: 6px;
   background: rgb(var(--z-bg) / 0.82);
@@ -3016,15 +3080,22 @@ html[data-completed-task-style="gray-strikethrough"] .prose-zen li.task-list-ite
     color 120ms ease;
 }
 .prose-zen .zen-code-fold-button:hover,
-.prose-zen .zen-code-copy-button:hover {
+.prose-zen .zen-code-copy-button:hover,
+.prose-zen .zen-code-expand-button:hover {
   background: theme("colors.paper.50");
   border-color: theme("colors.paper.400");
   color: theme("colors.ink.900");
 }
 .prose-zen .zen-code-fold-button:focus-visible,
-.prose-zen .zen-code-copy-button:focus-visible {
+.prose-zen .zen-code-copy-button:focus-visible,
+.prose-zen .zen-code-expand-button:focus-visible {
   outline: 2px solid rgb(var(--z-accent) / 0.45);
   outline-offset: 2px;
+}
+.prose-zen .zen-code-copy-button:disabled,
+.prose-zen .zen-code-expand-button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 .prose-zen .zen-code-copy-button[data-copy-state="copied"] {
   background: rgb(var(--z-green) / 0.08);

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useTabUiState } from '../lib/tab-ui-state'
 import { usePaneScroll } from '../lib/use-tab-scroll-memory'
 import { isTagsViewActive, useStore } from '../store'
 import type { NoteMeta } from '@shared/ipc'
@@ -61,16 +62,16 @@ export function TagView(): JSX.Element {
   const vimMode = useStore((s) => s.vimMode)
   const amActive = useStore(isTagsViewActive)
 
-  const [filter, setFilter] = useState('')
+  const [filter, setFilter] = useTabUiState<string>('tags.filter', '')
   // The cursor follows a row's key, not its position: block rows fill in
   // under notes as their bodies are read, and the selected row must not
   // drift while they do. `index` is the fallback when the key leaves the list.
-  const [cursor, setCursor] = useState<{ key: string | null; index: number }>({
+  const [cursor, setCursor] = useTabUiState<{ key: string | null; index: number }>('tags.cursor', {
     key: null,
     index: 0
   })
-  const [exOpen, setExOpen] = useState(false)
-  const [exValue, setExValue] = useState('')
+  const [exOpen, setExOpen] = useTabUiState<boolean>('tags.exOpen', false)
+  const [exValue, setExValue] = useTabUiState<string>('tags.exValue', '')
   // Right-click menu for a selected tag chip (deselect / keep only / clear). (#356)
   const [tagMenu, setTagMenu] = useState<{ x: number; y: number; tag: string } | null>(null)
 
@@ -93,7 +94,7 @@ export function TagView(): JSX.Element {
 
   // Every tag the vault knows about, so the panel can offer a "pick more
   // tags" affordance even when the sidebar is hidden.
-  const [byCount, setByCount] = useState(false)
+  const [byCount, setByCount] = useTabUiState<boolean>('tags.byCount', false)
   const allTags = useMemo(() => {
     const counter = new Map<string, number>()
     for (const note of notes) {

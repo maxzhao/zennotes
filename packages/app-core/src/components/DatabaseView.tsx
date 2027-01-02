@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { csvPathFromDatabaseTab, formDirFromCsvPath } from '@shared/databases'
 import { serializeRows } from '@shared/database-csv'
+import { useTabUiState } from '../lib/tab-ui-state'
 import { useStore } from '../store'
 import { isNoteEditingLocked, subscribeNoteEditingLocks } from '../lib/note-lifecycle-lock'
 import {
@@ -47,8 +48,8 @@ export function DatabaseView({
   const [databaseMenu, setDatabaseMenu] = useState<{ x: number; y: number } | null>(null)
   const [viewMenu, setViewMenu] = useState<{ viewId: string; x: number; y: number } | null>(null)
   const [renamingView, setRenamingView] = useState<string | null>(null)
-  const [rawMode, setRawMode] = useState(false)
-  const [editingTitle, setEditingTitle] = useState(false)
+  const [rawMode, setRawMode] = useTabUiState<boolean>('database.rawMode', false)
+  const [editingTitle, setEditingTitle] = useTabUiState<boolean>('database.editingTitle', false)
   const [filterAnchor, setFilterAnchor] = useState<DOMRect | null>(null)
   const filterBtnRef = useRef<HTMLButtonElement>(null)
   // Only `.base` databases rename by title (a legacy loose `.csv` doesn't).

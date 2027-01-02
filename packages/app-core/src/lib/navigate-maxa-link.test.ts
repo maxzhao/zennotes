@@ -134,7 +134,8 @@ describe('ExtensionHost reactive sidebar query, tab search cache, hash routes, a
     expect(host.querySelector('[data-git-panel]')?.getAttribute('data-commit')).toBe('deadbeef')
   })
 
-  it('preserves mounted ExtensionTab search when sidebar hash changes and clears cache on unmount', async () => {
+  it('preserves ExtensionTab search across sidebar hash changes and tab switches until the tab closes', async () => {
+    const { TabInstanceContext, tabInstanceIdForPaneTab } = await import('./tab-ui-state')
     const appsExt: Extension = {
       name: 'zenbundle',
       source: 'global',
@@ -145,11 +146,20 @@ describe('ExtensionHost reactive sidebar query, tab search cache, hash routes, a
       views: [{ id: 'apps', title: 'Apps', slot: 'tab' }],
       error: null,
     }
+    const leaf = makeLeaf(['ext:zenbundle/apps'], 'ext:zenbundle/apps')
+    useStore.setState({ paneLayout: leaf, activePaneId: leaf.id })
+    const tabCtx = {
+      instanceId: tabInstanceIdForPaneTab(leaf.id, 'ext:zenbundle/apps'),
+      paneId: leaf.id,
+      path: 'ext:zenbundle/apps',
+      canonicalPath: 'ext:zenbundle/apps',
+      kind: 'pane' as const,
+    }
     useExtensions.setState({ loaded: true, extensions: [appsExt], globalExtensions: [], notice: '' })
     history.replaceState(null, '', '/host/p/demo/#ext/zenbundle/apps?app=apps%2Fdemo')
 
     await act(async () => {
-      root.render(createElement(ExtensionTab, { path: 'ext:zenbundle/apps' }))
+      root.render(createElement(TabInstanceContext.Provider, { value: tabCtx }, createElement(ExtensionTab, { path: 'ext:zenbundle/apps' })))
     })
     await act(async () => {
       await vi.dynamicImportSettled()
@@ -161,11 +171,24 @@ describe('ExtensionHost reactive sidebar query, tab search cache, hash routes, a
     })
     expect(host.querySelector('[data-apps-panel]')?.getAttribute('data-app')).toBe('apps/demo')
 
+    // Unmount (switch tab) preserves search in tab-ui-state
     act(() => root.unmount())
     root = createRoot(host)
     history.replaceState(null, '', '/host/p/demo/')
     await act(async () => {
-      root.render(createElement(ExtensionTab, { path: 'ext:zenbundle/apps' }))
+      root.render(createElement(TabInstanceContext.Provider, { value: tabCtx }, createElement(ExtensionTab, { path: 'ext:zenbundle/apps' })))
+    })
+    await act(async () => {
+      await vi.dynamicImportSettled()
+    })
+    expect(host.querySelector('[data-apps-panel]')?.getAttribute('data-app')).toBe('apps/demo')
+
+    // Real tab close clears search
+    await useStore.getState().closeTabInPane(leaf.id, 'ext:zenbundle/apps')
+    act(() => root.unmount())
+    root = createRoot(host)
+    await act(async () => {
+      root.render(createElement(TabInstanceContext.Provider, { value: tabCtx }, createElement(ExtensionTab, { path: 'ext:zenbundle/apps' })))
     })
     await act(async () => {
       await vi.dynamicImportSettled()

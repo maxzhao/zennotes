@@ -66,11 +66,17 @@ import { setHoveredLink } from "../lib/hovered-link";
 import { attachInlineDiagramPanZoom } from "../lib/inline-diagram-pan-zoom";
 import {
   CODE_COPY_BUTTON_SELECTOR,
+  CODE_EXPAND_BUTTON_SELECTOR,
   CODE_FOLD_BUTTON_SELECTOR,
   copyCodeBlockToClipboard,
   enhanceCodeBlockCopy,
+  getCodeBlockViewerData,
   toggleCodeBlockFold,
+  type CodeBlockLabels,
+  type CodeBlockViewerData,
 } from "../lib/code-block-copy";
+import { useI18n } from "../lib/i18n";
+import { CodeViewerModal } from "./media";
 import {
   diagramZoomLabel,
   fitDiagramToViewport,
@@ -287,6 +293,34 @@ export const Preview = memo(function Preview({
   } | null>(null);
   const [expandedDiagram, setExpandedDiagram] =
     useState<ExpandedDiagram | null>(null);
+  const [expandedCode, setExpandedCode] =
+    useState<CodeBlockViewerData | null>(null);
+  const { locale, t: tr } = useI18n();
+  const codeBlockLabels = useMemo<CodeBlockLabels>(
+    () => ({
+      copy: tr("sessions.copyCode"),
+      copyAria: tr("sessions.copyCode"),
+      copied: tr("sessions.copied"),
+      copiedAria: tr("sessions.copied"),
+      copyFailed: tr("sessions.copyFailed"),
+      copyFailedAria: tr("sessions.copyFailed"),
+      fold: tr("sessions.codeFold"),
+      foldAria: tr("sessions.codeFoldAria"),
+      expand: tr("sessions.codeExpand"),
+      expandAria: tr("sessions.codeExpandAria"),
+      expandModal: tr("sessions.expandCode"),
+      expandModalAria: tr("sessions.expandCode"),
+      foldedSummary: (language, lineCount) => {
+        const label = language
+          ? `${language.toUpperCase()} ${tr("sessions.codeBlockLabel")}`
+          : tr("sessions.codeBlockLabel");
+        return lineCount === 1
+          ? tr("sessions.codeFoldedSummaryOne", { 0: label, 1: lineCount })
+          : tr("sessions.codeFoldedSummary", { 0: label, 1: lineCount });
+      },
+    }),
+    [locale, tr],
+  );
   const workspaceMode = useStore((s) => s.workspaceMode);
   const canRevealInFileManager =
     window.zen.getAppInfo().runtime === "desktop" && workspaceMode !== "remote";
@@ -495,6 +529,16 @@ export const Preview = memo(function Preview({
         e.preventDefault();
         e.stopPropagation();
         toggleCodeBlockFold(foldButton);
+        return;
+      }
+      const expandCodeButton = target.closest<HTMLButtonElement>(
+        CODE_EXPAND_BUTTON_SELECTOR,
+      );
+      if (expandCodeButton) {
+        e.preventDefault();
+        e.stopPropagation();
+        const data = getCodeBlockViewerData(expandCodeButton);
+        if (data && data.text.length > 0) setExpandedCode(data);
         return;
       }
 
@@ -916,7 +960,7 @@ export const Preview = memo(function Preview({
     }
 
     enhancePreviewHeadingFolds(stage);
-    enhanceCodeBlockCopy(stage, { notePath });
+    enhanceCodeBlockCopy(stage, { notePath, expandable: true, labels: codeBlockLabels });
 
     // The task index a click writes back with must count the way the markdown
     // parser counts: EVERY task line, including the states with no checkbox of
@@ -1080,6 +1124,7 @@ export const Preview = memo(function Preview({
   }, [
     assetFilesKey,
     assetFilesListed,
+    codeBlockLabels,
     diagramTheme.key,
     diagramTheme.mode,
     databaseTargets,
@@ -1300,6 +1345,16 @@ export const Preview = memo(function Preview({
             void openNoteInTab(path);
           }}
           onClose={() => setExpandedDiagram(null)}
+        />
+      )}
+      {expandedCode && (
+        <CodeViewerModal
+          html={expandedCode.html}
+          text={expandedCode.text}
+          language={expandedCode.language}
+          codeClassName={expandedCode.className}
+          lineCount={expandedCode.lineCount}
+          onClose={() => setExpandedCode(null)}
         />
       )}
     </>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useTabUiState } from '../lib/tab-ui-state'
 import { isQuickNotesViewActive, useStore } from '../store'
 import { ArrowUpRightIcon, PlusIcon, ZapIcon } from './icons'
 import { CopyButton } from './CopyButton'
@@ -38,8 +39,8 @@ export function QuickNotesView(): JSX.Element {
   const amActive = useStore(isQuickNotesViewActive)
   const quickLabel = getSystemFolderLabel('quick', systemFolderLabels)
 
-  const [filter, setFilter] = useState('')
-  const [cursorIndex, setCursorIndex] = useState(0)
+  const [filter, setFilter] = useTabUiState<string>('quickNotes.filter', '')
+  const [cursorIndex, setCursorIndex] = useTabUiState<number>('quickNotes.cursorIndex', 0)
   const filterRef = useRef<HTMLInputElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const gPending = useRef(0)

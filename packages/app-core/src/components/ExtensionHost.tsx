@@ -14,6 +14,14 @@ import {
   subscribeExtensionSearch, type ExtensionTabRef,
 } from '../lib/extension-path'
 import {
+  createScopedTabState,
+  getTabUiStateSlice,
+  resetTabUiStateForTest,
+  setTabUiStateSlice,
+  useTabInstance,
+  type ScopedTabState,
+} from '../lib/tab-ui-state'
+import {
   formatMaxaLink,
   isInternalHashRoute,
   parseMaxaLink,
@@ -228,6 +236,7 @@ export interface ExtensionViewProps {
   search: string
   query: URLSearchParams
   replaceSearch: (next: string | URLSearchParams) => void
+  tabState?: ScopedTabState
 }
 type ExtensionViews = Record<string, React.ComponentType<ExtensionViewProps>>
 interface ExtensionActivationResult {
@@ -1325,55 +1334,51 @@ function currentHash() { return location.hash }
 
 // Preserve each mounted tab view's active search string when another route
 // (such as a sidebar extension) takes over the single global location.hash.
-const lastExtensionTabSearch = new Map<string, string>()
-const extensionTabMountCount = new Map<string, number>()
-
 export function resetExtensionTabSearchCacheForTest(): void {
-  lastExtensionTabSearch.clear()
-  extensionTabMountCount.clear()
+  resetTabUiStateForTest()
 }
 
 export function ExtensionTab({ path }: { path: string }): JSX.Element {
   const parsed = parseExtensionTab(path)!
+  const tabInstance = useTabInstance()
   const hash = React.useSyncExternalStore(subscribeExtensionSearch, currentHash)
   const route = parseExtensionHash(hash)
   const { extensions, globalExtensions } = useExtensions.getState()
   const base = `ext:${parsed.global ? 'global:' : ''}${parsed.name}/${parsed.view}`
+  const stateInstanceId = tabInstance?.instanceId ?? `ext-fallback::${base}`
+  const namespace = `${parsed.global ? 'global:' : ''}${parsed.name}/${parsed.view}`
   const routeMatchesBase = !!route && hashTabPath(route, extensions, globalExtensions) === base
   const prevBaseRef = React.useRef(base)
   const prevPropSearchRef = React.useRef(parsed.search)
   const baseChanged = prevBaseRef.current !== base
   const propSearchChanged = !baseChanged && parsed.search !== prevPropSearchRef.current
+  const shouldPersistSearch = routeMatchesBase || propSearchChanged
   let search: string
   if (routeMatchesBase) {
     search = route.search
-    lastExtensionTabSearch.set(base, search)
   } else if (propSearchChanged) {
     search = parsed.search
-    lastExtensionTabSearch.set(base, search)
   } else {
-    search = lastExtensionTabSearch.get(base) ?? parsed.search
+    search = getTabUiStateSlice<string | undefined>(stateInstanceId, 'ext:search', undefined, 'session')
+      ?? parsed.search
   }
   prevBaseRef.current = base
   prevPropSearchRef.current = parsed.search
-  React.useEffect(() => {
-    extensionTabMountCount.set(base, (extensionTabMountCount.get(base) ?? 0) + 1)
-    return () => {
-      const nextCount = (extensionTabMountCount.get(base) ?? 1) - 1
-      if (nextCount <= 0) {
-        extensionTabMountCount.delete(base)
-        lastExtensionTabSearch.delete(base)
-      } else {
-        extensionTabMountCount.set(base, nextCount)
-      }
-    }
-  }, [base])
+  React.useLayoutEffect(() => {
+    if (!shouldPersistSearch) return
+    setTabUiStateSlice(stateInstanceId, 'ext:search', search, 'session')
+  }, [shouldPersistSearch, stateInstanceId, search])
   const query = React.useMemo(() => new URLSearchParams(search), [search])
   const replaceSearch = React.useCallback((next: string | URLSearchParams) => {
     const raw = next.toString().replace(/^\?/, '')
-    lastExtensionTabSearch.set(base, raw ? `?${raw}` : '')
-    replaceExtensionHash(`#ext/${base.slice(4)}${raw ? `?${raw}` : ''}`)
-  }, [base])
+    const formatted = raw ? `?${raw}` : ''
+    setTabUiStateSlice(stateInstanceId, 'ext:search', formatted, 'session')
+    replaceExtensionHash(`#ext/${base.slice(4)}${formatted}`)
+  }, [base, stateInstanceId])
+  const tabState = React.useMemo(
+    () => createScopedTabState(stateInstanceId, namespace),
+    [stateInstanceId, namespace],
+  )
   const extension = useExtensions(s => resolveExtensionTab(parsed, s.extensions, s.globalExtensions))
   const loaded = useExtensions((s) => s.loaded)
   const themeMode = useStore((s) => s.themeMode)
@@ -1426,7 +1431,7 @@ export function ExtensionTab({ path }: { path: string }): JSX.Element {
         {error ? (
           <ExtensionError error={error} retry={retry} />
         ) : View ? (
-          <View search={search} query={query} replaceSearch={replaceSearch} />
+          <View search={search} query={query} replaceSearch={replaceSearch} tabState={tabState} />
         ) : (
           <p className="p-4 text-sm text-ink-400">Loading…</p>
         )}
@@ -1451,6 +1456,10 @@ export function ExtensionSidebarPanel({ panelId }: { panelId: string }): JSX.Ele
       const raw = next.toString().replace(/^\?/, '')
       replaceExtensionHash(`#ext/${base.slice(4)}${raw ? `?${raw}` : ''}`)
     },
+    [base],
+  )
+  const sidebarTabState = React.useMemo(
+    () => (base ? createScopedTabState(`sidebar::${base}`, base.slice(4)) : undefined),
     [base],
   )
   const extension = useExtensions((s) =>
@@ -1507,7 +1516,7 @@ export function ExtensionSidebarPanel({ panelId }: { panelId: string }): JSX.Ele
         {error ? (
           <ExtensionError error={error} retry={retry} />
         ) : View ? (
-          <View search={search} query={query} replaceSearch={replaceSearch} />
+          <View search={search} query={query} replaceSearch={replaceSearch} tabState={sidebarTabState} />
         ) : (
           <p className="p-4 text-sm text-ink-400">Loading…</p>
         )}

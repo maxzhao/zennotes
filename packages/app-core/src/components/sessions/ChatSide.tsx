@@ -40,6 +40,8 @@ import {
 } from './layout'
 import { ChatSideHeaderContext, type SideHeaderControls, type SideHeaderSessionItem } from './side-header-context'
 import { SideSessionSwitcher } from './SideSessionSwitcher'
+import { chatTabPath } from '@shared/web-chat'
+import { TabInstanceContext, tabInstanceIdForSide } from '../../lib/tab-ui-state'
 
 const SessionTab = lazy(() => import('./SessionTab'))
 const DEFAULT_DOCK_WIDTH = 420
@@ -515,7 +517,17 @@ export function ChatSide() {
             </div>
           }
         >
-          <SessionTab key={visible} sessionKey={visible} paneId="side" />
+          <TabInstanceContext.Provider
+            value={{
+              instanceId: tabInstanceIdForSide(visible),
+              paneId: 'side',
+              path: chatTabPath(visible),
+              canonicalPath: chatTabPath(visible),
+              kind: 'side',
+            }}
+          >
+            <SessionTab key={visible} sessionKey={visible} paneId="side" />
+          </TabInstanceContext.Provider>
         </Suspense>
       </aside>
     </ChatSideHeaderContext.Provider>
