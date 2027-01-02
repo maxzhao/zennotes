@@ -6,6 +6,7 @@ import { validateVaultRelativePath } from '@shared/vault-relocation'
 import { APPROVALS_TAB_PATH } from '@shared/workspace-tools'
 import { chatTabPath } from '@shared/web-chat'
 import { allLeaves, findLeaf } from '../../lib/pane-layout'
+import { findExistingTabLeaf } from '../../lib/workspace-tabs'
 import { bundleManifestFromHref, redirectBundleTab } from '../../lib/bundle-links'
 import { navigateMaxaLink } from '../../lib/navigate-maxa-link'
 import { useStore } from '../../store'
@@ -37,13 +38,14 @@ export async function openBundle(key: string, raw: unknown) {
   if (!manifest) throw Error(tr('sessions.onlyProjectZenbundleJsonFilesCanBe'))
   const path = redirectBundleTab(manifest)
   if (!path) throw Error(tr('sessions.appsAreNotSupportedHere'))
-  const state = useStore.getState(),
-    panes = allLeaves(state.paneLayout)
-  const existing = panes.find((p) => p.tabs.includes(path))
+  const state = useStore.getState()
+  const existing = findExistingTabLeaf(state.paneLayout, path, state.activePaneId)
   if (existing) await state.openNoteInPane(existing.id, path)
   else
     await state.splitPaneWithTab({
-      targetPaneId: panes.find((p) => p.tabs.includes(chatTabPath(key)))?.id ?? state.activePaneId,
+      targetPaneId:
+        allLeaves(state.paneLayout).find((p) => p.tabs.includes(chatTabPath(key)))?.id ??
+        state.activePaneId,
       edge: 'right',
       path,
     })
@@ -95,7 +97,8 @@ export function clientActions(
       }
       if (args.target === 'approvals') {
         const state = useStore.getState()
-        await state.openNoteInPane(state.activePaneId, APPROVALS_TAB_PATH)
+        const existing = findExistingTabLeaf(state.paneLayout, APPROVALS_TAB_PATH, state.activePaneId)
+        await state.openNoteInPane(existing?.id ?? state.activePaneId, APPROVALS_TAB_PATH)
         return { opened: APPROVALS_TAB_PATH }
       }
       const id = args.messageId ?? args.message_id
@@ -114,7 +117,9 @@ export function clientActions(
       const path = localPath(args.path).replace(/^\.maxa\//, '')
       if (!path.endsWith('.md')) throw Error(tr('sessions.onlyProjectNotesAreSupported'))
       const state = useStore.getState()
-      if (!args.pane || args.pane === 'side')
+      const existing = findExistingTabLeaf(state.paneLayout, path, state.activePaneId)
+      if (existing) await state.openNoteInPane(existing.id, path)
+      else if (!args.pane || args.pane === 'side')
         await state.splitPaneWithTab({ targetPaneId: state.activePaneId, edge: 'right', path })
       else await state.openNoteInPane(state.activePaneId, path)
       if (!allLeaves(useStore.getState().paneLayout).some((p) => p.activeTab === path))

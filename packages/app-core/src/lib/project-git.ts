@@ -57,6 +57,7 @@ import { currentSupervisor, query } from '../components/supervisor/feed'
 import { existingChannel, seedChatDraft } from '../components/sessions/channel'
 import { moveSide, showSide, useChatLayout } from '../components/sessions/layout'
 import { openChatTab, resolveTree, useComposerFocus, useTreeSelection } from '../components/sessions/navigation'
+import { findExistingTabLeaf } from './workspace-tabs'
 import { panel } from '../components/sessions/workbench'
 import { setPendingChatDispatch } from '../components/sessions/pending-dispatch'
 
@@ -763,26 +764,27 @@ const VAULT_NOTE_EXT_RE = /\.(md|mdx|markdown|canvas|excalidraw|mmd|mermaid)$/i
 
 export function openGitSourceFile(target: ProjectDiffTarget): void {
   const state = useStore.getState()
-  const paneId = state.activePaneId
   if (target.plane === 'code') {
     const tabPath = projectTab({
       project_id: target.project_id,
       checkout: target.target,
       path: target.path,
     })
+    const existing = findExistingTabLeaf(state.paneLayout, tabPath, state.activePaneId)
     useStore.setState({ projectDirectoryOpen: false })
-    void state.openNoteInPane(paneId, tabPath)
+    void state.openNoteInPane(existing?.id ?? state.activePaneId, tabPath)
     closeKnowledgeDrawer()
     return
   }
   useStore.setState({ projectDirectoryOpen: false })
   const isKnownNote = state.notes.some((n) => n.path === target.path)
   const isKnownAsset = state.assetFiles.some((a) => a.path === target.path)
-  if (isKnownNote || (!isKnownAsset && VAULT_NOTE_EXT_RE.test(target.path))) {
-    void state.openNoteInPane(paneId, target.path)
-  } else {
-    void state.openNoteInPane(paneId, assetTabPath(target.path))
-  }
+  const nextPath =
+    isKnownNote || (!isKnownAsset && VAULT_NOTE_EXT_RE.test(target.path))
+      ? target.path
+      : assetTabPath(target.path)
+  const existing = findExistingTabLeaf(state.paneLayout, nextPath, state.activePaneId)
+  void state.openNoteInPane(existing?.id ?? state.activePaneId, nextPath)
   closeKnowledgeDrawer()
 }
 

@@ -211,7 +211,10 @@ export async function moveSide(key: string, side: ChatSide) {
 export async function moveMain(key: string) {
   const state = useStore.getState()
   const path = chatTabPath(key)
-  await state.openNoteInPane(state.activePaneId, path)
+  const leaves = allLeaves(state.paneLayout)
+  const preferred = leaves.find((p) => p.id === state.activePaneId && p.tabs.includes(path))
+  const existing = preferred ?? leaves.find((p) => p.tabs.includes(path))
+  await state.openNoteInPane(existing?.id ?? state.activePaneId, path)
   if (allLeaves(useStore.getState().paneLayout).some((p) => p.tabs.includes(path))) releaseSide(key)
 }
 export function toggleRoster(key: string) {

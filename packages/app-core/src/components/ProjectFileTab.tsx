@@ -18,6 +18,7 @@ import { fetchBacklinksByUri } from '../lib/server-links'
 import { useProjectTerminal } from '../lib/project-terminal-state'
 import { useToastStore } from '../lib/toast'
 import { findLeaf } from '../lib/pane-layout'
+import { findExistingTabLeaf } from '../lib/workspace-tabs'
 import { useStore } from '../store'
 import { useWorktree } from './sessions/workbench'
 import { CodeEditorCore } from './CodeEditorCore'
@@ -205,7 +206,9 @@ export default function ProjectFileTab({ target }: { target: ProjectFileTarget }
       line: target.line,
       endLine: target.endLine,
     })
-    void useStore.getState().openNoteInPane(useStore.getState().activePaneId, nextTab)
+    const state = useStore.getState()
+    const existing = findExistingTabLeaf(state.paneLayout, nextTab, state.activePaneId)
+    void state.openNoteInPane(existing?.id ?? state.activePaneId, nextTab)
   }, [tree?.path, target.project_id, target.path, target.line, target.endLine])
 
   const handleOpenRelative = useCallback(
@@ -213,7 +216,9 @@ export default function ProjectFileTab({ target }: { target: ProjectFileTarget }
       const resolved = resolveRelativeProjectPath(target.path, relHref)
       if (!resolved) return
       const nextTab = projectTab({ project_id: target.project_id, checkout: target.checkout, path: resolved, line })
-      void useStore.getState().openNoteInPane(useStore.getState().activePaneId, nextTab)
+      const state = useStore.getState()
+      const existing = findExistingTabLeaf(state.paneLayout, nextTab, state.activePaneId)
+      void state.openNoteInPane(existing?.id ?? state.activePaneId, nextTab)
     },
     [target.project_id, target.checkout, target.path],
   )

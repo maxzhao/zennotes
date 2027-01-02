@@ -14,7 +14,6 @@ import {
   parseExtensionHash,
   parseExtensionTab,
   replaceExtensionHash,
-  replaceExtensionTabInLeaf,
 } from './lib/extension-path'
 import { parseProjectDiffTab, parseProjectTab } from '@shared/workbench'
 import { isScheduleTabPath } from '@shared/schedule'
@@ -194,8 +193,10 @@ import {
 } from './lib/system-folder-labels'
 import { recordRendererPerf } from './lib/perf'
 import {
+  findExistingTabLeaf,
   initialWorkspaceRestoreContentPaths,
   isWorkspaceVirtualTabPath,
+  replaceSameSourceTabInLeaf,
   workspaceRestorePrefetchContentPaths
 } from './lib/workspace-tabs'
 import {
@@ -5463,20 +5464,25 @@ export const useStore = create<Store>((set, get) => {
       const latest = get()
       const leafNow = findLeaf(latest.paneLayout, latest.activePaneId)
       if (!leafNow) return false
+      const targetLeaf = findExistingTabLeaf(latest.paneLayout, relPath, leafNow.id) ?? leafNow
       const nextLayout =
-        updateLeaf(latest.paneLayout, leafNow.id, (l) => leafWithAddedTab(l, relPath)) ??
-        latest.paneLayout
+        updateLeaf(
+          latest.paneLayout,
+          targetLeaf.id,
+          (l) => replaceSameSourceTabInLeaf(l, relPath) ?? leafWithAddedTab(l, relPath),
+        ) ?? latest.paneLayout
       const { noteBackstack: nextBackstack, noteForwardstack: nextForwardstack } =
         historyMode === 'push'
           ? noteHistoryAfterJump(latest, relPath)
           : { noteBackstack: latest.noteBackstack, noteForwardstack: latest.noteForwardstack }
       set({
         paneLayout: nextLayout,
+        activePaneId: targetLeaf.id,
         noteBackstack: nextBackstack,
         noteForwardstack: nextForwardstack,
         loadingNote: false,
         pendingJumpLocation: null,
-        ...activeFieldsFrom(nextLayout, latest.activePaneId, latest.noteContents, latest.noteDirty)
+        ...activeFieldsFrom(nextLayout, targetLeaf.id, latest.noteContents, latest.noteDirty)
       })
       recordRendererPerf('note.open.virtual', performance.now() - startedAt, {
         path: relPath
@@ -5513,17 +5519,19 @@ export const useStore = create<Store>((set, get) => {
     }
 
     if (state.noteContents[relPath]) {
+      const targetLeaf = findExistingTabLeaf(state.paneLayout, relPath, activeLeaf.id) ?? activeLeaf
       const nextLayout =
-        updateLeaf(state.paneLayout, activeLeaf.id, (l) => addTabToLeaf(l, relPath)) ??
+        updateLeaf(state.paneLayout, targetLeaf.id, (l) => addTabToLeaf(l, relPath)) ??
         state.paneLayout
       set({
         paneLayout: nextLayout,
+        activePaneId: targetLeaf.id,
         ...(historyMode === 'push'
           ? noteHistoryAfterJump(state, relPath)
           : { noteBackstack: state.noteBackstack, noteForwardstack: state.noteForwardstack }),
         pendingJumpLocation: null,
         loadingNote: false,
-        ...activeFieldsFrom(nextLayout, state.activePaneId, state.noteContents, state.noteDirty)
+        ...activeFieldsFrom(nextLayout, targetLeaf.id, state.noteContents, state.noteDirty)
       })
       recordRendererPerf('note.open.cached', performance.now() - startedAt, {
         path: relPath
@@ -5563,17 +5571,19 @@ export const useStore = create<Store>((set, get) => {
         set({ loadingNote: false })
         return false
       }
+      const targetLeaf = findExistingTabLeaf(s.paneLayout, relPath, leafNow.id) ?? leafNow
       const nextLayout =
-        updateLeaf(s.paneLayout, leafNow.id, (l) => addTabToLeaf(l, relPath)) ??
+        updateLeaf(s.paneLayout, targetLeaf.id, (l) => addTabToLeaf(l, relPath)) ??
         s.paneLayout
       const contents = { ...s.noteContents, [relPath]: content }
       const dirty = { ...s.noteDirty, [relPath]: false }
       set({
         paneLayout: nextLayout,
+        activePaneId: targetLeaf.id,
         noteContents: contents,
         noteDirty: dirty,
         loadingNote: false,
-        ...activeFieldsFrom(nextLayout, s.activePaneId, contents, dirty),
+        ...activeFieldsFrom(nextLayout, targetLeaf.id, contents, dirty),
         noteBackstack: nextBackstack,
         noteForwardstack: nextForwardstack,
         pendingJumpLocation: null
@@ -7987,7 +7997,8 @@ export const useStore = create<Store>((set, get) => {
       // below is the raw tab primitive and keeps no history of its own. (#484)
       ...noteHistoryAfterJump(state, relPath)
     })
-    await get().openNoteInPane(state.activePaneId, relPath)
+    const existingLeaf = findExistingTabLeaf(state.paneLayout, relPath, state.activePaneId)
+    await get().openNoteInPane(existingLeaf?.id ?? state.activePaneId, relPath)
     if (!isCurrent()) return
     set((s) => {
       if (s.selectedPath === relPath) return { focusedPanel: 'editor' }
@@ -11027,17 +11038,24 @@ export const useStore = create<Store>((set, get) => {
     // Tasks / Tags / Help / Trash tabs are virtual — add them without touching disk.
     if (isWorkspaceVirtualTabPath(path)) {
       const isWorkbench = isWorkbenchExtensionTabPath(path)
+      const hasSameSource = isWorkbench || !!parseProjectTab(path)
       set((cur) => {
+        const targetLeaf =
+          insertIndex == null && hasSameSource
+            ? (findExistingTabLeaf(cur.paneLayout, path, paneId) ?? findLeaf(cur.paneLayout, paneId))
+            : findLeaf(cur.paneLayout, paneId)
+        if (!targetLeaf) return cur
+        const targetPaneId = targetLeaf.id
         const nextLayout =
-          updateLeaf(cur.paneLayout, paneId, (l) =>
-            isWorkbench
-              ? (replaceExtensionTabInLeaf(l, path) ?? leafWithAddedTab(l, path, insertIndex))
+          updateLeaf(cur.paneLayout, targetPaneId, (l) =>
+            hasSameSource
+              ? (replaceSameSourceTabInLeaf(l, path) ?? leafWithAddedTab(l, path, insertIndex))
               : leafWithAddedTab(l, path, insertIndex),
           ) ?? cur.paneLayout
         return {
           paneLayout: nextLayout,
-          activePaneId: paneId,
-          ...activeFieldsFrom(nextLayout, paneId, cur.noteContents, cur.noteDirty)
+          activePaneId: targetPaneId,
+          ...activeFieldsFrom(nextLayout, targetPaneId, cur.noteContents, cur.noteDirty)
         }
       })
       if (isWorkbench && typeof location !== 'undefined' && typeof history !== 'undefined') {

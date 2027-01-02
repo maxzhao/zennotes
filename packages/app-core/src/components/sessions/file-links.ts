@@ -11,6 +11,7 @@ import { isForbiddenProjectPath, projectTab } from '@shared/workbench'
 import { assetTabPath } from '../../lib/asset-tabs'
 import { bundleManifestFromHref, redirectBundleTab } from '../../lib/bundle-links'
 import { allLeaves } from '../../lib/pane-layout'
+import { findExistingTabLeaf } from '../../lib/workspace-tabs'
 import { resolveWikilinkPath } from '../../lib/wikilinks'
 import { openWikilinkTarget } from '../../lib/wikilink-navigation'
 import { useStore } from '../../store'
@@ -238,11 +239,11 @@ export async function openChatVaultNote(
 ): Promise<void> {
   const state = useStore.getState()
   state.recordNoteJump?.(vaultPath)
-  const panes = allLeaves(state.paneLayout)
-  const existing = panes.find((p) => p.tabs.includes(vaultPath))
+  const existing = findExistingTabLeaf(state.paneLayout, vaultPath, state.activePaneId)
   if (existing) {
     await state.openNoteInPane(existing.id, vaultPath)
   } else {
+    const panes = allLeaves(state.paneLayout)
     const chatPane = panes.find((p) => p.tabs.includes(chatTabPath(chatSessionKey)))
     await state.splitPaneWithTab({
       targetPaneId: chatPane?.id ?? state.activePaneId,
@@ -333,12 +334,12 @@ export async function openChatFileInTab(
 ): Promise<void> {
   const state = useStore.getState()
   state.recordNoteJump?.(tabPath)
-  const panes = allLeaves(state.paneLayout)
-  const existing = panes.find((p) => p.tabs.includes(tabPath))
+  const existing = findExistingTabLeaf(state.paneLayout, tabPath, state.activePaneId)
   if (existing) {
     await state.openNoteInPane(existing.id, tabPath)
     return
   }
+  const panes = allLeaves(state.paneLayout)
   const chatPane = panes.find((p) => p.tabs.includes(chatTabPath(chatSessionKey)))
   await state.splitPaneWithTab({
     targetPaneId: chatPane?.id ?? state.activePaneId,

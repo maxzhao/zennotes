@@ -17,6 +17,7 @@ import { writeClipboardText } from './clipboard-text'
 import { globalExtensionTabPath, isWorkbenchExtensionTabPath, replaceExtensionHash } from './extension-path'
 import { closeKnowledgeDrawer } from './knowledge-panel'
 import { allLeaves } from './pane-layout'
+import { findExistingTabLeaf } from './workspace-tabs'
 import { useProjectTerminal } from './project-terminal-state'
 import { useToastStore } from './toast'
 import { listHostProjects, navigateWorkspace, webWorkspace } from './web-workspace'
@@ -30,6 +31,7 @@ import {
   focus,
   openApprovals,
   openChatSessionAt,
+  resolveOpenChatKey,
   resolveTree,
   setScheduleJumpTarget,
   stashPendingMaxaLinkJump,
@@ -261,12 +263,12 @@ function openSplitFromChat(chatSessionKey: string, tabPath: string, nextHash?: s
   if (nextHash && typeof location !== 'undefined' && location.hash !== nextHash) {
     replaceExtensionHash(nextHash)
   }
-  const panes = allLeaves(state.paneLayout)
-  const existing = panes.find((p) => p.tabs.includes(tabPath))
+  const existing = findExistingTabLeaf(state.paneLayout, tabPath, state.activePaneId)
   if (existing) {
     void state.openNoteInPane(existing.id, tabPath)
     return
   }
+  const panes = allLeaves(state.paneLayout)
   const chatPane = panes.find((p) => p.tabs.includes(chatTabPath(chatSessionKey)))
   void state.splitPaneWithTab({
     targetPaneId: chatPane?.id ?? state.activePaneId,
@@ -645,22 +647,23 @@ export function navigateMaxaLink(
 
     case 'chat': {
       opts.onBeforeNavigate?.()
+      const targetKey = resolveOpenChatKey(payload.sessionKey)
       if (payload.pane === 'side') {
-        const path = chatTabPath(payload.sessionKey)
+        const path = chatTabPath(targetKey)
         const inMain = allLeaves(useStore.getState().paneLayout).some((l) => l.tabs.includes(path))
-        if (useChatLayout.getState().sides[payload.sessionKey] === 'dock' && !inMain) {
-          showSide(payload.sessionKey)
+        if (useChatLayout.getState().sides[targetKey] === 'dock' && !inMain) {
+          showSide(targetKey)
         } else {
-          void moveSide(payload.sessionKey, 'dock')
+          void moveSide(targetKey, 'dock')
         }
-      } else if (payload.pane === 'tab' && useChatLayout.getState().sides[payload.sessionKey]) {
-        void moveMain(payload.sessionKey)
+      } else if (payload.pane === 'tab' && useChatLayout.getState().sides[targetKey]) {
+        void moveMain(targetKey)
       }
-      openChatSessionAt(payload.sessionKey, {
+      openChatSessionAt(targetKey, {
         messageId: payload.msg,
         requestId: payload.req,
       })
-      if (payload.draft) applyChatDraft(payload.sessionKey, payload.draft)
+      if (payload.draft) applyChatDraft(targetKey, payload.draft)
       closeKnowledgeDrawer()
       return { ok: true }
     }

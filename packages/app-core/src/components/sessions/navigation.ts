@@ -1,17 +1,20 @@
 import { t as tr } from '@shared/i18n'
 import { moveSide, showSide, useChatLayout } from './layout'
-import { setSessionTitle } from './summary'
+import { setSessionTitle, useSummaries } from './summary'
+import { existingChannel } from './channel'
+import { normalizeSaveId } from './session-id'
 import { sessionMembershipChanged } from './session-list'
 import { create } from 'zustand'
 import type { SupervisorProject } from '@zennotes/bridge-contract/supervisor'
 import type { WebSession, CreateSession } from '@zennotes/bridge-contract/web-chat'
 import { change, post } from '../supervisor/feed'
 import { formatMaxaLink, parseMaxaLink, type MaxaLinkTarget } from '@shared/maxa-links'
-import { chatTabPath } from '@shared/web-chat'
+import { chatKey, chatTabPath } from '@shared/web-chat'
 import { selectedTree } from '@shared/workbench'
 import { APPROVALS_TAB_PATH } from '@shared/workspace-tools'
 import { SCHEDULE_TAB_PATH } from '@shared/schedule'
-import { allLeaves } from '../../lib/pane-layout'
+import { allLeaves, findLeaf } from '../../lib/pane-layout'
+import { findExistingTabLeaf } from '../../lib/workspace-tabs'
 import { closeKnowledgeDrawer } from '../../lib/knowledge-panel'
 import { webWorkspace } from '../../lib/web-workspace'
 import { useStore } from '../../store'
@@ -122,23 +125,75 @@ export function selectTree(projectId: string, checkout?: string) {
   setTreeSelection(projectId, checkout)
   useStore.setState({ sidebarPanel: 'sessions', sidebarOpen: true })
 }
+function sessionSaveIdForDedup(key: string): string | null {
+  const view = existingChannel(key)?.state.getState()
+  const summary = useSummaries.getState()[key]
+  const fromMeta =
+    normalizeSaveId(view?.session?.leaf_save_id) ??
+    normalizeSaveId(view?.info.saveId) ??
+    normalizeSaveId(summary?.leaf_save_id)
+  if (fromMeta) return fromMeta
+  if (key.startsWith('nvim:')) return normalizeSaveId(key.slice('nvim:'.length))
+  return null
+}
+
+/** Resolve an incoming session key to an already-open alias (main tab or side dock)
+ *  when both refer to the same non-pending `leaf_save_id`. */
+export function resolveOpenChatKey(requestedKey: string): string {
+  const clean = requestedKey.trim()
+  if (!clean) return ''
+  const state = useStore.getState()
+  const layout = useChatLayout.getState()
+  const openKeys: string[] = []
+  const seen = new Set<string>()
+  for (const leaf of allLeaves(state.paneLayout)) {
+    for (const tab of leaf.tabs) {
+      const k = chatKey(tab)
+      if (k && !seen.has(k)) {
+        seen.add(k)
+        openKeys.push(k)
+      }
+    }
+  }
+  for (const k of Object.keys(layout.sides)) {
+    if (k && !seen.has(k)) {
+      seen.add(k)
+      openKeys.push(k)
+    }
+  }
+  if (seen.has(clean)) return clean
+  const targetSaveId = sessionSaveIdForDedup(clean)
+  if (!targetSaveId) return clean
+  const matches = openKeys.filter((k) => sessionSaveIdForDedup(k) === targetSaveId)
+  if (matches.length === 0) return clean
+  const activeTabKey = chatKey(findLeaf(state.paneLayout, state.activePaneId)?.activeTab)
+  return (
+    matches.find((k) => !k.startsWith('nvim:') && (k === layout.visible || k === activeTabKey)) ??
+    matches.find((k) => !k.startsWith('nvim:')) ??
+    matches.find((k) => k === layout.visible || k === activeTabKey) ??
+    matches[0] ??
+    clean
+  )
+}
+
 export function focus(path: string) {
   useStore.setState({ projectDirectoryOpen: false })
   const state = useStore.getState()
   state.recordNoteJump?.(path)
-  const pane = allLeaves(state.paneLayout).find((l) => l.tabs.includes(path))
+  const pane = findExistingTabLeaf(state.paneLayout, path, state.activePaneId)
   void state.openNoteInPane(pane?.id ?? state.activePaneId, path)
   closeKnowledgeDrawer()
 }
 export function openChatTab(key: string, title?: string) {
   if (!key) return
-  setSessionTitle(key, title)
-  if (useChatLayout.getState().sides[key]) {
+  const targetKey = resolveOpenChatKey(key)
+  if (targetKey === key) setSessionTitle(targetKey, title)
+  if (useChatLayout.getState().sides[targetKey]) {
     useStore.setState({ projectDirectoryOpen: false })
-    showSide(key)
+    showSide(targetKey)
   } else {
     useChatLayout.setState({ sideFocused: false })
-    focus(chatTabPath(key))
+    focus(chatTabPath(targetKey))
   }
 }
 export interface SessionJumpTarget {
@@ -361,16 +416,17 @@ export function openChatSessionAt(
   target: { messageId?: string; requestId?: string; title?: string } = {},
 ) {
   if (!key) return
+  const targetKey = resolveOpenChatKey(key)
   jumpNonce += 1
   useSessionJumpTarget.setState({
     target: {
-      sessionKey: key,
+      sessionKey: targetKey,
       messageId: target.messageId || undefined,
       requestId: target.requestId || undefined,
       nonce: jumpNonce,
     },
   })
-  openChatTab(key, target.title)
+  openChatTab(targetKey, targetKey === key ? target.title : undefined)
   closeKnowledgeDrawer()
 }
 export function clearSessionJumpTarget(nonce: number) {

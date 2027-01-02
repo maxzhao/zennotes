@@ -11,6 +11,7 @@ import {
   type CalendarScale,
   type ScheduleViewState,
 } from '@shared/schedule'
+import { findExistingTabLeaf } from '../../lib/workspace-tabs'
 import { useStore } from '../../store'
 import { resolveWeekStartDay } from '../../lib/week-start'
 import { webWorkspace, navigateWorkspace } from '../../lib/web-workspace'
@@ -130,7 +131,8 @@ function CalendarView() {
 
   const openPath = useCallback((path: string) => {
     const state = useStore.getState()
-    void state.openNoteInPane(state.activePaneId, path)
+    const existing = findExistingTabLeaf(state.paneLayout, path, state.activePaneId)
+    void state.openNoteInPane(existing?.id ?? state.activePaneId, path)
   }, [])
 
   const step = (direction: -1 | 1): void => {

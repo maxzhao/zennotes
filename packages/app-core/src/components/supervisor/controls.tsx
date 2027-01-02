@@ -13,6 +13,7 @@ import type {
 } from '@zennotes/bridge-contract/supervisor'
 
 import { SCHEDULE_TAB_PATH } from '@shared/schedule'
+import { findExistingTabLeaf } from '../../lib/workspace-tabs'
 import { useStore } from '../../store'
 import { VaultBadge } from '../VaultBadge'
 import { api, enc, post, query, rememberSentMessage, useRead, type RunAction } from './feed'
@@ -405,7 +406,8 @@ export function useWideScreen() {
 }
 export function openHost(path: string = SCHEDULE_TAB_PATH) {
   const state = useStore.getState()
-  void state.openNoteInPane(state.activePaneId, path)
+  const existing = findExistingTabLeaf(state.paneLayout, path, state.activePaneId)
+  void state.openNoteInPane(existing?.id ?? state.activePaneId, path)
 }
 export function newThread(
   base: string,

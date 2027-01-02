@@ -43,7 +43,8 @@ import { emptyUriBacklinks, fetchBacklinksByUri } from '../lib/server-links'
 import { usePreferences } from '../lib/server-preferences'
 import { webWorkspace } from '../lib/web-workspace'
 import { closeKnowledgeDrawer } from '../lib/knowledge-panel'
-import { findLeaf, updateLeaf } from '../lib/pane-layout'
+import { allLeaves, findLeaf, updateLeaf } from '../lib/pane-layout'
+import { findExistingTabLeaf, replaceSameSourceTabInLeaf } from '../lib/workspace-tabs'
 import { useProjectTerminal } from '../lib/project-terminal-state'
 import {
   isProjectFileDirty,
@@ -77,7 +78,7 @@ import { currentSupervisor, subscribeSupervisor } from './supervisor/feed'
 import { existingChannel, loadChatDraft, seedChatDraft } from './sessions/channel'
 import { moveMain, moveSide, showSide, useChatLayout } from './sessions/layout'
 import {
-  focus, openApprovals, openChatTab, resolveTree, setSessionTitle,
+  focus, openApprovals, openChatTab, resolveOpenChatKey, resolveTree, setSessionTitle,
   setTreeSelection, useComposerFocus, useTreeSelection,
 } from './sessions/navigation'
 import { panel } from './sessions/workbench'
@@ -315,37 +316,48 @@ function openWorkspaceVirtualTab(
     closeKnowledgeDrawer()
     return
   }
-  const paneId = state.activePaneId
+  const existingLeaf = findExistingTabLeaf(state.paneLayout, tabPath, state.activePaneId)
+  const paneId = existingLeaf?.id ?? state.activePaneId
   if (opts.preview) {
     useStore.setState((cur) => {
-      const leaf = findLeaf(cur.paneLayout, paneId)
-      if (!leaf) return cur
-      if (leaf.tabs.includes(tabPath)) {
-        const nextLayout = updateLeaf(cur.paneLayout, paneId, (l) => ({ ...l, activeTab: tabPath })) ?? cur.paneLayout
-        return { paneLayout: nextLayout, activePaneId: paneId, selectedPath: tabPath, projectDirectoryOpen: false }
+      const targetLeaf =
+        findExistingTabLeaf(cur.paneLayout, tabPath, paneId) ?? findLeaf(cur.paneLayout, paneId)
+      if (!targetLeaf) return cur
+      const targetPaneId = targetLeaf.id
+      const replaced = replaceSameSourceTabInLeaf(targetLeaf, tabPath, false)
+      if (replaced) {
+        const nextLayout = updateLeaf(cur.paneLayout, targetPaneId, () => replaced) ?? cur.paneLayout
+        return { paneLayout: nextLayout, activePaneId: targetPaneId, selectedPath: tabPath, projectDirectoryOpen: false }
       }
-      const prevPreview = leaf.previewTab
+      if (targetLeaf.tabs.includes(tabPath)) {
+        const nextLayout = updateLeaf(cur.paneLayout, targetPaneId, (l) => ({ ...l, activeTab: tabPath })) ?? cur.paneLayout
+        return { paneLayout: nextLayout, activePaneId: targetPaneId, selectedPath: tabPath, projectDirectoryOpen: false }
+      }
+      const prevPreview = targetLeaf.previewTab
       const replacePrev =
         prevPreview &&
         prevPreview !== tabPath &&
-        !leaf.pinnedTabs.includes(prevPreview) &&
+        !targetLeaf.pinnedTabs.includes(prevPreview) &&
         !cur.noteDirty[prevPreview] &&
         !isProjectFileDirty(parseProjectTab(prevPreview))
       const nextLayout =
-        updateLeaf(cur.paneLayout, paneId, (l) => {
+        updateLeaf(cur.paneLayout, targetPaneId, (l) => {
           const tabs = replacePrev
             ? l.tabs.map((t) => (t === prevPreview ? tabPath : t))
             : [...l.tabs, tabPath]
           return { ...l, tabs, activeTab: tabPath, previewTab: tabPath }
         }) ?? cur.paneLayout
-      return { paneLayout: nextLayout, activePaneId: paneId, selectedPath: tabPath, projectDirectoryOpen: false }
+      return { paneLayout: nextLayout, activePaneId: targetPaneId, selectedPath: tabPath, projectDirectoryOpen: false }
     })
   } else {
     useStore.setState({ projectDirectoryOpen: false })
     void state.openNoteInPane(paneId, tabPath).then(() => {
-      const curLeaf = findLeaf(useStore.getState().paneLayout, paneId)
+      const curState = useStore.getState()
+      const curLeaf =
+        findExistingTabLeaf(curState.paneLayout, tabPath, paneId) ??
+        findLeaf(curState.paneLayout, paneId)
       if (curLeaf?.previewTab === tabPath) {
-        useStore.getState().promoteTabInPane(paneId, tabPath)
+        curState.promoteTabInPane(curLeaf.id, tabPath)
       }
     })
   }
@@ -481,19 +493,19 @@ function openWorkbenchExtensionTab(
   }
   let replaced = false
   const curBefore = useStore.getState()
-  const activeLeafBefore = findLeaf(curBefore.paneLayout, curBefore.activePaneId)
-  if (activeLeafBefore && replaceExtensionTabInLeaf(activeLeafBefore, tabPath, opts.preview !== true)) {
+  const existingBefore = findExistingTabLeaf(curBefore.paneLayout, tabPath, curBefore.activePaneId)
+  if (existingBefore && replaceExtensionTabInLeaf(existingBefore, tabPath, opts.preview !== true)) {
     curBefore.recordNoteJump?.(tabPath)
   }
   useStore.setState((cur) => {
-    const leaf = findLeaf(cur.paneLayout, cur.activePaneId)
+    const leaf = findExistingTabLeaf(cur.paneLayout, tabPath, cur.activePaneId)
     const nextLeaf = leaf ? replaceExtensionTabInLeaf(leaf, tabPath, opts.preview !== true) : null
-    if (!nextLeaf) return cur
+    if (!leaf || !nextLeaf) return cur
     replaced = true
-    const nextLayout = updateLeaf(cur.paneLayout, cur.activePaneId, () => nextLeaf) ?? cur.paneLayout
+    const nextLayout = updateLeaf(cur.paneLayout, leaf.id, () => nextLeaf) ?? cur.paneLayout
     return {
       paneLayout: nextLayout,
-      activePaneId: cur.activePaneId,
+      activePaneId: leaf.id,
       selectedPath: tabPath,
       projectDirectoryOpen: false,
     }
@@ -515,17 +527,16 @@ function openChatSessionFromExtension(args: OpenChatSessionArgs): { sessionKey: 
   if (!args || typeof args.sessionKey !== 'string' || !args.sessionKey.trim()) {
     throw new Error('sessionKey is required')
   }
-  const sessionKey = args.sessionKey.trim()
-  if (args.title) setSessionTitle(sessionKey, args.title)
+  const rawKey = args.sessionKey.trim()
+  const sessionKey = resolveOpenChatKey(rawKey)
+  if (args.title && sessionKey === rawKey) setSessionTitle(sessionKey, args.title)
   useStore.setState({ projectDirectoryOpen: false })
   let docked: boolean
   if (args.docked === true) {
     docked = true
     const path = chatTabPath(sessionKey)
-    const inMainPane = useStore.getState().paneLayout
-    const hasMainTab = (node: typeof inMainPane): boolean =>
-      node.kind === 'leaf' ? node.tabs.includes(path) : node.children.some(hasMainTab)
-    if (useChatLayout.getState().sides[sessionKey] === 'dock' && !hasMainTab(inMainPane)) {
+    const hasMainTab = allLeaves(useStore.getState().paneLayout).some((l) => l.tabs.includes(path))
+    if (useChatLayout.getState().sides[sessionKey] === 'dock' && !hasMainTab) {
       showSide(sessionKey)
     } else {
       void moveSide(sessionKey, 'dock')
@@ -541,7 +552,7 @@ function openChatSessionFromExtension(args: OpenChatSessionArgs): { sessionKey: 
     }
   } else {
     docked = !!useChatLayout.getState().sides[sessionKey]
-    openChatTab(sessionKey, args.title)
+    openChatTab(sessionKey, sessionKey === rawKey ? args.title : undefined)
   }
   const prompt = typeof args.draftPrompt === 'string' ? args.draftPrompt.trim() : ''
   if (prompt) {
@@ -1219,8 +1230,9 @@ export function openExtensionView(path: string, nextHash?: string): void {
   if (nextHash && typeof location !== 'undefined' && location.hash !== nextHash) {
     replaceExtensionHash(nextHash)
   }
+  const existingLeaf = findExistingTabLeaf(state.paneLayout, path, state.activePaneId)
   void state
-    .openNoteInPane(state.activePaneId, path)
+    .openNoteInPane(existingLeaf?.id ?? state.activePaneId, path)
     .then(() => focusEditorNormalMode())
 }
 

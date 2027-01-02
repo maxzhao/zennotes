@@ -2,7 +2,10 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { chatTabPath } from '@shared/web-chat'
+import { projectTab } from '@shared/workbench'
 import { useStore } from '../store'
+import { allLeaves, makeLeaf } from './pane-layout'
 import { useToastStore } from './toast'
 import {
   ExtensionRuntime,
@@ -15,7 +18,9 @@ import {
   type Extension,
 } from '../components/ExtensionHost'
 import { replaceExtensionHash } from './extension-path'
-import { useApprovalSelection, useScheduleJumpTarget } from '../components/sessions/navigation'
+import { openChatTab, resolveOpenChatKey, useApprovalSelection, useScheduleJumpTarget } from '../components/sessions/navigation'
+import { clearChatLayout, moveMain, useChatLayout } from '../components/sessions/layout'
+import { resetSummaries, summarize } from '../components/sessions/summary'
 import { PlaneContext } from '../components/supervisor/controls'
 import { NotificationsPanel } from '../components/supervisor/NotificationsPanel'
 import { clientActions } from '../components/sessions/actions'
@@ -311,5 +316,171 @@ describe('ExtensionHost reactive sidebar query, tab search cache, hash routes, a
         args: { target: 'maxa', uri: 'maxa://git/commit/6a274390' },
       }),
     ).rejects.toThrow(/extension_unavailable/)
+  })
+})
+
+describe('same-source tab deduplication and chat alias resolution', () => {
+  const prevZen = window.zen
+  let originalStore: ReturnType<typeof useStore.getState>
+
+  beforeEach(() => {
+    originalStore = useStore.getState()
+    resetSummaries()
+    clearChatLayout()
+    useToastStore.setState({ toasts: [] })
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }))
+    Object.defineProperty(window, 'zen', {
+      configurable: true,
+      value: {
+        ...prevZen,
+        getAppInfo: () => ({ runtime: 'web', version: 'test' }),
+        readNote: vi.fn(async (path: string) => ({ path, title: path, body: `# ${path}` })),
+      },
+    })
+  })
+
+  afterEach(() => {
+    resetSummaries()
+    clearChatLayout()
+    useStore.setState(originalStore, true)
+    useExtensions.setState({ loaded: false, extensions: [], globalExtensions: [], notice: '' })
+    Object.defineProperty(window, 'zen', { configurable: true, value: prevZen })
+    vi.unstubAllGlobals()
+  })
+
+  it('deduplicates nvim:<save_id> and web: session aliases sharing the same leaf_save_id across main tab and side dock', () => {
+    const saveId = '20270101_213739_204_000001_pueb9z'
+    const supKey = 'web:project:rggame:abc123def456'
+    const altSupKey = 'web:project:rggame:dup987654321'
+    const nvimKey = `nvim:${saveId}`
+    const leaf1 = makeLeaf([chatTabPath(supKey)], chatTabPath(supKey))
+    const leaf2 = makeLeaf(['inbox/a.md'], 'inbox/a.md')
+
+    summarize(supKey, { leaf_save_id: saveId })
+    summarize(altSupKey, { leaf_save_id: saveId })
+    useStore.setState({
+      paneLayout: { kind: 'split', id: 'sp-1', direction: 'row', children: [leaf1, leaf2], sizes: [0.5, 0.5] },
+      activePaneId: leaf2.id,
+    })
+
+    expect(resolveOpenChatKey(nvimKey)).toBe(supKey)
+    expect(resolveOpenChatKey(altSupKey)).toBe(supKey)
+
+    const pipeExt: Extension = {
+      name: 'pipeline-admin',
+      source: 'global',
+      scope: 'project',
+      title: 'Pipelines',
+      views: [{ id: 'workbench', title: 'Workbench', slot: 'workbench' }],
+      error: null,
+    }
+    const api = makeExtensionAPI(pipeExt)
+
+    expect(navigateMaxaLink(`maxa://chat/${encodeURIComponent(nvimKey)}`, { source: 'extension' })).toEqual({ ok: true })
+    const tabsAfterBanner = allLeaves(useStore.getState().paneLayout).flatMap((l) => l.tabs)
+    expect(tabsAfterBanner.filter((t) => t.startsWith('zen://chat/'))).toEqual([chatTabPath(supKey)])
+    expect(useStore.getState().activePaneId).toBe(leaf1.id)
+
+    const docked = api.workspace.openChatSession({ sessionKey: altSupKey, docked: true, focus: true })
+    expect(docked).toEqual({ sessionKey: supKey, docked: true })
+    expect(useChatLayout.getState().sides[supKey]).toBe('dock')
+    expect(useChatLayout.getState().sides[altSupKey]).toBeUndefined()
+
+    clearChatLayout()
+    const nvimLeaf = makeLeaf([chatTabPath(nvimKey)], chatTabPath(nvimKey))
+    useStore.setState({ paneLayout: nvimLeaf, activePaneId: nvimLeaf.id })
+    openChatTab(supKey, 'Alias Title')
+    expect(allLeaves(useStore.getState().paneLayout).flatMap((l) => l.tabs)).toEqual([chatTabPath(nvimKey)])
+  })
+
+  it('reuses existing tabs across split panes for moveMain, workbench views, and project-file line variants', async () => {
+    const supKey = 'web:project:rggame:move1'
+    const fileL10 = projectTab({ project_id: 'proj-1', checkout: '/repo', path: 'src/app.ts', line: 10 })
+    const fileL25 = projectTab({ project_id: 'proj-1', checkout: '/repo', path: 'src/app.ts', line: 25 })
+    const wbA = 'ext:pipeline-admin/workbench?slug=pipe-a'
+    const wbB = 'ext:pipeline-admin/workbench?slug=pipe-b'
+
+    const pipeExt: Extension = {
+      name: 'pipeline-admin',
+      source: 'global',
+      scope: 'project',
+      title: 'Pipelines',
+      views: [
+        { id: 'workbench', title: 'Workbench', slot: 'workbench' },
+        { id: 'pipelines', title: 'Pipelines', slot: 'sidebar' },
+      ],
+      error: null,
+    }
+    useExtensions.setState({ loaded: true, extensions: [pipeExt], globalExtensions: [], notice: '' })
+
+    const leaf1 = makeLeaf([chatTabPath(supKey), wbA, fileL10], fileL10)
+    const leaf2 = makeLeaf(['inbox/note.md'], 'inbox/note.md')
+    useStore.setState({
+      paneLayout: { kind: 'split', id: 'sp-2', direction: 'row', children: [leaf1, leaf2], sizes: [0.5, 0.5] },
+      activePaneId: leaf2.id,
+      selectedPath: 'inbox/note.md',
+    })
+    useChatLayout.setState({ sides: { [supKey]: 'dock' }, visible: supKey, sideFocused: true })
+
+    await moveMain(supKey)
+    expect(useStore.getState().activePaneId).toBe(leaf1.id)
+    expect(allLeaves(useStore.getState().paneLayout).flatMap((l) => l.tabs).filter((t) => t === chatTabPath(supKey))).toHaveLength(1)
+    expect(useChatLayout.getState().sides[supKey]).toBeUndefined()
+
+    useStore.setState({ activePaneId: leaf2.id, selectedPath: 'inbox/note.md' })
+    const api = makeExtensionAPI(pipeExt)
+    api.workspace.openView({ viewId: 'workbench', query: { slug: 'pipe-b' } })
+    expect(useStore.getState().activePaneId).toBe(leaf1.id)
+    const wbTabs = allLeaves(useStore.getState().paneLayout).flatMap((l) => l.tabs).filter((t) => t.startsWith('ext:pipeline-admin/workbench'))
+    expect(wbTabs).toEqual([wbB])
+
+    useStore.setState({ activePaneId: leaf2.id, selectedPath: 'inbox/note.md' })
+    await useStore.getState().openNoteInPane(leaf2.id, fileL25)
+    expect(useStore.getState().activePaneId).toBe(leaf1.id)
+    const fileTabs = allLeaves(useStore.getState().paneLayout).flatMap((l) => l.tabs).filter((t) => t.startsWith('zen://project-file/'))
+    expect(fileTabs).toEqual([fileL25])
+  })
+
+  it('focuses an already-open note tab in another split pane instead of duplicating it via selectNote', async () => {
+    const leaf1 = makeLeaf(['inbox/shared.md'], 'inbox/shared.md')
+    const leaf2 = makeLeaf(['inbox/other.md'], 'inbox/other.md')
+    const noteStub = (path: string, title: string, body: string) => ({
+      path,
+      title,
+      body,
+      folder: 'inbox' as const,
+      siblingOrder: 0,
+      createdAt: 0,
+      updatedAt: 0,
+      size: body.length,
+      tags: [],
+      wikilinks: [],
+      hasAttachments: false,
+      assetEmbeds: [],
+      excerpt: body,
+    })
+    useStore.setState({
+      paneLayout: { kind: 'split', id: 'sp-3', direction: 'row', children: [leaf1, leaf2], sizes: [0.5, 0.5] },
+      activePaneId: leaf2.id,
+      selectedPath: 'inbox/other.md',
+      noteContents: {
+        'inbox/shared.md': noteStub('inbox/shared.md', 'Shared', 'hi'),
+        'inbox/other.md': noteStub('inbox/other.md', 'Other', 'yo'),
+      },
+      noteDirty: { 'inbox/shared.md': false, 'inbox/other.md': false },
+    })
+
+    await useStore.getState().selectNote('inbox/shared.md')
+    expect(useStore.getState().activePaneId).toBe(leaf1.id)
+    expect(allLeaves(useStore.getState().paneLayout).flatMap((l) => l.tabs).filter((t) => t === 'inbox/shared.md')).toHaveLength(1)
   })
 })

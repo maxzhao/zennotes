@@ -12,6 +12,7 @@ import { buildZeroContextChunkPatch, changesFromGitHunks, chunkDocLines } from '
 import { useProjectTerminal } from '../lib/project-terminal-state'
 import { copyMaxaLink } from '../lib/navigate-maxa-link'
 import { useToastStore } from '../lib/toast'
+import { findExistingTabLeaf } from '../lib/workspace-tabs'
 import { useStore } from '../store'
 import { useWorktree } from './sessions/workbench'
 import { Glyph, glyphPath, type GlyphName } from './supervisor/Glyph'
@@ -1066,7 +1067,9 @@ export default function ProjectDiffTab({ target }: { target: ProjectDiffTarget }
       scope: target.scope,
       ...(target.ref ? { ref: target.ref } : {}),
     })
-    void useStore.getState().openNoteInPane(useStore.getState().activePaneId, nextTab)
+    const state = useStore.getState()
+    const existing = findExistingTabLeaf(state.paneLayout, nextTab, state.activePaneId)
+    void state.openNoteInPane(existing?.id ?? state.activePaneId, nextTab)
   }
 
   const btnClass = 'rounded px-2 py-1 text-xs transition hover:bg-paper-200 disabled:opacity-40'

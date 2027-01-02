@@ -4,6 +4,7 @@ import { useWorktree, useWorkbench } from './sessions/workbench'
 import { useProjectAdminServiceReady } from '../lib/project-files'
 import { enc, query as endpoint, useRead } from './supervisor/feed'
 import { allLeaves } from '../lib/pane-layout'
+import { findExistingTabLeaf } from '../lib/workspace-tabs'
 import { scoreMatch } from '../lib/fuzzy-score'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from '../store'
@@ -221,7 +222,10 @@ export function SearchPalette(): JSX.Element {
       const path = row.kind === 'project' ? row.key : row.note.path
       setSearchOpen(false)
       if (split) await state.splitPaneWithTab({targetPaneId:state.activePaneId, edge:'right',path})
-      else await state.openNoteInPane(state.activePaneId,path)
+      else {
+        const existing = findExistingTabLeaf(state.paneLayout, path, state.activePaneId)
+        await state.openNoteInPane(existing?.id ?? state.activePaneId, path)
+      }
       if (row.kind === 'note') {
         if (line) await openTaggedBlock(path, line - 1)
         focusEditorNormalMode()
