@@ -1136,6 +1136,9 @@ export function VimNav(): JSX.Element | null {
           case 'vim.leaderSessionKick':
             chatAction('kick')
             break
+          case 'vim.leaderToggleZoom':
+            state.togglePaneMaximize()
+            break
         }
       }
 

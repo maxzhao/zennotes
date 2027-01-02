@@ -432,6 +432,53 @@ export function openChatSessionAt(
 export function clearSessionJumpTarget(nonce: number) {
   useSessionJumpTarget.setState((s) => (s.target?.nonce === nonce ? { target: null } : s))
 }
+
+export interface SessionListRevealTarget {
+  sessionKey: string
+  projectId?: string
+  checkout?: string
+  nonce: number
+}
+let revealNonce = 0
+export const useSessionListReveal = create<{ target: SessionListRevealTarget | null }>(() => ({
+  target: null,
+}))
+export function clearSessionListReveal(nonce: number) {
+  useSessionListReveal.setState((s) => (s.target?.nonce === nonce ? { target: null } : s))
+}
+export function locateSessionInSidebar(
+  sessionKey: string,
+  opts: {
+    title?: string
+    projectId?: string
+    checkout?: string
+    openTab?: boolean
+  } = {},
+) {
+  if (!sessionKey) return
+  const targetKey = resolveOpenChatKey(sessionKey)
+  const state = useStore.getState()
+  if (state.zenMode) state.setFocusMode(false)
+  if (state.maximizedPaneId) state.setMaximizedPane(null)
+  if (opts.openTab !== false) {
+    openChatTab(targetKey, targetKey === sessionKey ? opts.title : undefined)
+  }
+  useStore.setState({
+    sidebarPanel: 'sessions',
+    sidebarOpen: true,
+    projectDirectoryOpen: false,
+  })
+  revealNonce += 1
+  useSessionListReveal.setState({
+    target: {
+      sessionKey: targetKey,
+      ...(opts.projectId ? { projectId: opts.projectId } : {}),
+      ...(opts.checkout ? { checkout: opts.checkout } : {}),
+      nonce: revealNonce,
+    },
+  })
+  closeKnowledgeDrawer()
+}
 export function stashPendingSessionJump(
   destination: string,
   target: { sessionKey: string; messageId?: string; requestId?: string },
@@ -484,6 +531,7 @@ export function consumePendingSessionJump(): boolean {
 if (typeof window !== 'undefined') {
   window.addEventListener('zn:workspace-logout', () => {
     useSessionJumpTarget.setState({ target: null })
+    useSessionListReveal.setState({ target: null })
     useScheduleJumpTarget.setState({ target: null })
     try {
       sessionStorage.removeItem(PENDING_SESSION_JUMP_KEY)

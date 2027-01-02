@@ -20,7 +20,46 @@ interface Change {
   patch?: Values
   resetKeys?: string[]
 }
-const globalOnly = ['pinnedActivityIds', 'activityMruTimestamps']
+const baseGlobalOnly = ['pinnedActivityIds', 'activityMruTimestamps']
+const globalOnly = new Set<string>(baseGlobalOnly)
+const dynamicGlobalOnly = new Set<string>()
+export function isGlobalOnlyPreference(key: string): boolean {
+  return globalOnly.has(key)
+}
+export function registerGlobalOnlyPreferences(keys: Iterable<string>): void {
+  let changed = false
+  for (const key of keys) {
+    if (!key) continue
+    if (!globalOnly.has(key)) {
+      globalOnly.add(key)
+      changed = true
+    }
+    dynamicGlobalOnly.add(key)
+  }
+  if (changed) usePreferences.setState((cur) => layers(cur.global, cur.overrides))
+}
+export function replaceDynamicGlobalOnlyPreferences(keys: Iterable<string>): void {
+  const nextDynamic = new Set<string>()
+  for (const key of keys) if (key) nextDynamic.add(key)
+  let changed = nextDynamic.size !== dynamicGlobalOnly.size
+  if (!changed) {
+    for (const key of nextDynamic) {
+      if (!dynamicGlobalOnly.has(key)) {
+        changed = true
+        break
+      }
+    }
+  }
+  if (!changed) return
+  dynamicGlobalOnly.clear()
+  globalOnly.clear()
+  for (const key of baseGlobalOnly) globalOnly.add(key)
+  for (const key of nextDynamic) {
+    dynamicGlobalOnly.add(key)
+    globalOnly.add(key)
+  }
+  usePreferences.setState((cur) => layers(cur.global, cur.overrides))
+}
 export const workspaceScope: Scope =
   webWorkspace.mode === 'multi-project' && webWorkspace.scope === 'project' ? 'project' : 'global'
 const hostKey = `zen:global:${webWorkspace.hostApiBase}`
@@ -168,14 +207,32 @@ function failed(error: unknown) {
   console.warn('[zen] Preference sync deferred', error)
 }
 export function editPreferences(patch: Values, scope = workspaceScope) {
-  const change = { patch, scope }
-  if (sync) void sync.edit(change).catch(failed)
-  else publish(applyChange(usePreferences.getState(), change))
+  const globalPatch: Values = {}
+  const scopedPatch: Values = {}
+  for (const [key, value] of Object.entries(patch)) {
+    if (globalOnly.has(key) || scope === 'global') globalPatch[key] = value
+    else scopedPatch[key] = value
+  }
+  const changes: Change[] = []
+  if (Object.keys(globalPatch).length) changes.push({ patch: globalPatch, scope: 'global' })
+  if (Object.keys(scopedPatch).length) changes.push({ patch: scopedPatch, scope: 'project' })
+  for (const change of changes) {
+    if (sync) void sync.edit(change).catch(failed)
+    else publish(applyChange(usePreferences.getState(), change))
+  }
 }
-export function resetPreference(key: string) {
-  const change: Change = { scope: 'project', resetKeys: [key] }
-  if (sync) void sync.edit(change).catch(failed)
-  else publish(applyChange(usePreferences.getState(), change))
+export function resetPreference(keys: string | readonly string[], scope: Scope = 'project') {
+  const list = Array.isArray(keys) ? keys.filter(Boolean) : keys ? [keys] : []
+  if (!list.length) return
+  const globalKeys = list.filter((k) => scope === 'global' || globalOnly.has(k))
+  const projectKeys = list.filter((k) => scope === 'project' && !globalOnly.has(k))
+  const changes: Change[] = []
+  if (globalKeys.length) changes.push({ scope: 'global', resetKeys: globalKeys })
+  if (projectKeys.length) changes.push({ scope: 'project', resetKeys: projectKeys })
+  for (const change of changes) {
+    if (sync) void sync.edit(change).catch(failed)
+    else publish(applyChange(usePreferences.getState(), change))
+  }
 }
 export function startPreferences() {
   if (sync) return

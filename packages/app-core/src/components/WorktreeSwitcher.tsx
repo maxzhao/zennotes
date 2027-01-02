@@ -1,12 +1,17 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { create } from 'zustand'
 import { t as tr } from '@shared/i18n'
+import {
+  mergeOverviewOccupyingSessions,
+  resolveOccupancyTargetSessionKey,
+} from '@shared/web-chat'
 import { globalHostStatus, treeStatus } from '@shared/workbench'
-import type { SessionHistory } from '@zennotes/bridge-contract/web-chat'
+import type { CheckoutOccupancy, SessionHistory } from '@zennotes/bridge-contract/web-chat'
 import { summarize, useSummaries } from './sessions/summary'
 import { useWorkbench, useWorktree, panel } from './sessions/workbench'
-import { setTreeSelection } from './sessions/navigation'
+import { locateSessionInSidebar, setTreeSelection, useSessionTitles } from './sessions/navigation'
 import { showSide, useChatLayout } from './sessions/layout'
+import { AnchoredPopover } from './sessions/AnchoredPopover'
 import { SessionIndicator } from './sessions/SessionIndicator'
 import { ThreadForm } from './sessions/ThreadForm'
 import { ServiceScope } from './supervisor/ServiceScope'
@@ -48,6 +53,167 @@ const HOST_STATE_LABELS = {
   ready: '就绪',
   degraded: '异常',
 } as const
+
+function occupancyStateLabel(state?: CheckoutOccupancy['execution_state']): string {
+  if (state === 'waiting_ask') return '等待拍板'
+  if (state === 'queued') return '排队中'
+  return '运行中'
+}
+
+function OccupancyStatusControl({
+  primary,
+  list,
+  label,
+  title,
+  projectId,
+  checkout,
+  className = '',
+  onNavigate,
+  badgeStyle,
+  dataAttr,
+  showDot = false,
+}: {
+  primary?: CheckoutOccupancy | null
+  list?: readonly CheckoutOccupancy[] | null
+  label: string
+  title?: string
+  projectId?: string
+  checkout?: string
+  className?: string
+  onNavigate?: () => void
+  badgeStyle?: React.CSSProperties
+  dataAttr: 'global-host-status' | 'global-host-busy' | 'worktree-busy' | 'tree-status'
+  showDot?: boolean
+}) {
+  const [popoverOpen, setPopoverOpen] = useState(false)
+  const moreRef = useRef<HTMLButtonElement>(null)
+  const activeItems = mergeOverviewOccupyingSessions(primary, list).filter(
+    (item) => item.execution_state !== 'idle' && !!resolveOccupancyTargetSessionKey(item),
+  )
+  const head = primary && resolveOccupancyTargetSessionKey(primary) ? primary : activeItems[0]
+  const headTarget = resolveOccupancyTargetSessionKey(head)
+  const dataProps =
+    dataAttr === 'global-host-status'
+      ? { 'data-global-host-status': '' }
+      : dataAttr === 'global-host-busy'
+        ? { 'data-global-host-busy': '' }
+        : dataAttr === 'worktree-busy'
+          ? { 'data-worktree-busy': '' }
+          : { 'data-tree-status': '' }
+
+  if (!head || !headTarget) {
+    return (
+      <span {...dataProps} className={className} style={badgeStyle} title={title}>
+        {showDot && (
+          <span
+            aria-hidden="true"
+            className="h-1.5 w-1.5 shrink-0 rounded-full"
+            style={{ backgroundColor: 'rgb(var(--z-green))' }}
+          />
+        )}
+        {label}
+      </span>
+    )
+  }
+
+  const extraCount = activeItems.length > 1 ? activeItems.length - 1 : 0
+  const baseLabel = extraCount > 0 ? label.replace(/\s*\(\+\d+\)$/, '') : label
+  const openTarget = (item: CheckoutOccupancy) => {
+    const key = resolveOccupancyTargetSessionKey(item)
+    if (!key) return
+    setPopoverOpen(false)
+    const resolvedTitle =
+      key === item.session_key
+        ? (item.title ?? undefined)
+        : (useSessionTitles.getState()[key] || undefined)
+    locateSessionInSidebar(key, {
+      title: resolvedTitle,
+      projectId,
+      checkout,
+      openTab: true,
+    })
+    onNavigate?.()
+  }
+
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1">
+      <button
+        type="button"
+        {...dataProps}
+        style={badgeStyle}
+        title={title ? `${title} · 点击定位会话` : '点击定位会话'}
+        onClick={(e) => {
+          e.stopPropagation()
+          openTarget(head)
+        }}
+        className={`${className} cursor-pointer transition hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50`}
+      >
+        {showDot && (
+          <span
+            aria-hidden="true"
+            className="h-1.5 w-1.5 shrink-0 rounded-full"
+            style={{ backgroundColor: 'rgb(var(--z-green))' }}
+          />
+        )}
+        <span className="truncate">{baseLabel}</span>
+      </button>
+      {extraCount > 0 && (
+        <>
+          <button
+            ref={moreRef}
+            type="button"
+            data-occupancy-more=""
+            aria-label={`查看其余 ${extraCount} 个运行会话`}
+            aria-expanded={popoverOpen}
+            onClick={(e) => {
+              e.stopPropagation()
+              setPopoverOpen((prev) => !prev)
+            }}
+            className="shrink-0 rounded px-1 py-px text-[10px] font-medium tabular-nums text-ink-600 hover:bg-paper-200 hover:text-ink-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          >
+            +{extraCount}
+          </button>
+          <AnchoredPopover
+            anchorRef={moreRef}
+            open={popoverOpen}
+            onClose={() => setPopoverOpen(false)}
+            ariaLabel="运行中的会话列表"
+            width={280}
+            maxHeight={320}
+            className="p-1.5"
+          >
+            <div className="px-2 py-1 text-[11px] font-medium text-ink-500">
+              当前运行会话（{activeItems.length}）
+            </div>
+            <div className="space-y-0.5">
+              {activeItems.map((item) => {
+                const targetKey = resolveOccupancyTargetSessionKey(item)!
+                return (
+                  <button
+                    key={targetKey}
+                    type="button"
+                    data-occupancy-item={targetKey}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-ink-800 hover:bg-paper-200"
+                    onClick={() => openTarget(item)}
+                  >
+                    <span className="min-w-0 truncate">
+                      {targetKey !== item.session_key
+                        ? (useSessionTitles.getState()[targetKey] || item.title || targetKey)
+                        : (item.title || targetKey)}
+                    </span>
+                    <span className="shrink-0 text-[11px] text-ink-500">
+                      {occupancyStateLabel(item.execution_state)}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          </AnchoredPopover>
+        </>
+      )}
+    </span>
+  )
+}
 
 function BranchIcon() {
   return (
@@ -198,10 +364,12 @@ export function WorktreeSwitcher() {
   useEffect(() => {
     if (!open) return
     const outside = (e: PointerEvent) => {
-      if (!ref.current?.contains(e.target as Node)) panel()
+      const target = e.target as Element | null
+      if (target?.closest?.('[data-anchored-popover]')) return
+      if (!ref.current?.contains(target)) panel()
     }
     const escape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') panel()
+      if (e.key === 'Escape' && !document.querySelector('[data-anchored-popover]')) panel()
     }
     document.addEventListener('pointerdown', outside)
     document.addEventListener('keydown', escape)
@@ -399,21 +567,20 @@ export function WorktreeSwitcher() {
                 <div className="flex flex-wrap items-center gap-1.5">
                   <strong className="truncate text-ink-900">全局配置与知识库</strong>
                   {globalHostBusy && (
-                    <span
-                      data-global-host-busy=""
+                    <OccupancyStatusControl
+                      dataAttr="global-host-busy"
+                      primary={globalHost?.occupancy}
+                      list={globalHost?.occupying_sessions}
+                      projectId="__global__"
+                      label={globalHost?.occupancy?.execution_state === 'waiting_ask' ? '等待拍板' : 'Agent 运行中'}
+                      showDot
+                      onNavigate={close}
                       className="inline-flex items-center gap-0.5 rounded px-1 py-px text-[10px] font-medium"
-                      style={{
+                      badgeStyle={{
                         backgroundColor: 'rgb(var(--z-green) / 0.16)',
                         color: 'rgb(var(--z-green))',
                       }}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className="h-1.5 w-1.5 rounded-full"
-                        style={{ backgroundColor: 'rgb(var(--z-green))' }}
-                      />
-                      {globalHost?.occupancy?.execution_state === 'waiting_ask' ? '等待拍板' : 'Agent 运行中'}
-                    </span>
+                    />
                   )}
                   {globalHostStateLabel && (
                     <span
@@ -595,14 +762,16 @@ export function WorktreeSwitcher() {
         </div>
       )}
       {isGlobalWorkspace && globalHostText && (
-        <span
-          data-global-host-status=""
-          className={`hidden min-w-0 truncate sm:inline ${
-            globalHostDegraded ? 'text-red-600' : 'text-ink-500'
-          }`}
-          title={globalHostText}
-        >
-          {globalHostText}
+        <span className="hidden min-w-0 sm:inline-flex">
+          <OccupancyStatusControl
+            dataAttr="global-host-status"
+            primary={globalHost?.occupancy}
+            list={globalHost?.occupying_sessions}
+            projectId="__global__"
+            label={globalHostText}
+            title={globalHostText}
+            className={`min-w-0 truncate ${globalHostDegraded ? 'text-red-600' : 'text-ink-500'}`}
+          />
         </span>
       )}
       {isGlobalWorkspace && projectAdminReady && (
@@ -716,56 +885,57 @@ export function WorktreeSwitcher() {
                     key={c.path}
                     className={`rounded p-2 hover:bg-paper-200 ${tree?.path === c.path ? 'bg-accent/10' : ''}`}
                   >
-                    <button
-                      type="button"
-                      aria-current={tree?.path === c.path}
-                      className="block w-full text-left"
-                      onClick={() => {
-                        setTreeSelection(project.project_id, c.path)
-                        close()
-                      }}
-                    >
-                    <span className="flex flex-wrap items-center gap-1.5">
-                      <strong className="truncate">{c.branch || c.path}</strong>
-                      {c.is_primary && (
-                        <span className="rounded bg-paper-200 px-1 py-px text-[10px] font-medium text-ink-600">
-                          主
-                        </span>
-                      )}
-                      {c.dirty && (
-                        <span
-                          data-worktree-dirty=""
-                          title="有未提交改动"
-                          className="inline-flex items-center gap-0.5 rounded px-1 py-px text-[10px] font-medium"
-                          style={{
-                            backgroundColor: 'rgb(var(--z-yellow) / 0.16)',
-                            color: 'rgb(var(--z-yellow))',
-                          }}
-                        >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        aria-current={tree?.path === c.path}
+                        className="inline-flex min-w-0 items-center gap-1.5 text-left"
+                        onClick={() => {
+                          setTreeSelection(project.project_id, c.path)
+                          close()
+                        }}
+                      >
+                        <strong className="truncate">{c.branch || c.path}</strong>
+                        {c.is_primary && (
+                          <span className="rounded bg-paper-200 px-1 py-px text-[10px] font-medium text-ink-600">
+                            主
+                          </span>
+                        )}
+                        {c.dirty && (
                           <span
-                            aria-hidden="true"
-                            className="h-1.5 w-1.5 rounded-full"
-                            style={{ backgroundColor: 'rgb(var(--z-yellow))' }}
-                          />
-                          未提交
-                        </span>
-                      )}
+                            data-worktree-dirty=""
+                            title="有未提交改动"
+                            className="inline-flex items-center gap-0.5 rounded px-1 py-px text-[10px] font-medium"
+                            style={{
+                              backgroundColor: 'rgb(var(--z-yellow) / 0.16)',
+                              color: 'rgb(var(--z-yellow))',
+                            }}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="h-1.5 w-1.5 rounded-full"
+                              style={{ backgroundColor: 'rgb(var(--z-yellow))' }}
+                            />
+                            未提交
+                          </span>
+                        )}
+                      </button>
                       {isBusy && (
-                        <span
-                          data-worktree-busy=""
+                        <OccupancyStatusControl
+                          dataAttr="worktree-busy"
+                          primary={c.occupancy}
+                          list={c.occupying_sessions}
+                          projectId={project.project_id}
+                          checkout={c.path}
+                          label={c.occupancy?.execution_state === 'waiting_ask' ? '等待拍板' : 'Agent 运行中'}
+                          showDot
+                          onNavigate={close}
                           className="inline-flex items-center gap-0.5 rounded px-1 py-px text-[10px] font-medium"
-                          style={{
+                          badgeStyle={{
                             backgroundColor: 'rgb(var(--z-green) / 0.16)',
                             color: 'rgb(var(--z-green))',
                           }}
-                        >
-                          <span
-                            aria-hidden="true"
-                            className="h-1.5 w-1.5 rounded-full"
-                            style={{ backgroundColor: 'rgb(var(--z-green))' }}
-                          />
-                          {c.occupancy?.execution_state === 'waiting_ask' ? '等待拍板' : 'Agent 运行中'}
-                        </span>
+                        />
                       )}
                       {(c.ahead > 0 || c.behind > 0) && (
                         <span
@@ -778,10 +948,17 @@ export function WorktreeSwitcher() {
                       <span className={c.ahead > 0 || c.behind > 0 ? 'text-ink-500' : 'ml-auto text-ink-500'}>
                         {HOST_STATE_LABELS[c.host_state]}
                       </span>
-                    </span>
-                    <span className="mt-0.5 block truncate text-ink-600" title={c.path}>
+                    </div>
+                    <button
+                      type="button"
+                      className="mt-0.5 block w-full truncate text-left text-ink-600"
+                      title={c.path}
+                      onClick={() => {
+                        setTreeSelection(project.project_id, c.path)
+                        close()
+                      }}
+                    >
                       {treeStatus(c)} · {c.path}
-                    </span>
                     </button>
                     <div className="mt-1 flex flex-wrap items-center justify-end gap-1">
                       <CopyButton value={c.path} label="路径" text="路径" />
@@ -828,7 +1005,18 @@ export function WorktreeSwitcher() {
           )}
         </div>
       )}
-      {!isGlobalWorkspace && tree && <span className="truncate text-ink-500">{treeStatus(tree)}</span>}
+      {!isGlobalWorkspace && tree && (
+        <OccupancyStatusControl
+          dataAttr="tree-status"
+          primary={tree.occupancy}
+          list={tree.occupying_sessions}
+          projectId={project?.project_id}
+          checkout={tree.path}
+          label={treeStatus(tree)}
+          title={treeStatus(tree)}
+          className="min-w-0 truncate text-ink-500"
+        />
+      )}
       {!isGlobalWorkspace && project && gitSummary && gitSummary.checkout === tree?.path && (() => {
         const codeHasChanges = gitSummary.code.available && gitSummary.code.changed_count > 0
         const vaultHasChanges = gitSummary.vault.available && gitSummary.vault.changed_count > 0

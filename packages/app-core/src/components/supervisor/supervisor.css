@@ -535,8 +535,29 @@
   overflow: auto;
   border-radius: 16px;
 }
+.sv.sv-themed .sv-modal[open] {
+  color: rgb(var(--z-fg));
+}
 .sv dialog::backdrop {
   background: #0009;
+}
+dialog.sv-notice-detail-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(92vw, 760px);
+  max-height: 88dvh;
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 16px;
+  border: 1px solid rgb(var(--z-bg-2));
+  background: rgb(var(--z-bg-softer));
+  color: rgb(var(--z-fg));
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+}
+dialog.sv-notice-detail-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.52);
+  backdrop-filter: blur(4px);
 }
 .sv .sv-meeting-tag {
   display: block;

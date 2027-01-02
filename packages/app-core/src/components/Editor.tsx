@@ -1765,6 +1765,7 @@ export function Editor(): JSX.Element {
   const keymapOverrides = useStore((s) => s.keymapOverrides);
   const vimInsertEscape = useStore((s) => s.vimInsertEscape);
   const zenMode = useStore((s) => s.zenMode);
+  const maximizedPaneId = useStore((s) => s.maximizedPaneId);
   const cloudSyncVisible = useCloudSyncStatusStore(
     (state) => state.phase !== "hidden",
   );
@@ -1783,7 +1784,11 @@ export function Editor(): JSX.Element {
   }, [vimInsertEscape]);
 
   return (
-    <section data-editor-layout={paneLayout.kind} className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col overflow-x-clip">
+    <section
+      data-editor-layout={paneLayout.kind}
+      data-pane-maximized={maximizedPaneId ?? undefined}
+      className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col overflow-x-clip"
+    >
       <div className="flex min-h-0 min-w-0 flex-1">
         <PaneTreeView node={paneLayout} />
       </div>
@@ -1792,6 +1797,12 @@ export function Editor(): JSX.Element {
       )}
     </section>
   );
+}
+
+function containsPane(node: PaneLayout, targetId: string): boolean {
+  if (node.id === targetId) return true;
+  if (node.kind === "leaf") return false;
+  return node.children.some((child) => containsPane(child, targetId));
 }
 
 function PaneTreeView({ node }: { node: PaneLayout }): JSX.Element {
@@ -1803,6 +1814,8 @@ function PaneTreeView({ node }: { node: PaneLayout }): JSX.Element {
 
 function PaneSplitView({ split }: { split: PaneSplit }): JSX.Element {
   const resizeSplit = useStore((s) => s.resizeSplit);
+  const maximizedPaneId = useStore((s) => s.maximizedPaneId);
+  const zoomHere = !!maximizedPaneId && containsPane(split, maximizedPaneId);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const isRow = split.direction === "row";
 
@@ -1868,18 +1881,28 @@ function PaneSplitView({ split }: { split: PaneSplit }): JSX.Element {
     const out: JSX.Element[] = [];
     split.children.forEach((child, i) => {
       const basis = split.sizes[i] ?? 1 / split.children.length;
+      const childHasZoom = !!maximizedPaneId && containsPane(child, maximizedPaneId);
+      const hiddenByZoom = zoomHere && !childHasZoom;
       out.push(
         <div
           key={child.id}
+          aria-hidden={hiddenByZoom || undefined}
+          data-pane-hidden-by-zoom={hiddenByZoom ? "true" : undefined}
           className={["flex min-h-0 min-w-0", isRow ? "" : "flex-col"].join(
             " ",
           )}
-          style={{ flex: `${basis} 1 0`, minWidth: 0, minHeight: 0 }}
+          style={
+            hiddenByZoom
+              ? { display: "none", minWidth: 0, minHeight: 0 }
+              : zoomHere
+                ? { flex: "1 1 0", minWidth: 0, minHeight: 0 }
+                : { flex: `${basis} 1 0`, minWidth: 0, minHeight: 0 }
+          }
         >
           <PaneTreeView node={child} />
         </div>,
       );
-      if (i < split.children.length - 1) {
+      if (i < split.children.length - 1 && !zoomHere) {
         out.push(
           <ResizeDivider
             key={`handle-${child.id}`}
@@ -1890,7 +1913,7 @@ function PaneSplitView({ split }: { split: PaneSplit }): JSX.Element {
       }
     });
     return out;
-  }, [isRow, onHandleMouseDown, split.children, split.sizes]);
+  }, [isRow, maximizedPaneId, onHandleMouseDown, split.children, split.sizes, zoomHere]);
 
   return (
     <div

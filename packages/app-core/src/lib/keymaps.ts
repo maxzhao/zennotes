@@ -33,6 +33,7 @@ export type KeymapId =
   | "global.modeSplit"
   | "global.modePreview"
   | "global.toggleZenMode"
+  | "global.togglePaneMaximize"
   | "global.closeActiveTab"
   | "global.reopenClosedTab"
   | "global.toggleWordWrap"
@@ -98,6 +99,8 @@ export type KeymapId =
   | "vim.leaderSessionStop"
   | "vim.leaderSessionInvite"
   | "vim.leaderSessionKick"
+  | "vim.leaderZoomGroup"
+  | "vim.leaderToggleZoom"
   | "vim.panePrefix"
   | "vim.paneFocusLeft"
   | "vim.paneFocusDown"
@@ -462,6 +465,15 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     title: "Toggle Zen mode",
     description: "Hide or restore the app chrome.",
     defaultBinding: "Mod+.",
+  },
+  {
+    id: "global.togglePaneMaximize",
+    kind: "shortcut",
+    scope: "app",
+    group: "global",
+    title: "Toggle pane maximize",
+    description: "Maximize the active pane or restore the previous layout.",
+    defaultBinding: "Alt+Shift+Z",
   },
   {
     id: "global.closeActiveTab",
@@ -1188,6 +1200,33 @@ const KEYMAP_DEFINITIONS: KeymapDefinition[] = [
     parent: "vim.leaderSessionGroup",
     when: (ctx) => ctx.hasActiveChat && ctx.chatIsMeeting && ctx.chatWritable && !ctx.chatRunning,
     order: 100,
+  },
+  {
+    id: "vim.leaderZoomGroup",
+    kind: "sequence",
+    scope: "leader",
+    group: "vim",
+    title: "缩放 / 最大化",
+    description: "切换当前文档窗格最大化显示。",
+    defaultBinding: "z",
+    vimOnly: true,
+    maxTokens: 1,
+    isGroup: true,
+    groupLabel: "缩放 / 最大化",
+    order: 95,
+  },
+  {
+    id: "vim.leaderToggleZoom",
+    kind: "sequence",
+    scope: "leader",
+    group: "vim",
+    title: "最大化 / 还原当前窗格",
+    description: "放大当前文档窗格占满工作区，或还原分屏与侧栏。",
+    defaultBinding: "z",
+    vimOnly: true,
+    maxTokens: 1,
+    parent: "vim.leaderZoomGroup",
+    order: 10,
   },
   {
     id: "vim.panePrefix",

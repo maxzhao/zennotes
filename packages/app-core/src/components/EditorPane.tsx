@@ -1023,6 +1023,9 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
   const chatVisible = useChatLayout((s) => !!s.visible)
   const documentScroll = singlePane && !chatVisible
   const zenMode = useStore((s) => s.zenMode)
+  const maximizedPaneId = useStore((s) => s.maximizedPaneId)
+  const togglePaneMaximize = useStore((s) => s.togglePaneMaximize)
+  const isMaximized = maximizedPaneId === paneId
   // With the title bar off, the top pane's chrome is what moves the window.
   const runtime = window.zen.getAppInfo().runtime
   const isWeb = runtime === 'web'
@@ -3684,6 +3687,18 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
           onSelect: async () => {
             await useStore.getState().refreshTasks()
           }
+        },
+        { kind: 'separator' },
+        {
+          label: isMaximized && path === activeTab ? '还原窗格' : '最大化当前文档',
+          onSelect: async () => {
+            if (isMaximized && path === activeTab) {
+              togglePaneMaximize(paneId)
+              return
+            }
+            await focusTabInPane(paneId, path)
+            useStore.getState().setMaximizedPane(paneId)
+          }
         }
       ]
     }
@@ -3804,7 +3819,19 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
                 copyMenuItem('复制标识 / 路径', path, '标识'),
               ]
             })()
-          : [])
+          : []),
+        { kind: 'separator' as const },
+        {
+          label: isMaximized && path === activeTab ? '还原窗格' : '最大化当前文档',
+          onSelect: async () => {
+            if (isMaximized && path === activeTab) {
+              togglePaneMaximize(paneId)
+              return
+            }
+            await focusTabInPane(paneId, path)
+            useStore.getState().setMaximizedPane(paneId)
+          }
+        }
       ]
     }
 
@@ -3868,8 +3895,22 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
         onSelect: async () => window.zen.revealNote(path)
       })
     }
+    items.push(
+      { kind: 'separator' },
+      {
+        label: isMaximized && path === activeTab ? '还原窗格' : '最大化当前文档',
+        onSelect: async () => {
+          if (isMaximized && path === activeTab) {
+            togglePaneMaximize(paneId)
+            return
+          }
+          await focusTabInPane(paneId, path)
+          useStore.getState().setMaximizedPane(paneId)
+        }
+      }
+    )
     return items
-  }, [tabMenu, tabs, pinnedTabs, paneId, closeTabInPane, splitPaneWithTab, toggleTabPin, workspaceMode])
+  }, [tabMenu, tabs, pinnedTabs, paneId, activeTab, isMaximized, closeTabInPane, splitPaneWithTab, toggleTabPin, focusTabInPane, workspaceMode])
 
   const renderTab = useCallback(
     (tab: {
@@ -4444,6 +4485,34 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
     wrapTabs ? 'min-h-[var(--z-tab-height)]' : 'h-[var(--z-tab-height)]',
     dragsWindow ? 'drag-region' : ''
   ].join(' ')
+  const paneZoomShortcut = vimMode
+    ? [
+        getKeymapDisplay(tabNavOverrides, 'vim.leaderPrefix'),
+        getKeymapDisplay(tabNavOverrides, 'vim.leaderZoomGroup'),
+        getKeymapDisplay(tabNavOverrides, 'vim.leaderToggleZoom')
+      ]
+        .filter(Boolean)
+        .join(' ')
+    : getKeymapDisplay(tabNavOverrides, 'global.togglePaneMaximize')
+  const paneZoomLabel = isMaximized ? '还原窗格' : '最大化当前文档'
+  const paneZoomButton = (
+    <button
+      type="button"
+      data-pane-zoom-toggle=""
+      aria-label={paneZoomLabel}
+      aria-pressed={isMaximized}
+      title={labelWithShortcut(paneZoomLabel, paneZoomShortcut)}
+      onClick={() => togglePaneMaximize(paneId)}
+      className={[
+        'no-drag flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors',
+        isMaximized
+          ? 'bg-accent/15 text-accent ring-1 ring-inset ring-accent/50 hover:bg-accent/25'
+          : 'text-ink-500 hover:bg-paper-200 hover:text-ink-900'
+      ].join(' ')}
+    >
+      <Glyph name={isMaximized ? 'minimize-2' : 'maximize'} size={14} />
+    </button>
+  )
   const tabStripClass = [
     'workspace-tab-strip flex min-w-0 flex-1 items-stretch gap-0',
     wrapTabs
@@ -4765,7 +4834,7 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
       }}
     >
       <div data-preview-header className="contents">
-      {!hasTabs && (showActivityBarRestore || showWorktreeRestore || showCollapsedChatRestore) && (
+      {!hasTabs && (showActivityBarRestore || showWorktreeRestore || showCollapsedChatRestore || isMaximized) && (
         <div
           data-inline-restore-strip=""
           className="glass-header flex shrink-0 items-center gap-1 border-b border-paper-300/70 px-2 py-1"
@@ -4797,11 +4866,10 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
               <span className="max-sm:hidden">聊天</span>
             </button>
           )}
-          {showWorktreeRestore && (
-            <div className="ml-auto flex shrink-0 items-center">
-              <GlobalCreateMenu compact />
-            </div>
-          )}
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            {showWorktreeRestore && <GlobalCreateMenu compact />}
+            {isMaximized && paneZoomButton}
+          </div>
         </div>
       )}
       {hasTabs && (
@@ -4883,11 +4951,10 @@ export function EditorPane({ pane }: { pane: PaneLeaf }): JSX.Element {
             )
           })}
           </div>
-          {showWorktreeRestore && (
-            <div className="flex shrink-0 items-center self-center pl-1">
-              <GlobalCreateMenu compact />
-            </div>
-          )}
+          <div className="flex shrink-0 items-center gap-1 self-center px-1">
+            {showWorktreeRestore && <GlobalCreateMenu compact />}
+            {paneZoomButton}
+          </div>
         </div>
       )}
       {dragsWindow && !hasTabs && !content && !zenMode && (

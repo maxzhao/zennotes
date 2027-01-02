@@ -2787,6 +2787,34 @@ interface ZenRestoreState {
   pinnedRefVisible: boolean
 }
 
+type ZoomRestoreState = ZenRestoreState
+
+function zoomStateAfterLayoutChange(
+  s: {
+    maximizedPaneId: string | null
+    zoomRestoreState: ZoomRestoreState | null
+    zenMode: boolean
+    sidebarOpen: boolean
+    noteListOpen: boolean
+    pinnedRefVisible: boolean
+  },
+  nextLayout: PaneLayout
+) {
+  if (!s.maximizedPaneId || findLeaf(nextLayout, s.maximizedPaneId)) return {}
+  const restore = s.zoomRestoreState
+  return {
+    maximizedPaneId: null,
+    zoomRestoreState: null,
+    ...(s.zenMode
+      ? {}
+      : {
+          sidebarOpen: restore?.sidebarOpen ?? s.sidebarOpen,
+          noteListOpen: restore?.noteListOpen ?? s.noteListOpen,
+          pinnedRefVisible: restore?.pinnedRefVisible ?? s.pinnedRefVisible
+        })
+  }
+}
+
 function loadWorkspaceSnapshots(): Record<string, unknown> {
   try {
     const raw = localStorage.getItem(WORKSPACE_KEY)
@@ -3186,6 +3214,8 @@ interface Store {
   noteListOpen: boolean
   zenMode: boolean
   zenRestoreState: ZenRestoreState | null
+  maximizedPaneId: string | null
+  zoomRestoreState: ZoomRestoreState | null
   vimMode: boolean
   /** Key sequence that exits insert mode (maps to <Esc>), e.g. "jk". Persisted. */
   vimInsertEscape: string
@@ -3842,6 +3872,8 @@ interface Store {
   toggleSidebar: () => void
   toggleNoteList: () => void
   setFocusMode: (focus: boolean) => void
+  setMaximizedPane: (paneId: string | null) => void
+  togglePaneMaximize: (paneId?: string) => void
   setVimMode: (on: boolean) => void
   setVimInsertEscape: (sequence: string) => void
   setExternalApplicationSchemes: (schemes: string[]) => void
@@ -5947,6 +5979,8 @@ export const useStore = create<Store>((set, get) => {
           remoteWorkspaceInfo,
           workspaceSetupError: null,
           vaultSettings,
+          maximizedPaneId: null,
+          zoomRestoreState: null,
           workspaceRestored: false
         })
         await openVaultWorkspace(vault)
@@ -6057,6 +6091,8 @@ export const useStore = create<Store>((set, get) => {
         noteForwardstack: [],
         pendingJumpLocation: null,
         pinnedRefPath: null,
+        maximizedPaneId: null,
+        zoomRestoreState: null,
         workspaceRestored: false
       })
       savePrefs(collectPrefs(get()))
@@ -6138,6 +6174,8 @@ export const useStore = create<Store>((set, get) => {
         noteForwardstack: [],
         pendingJumpLocation: null,
         pinnedRefPath: null,
+        maximizedPaneId: null,
+        zoomRestoreState: null,
         workspaceRestored: false
       })
       savePrefs(collectPrefs(get()))
@@ -6198,6 +6236,8 @@ export const useStore = create<Store>((set, get) => {
   noteListOpen: true,
   zenMode: false,
   zenRestoreState: null,
+  maximizedPaneId: null,
+  zoomRestoreState: null,
   vimMode: loadPrefs().vimMode,
   vimInsertEscape: loadPrefs().vimInsertEscape,
   ignoredKeys: loadPrefs().ignoredKeys,
@@ -6509,6 +6549,7 @@ export const useStore = create<Store>((set, get) => {
     const view: View = { kind: 'folder', folder: target.folder, subpath: target.parts.join('/') }
     const ancestors = new Set(target.ancestors)
     if (state.zenMode) state.setFocusMode(false)
+    if (state.maximizedPaneId) state.setMaximizedPane(null)
     // Show Home behind the folder selection without closing tabs, losing a
     // pinned extension, or clearing the pane as selectNote(null) would.
     const layout = updateLeaf(state.paneLayout, state.activePaneId, leaf =>
@@ -8337,6 +8378,7 @@ export const useStore = create<Store>((set, get) => {
           noteDirty: dirty,
           pinnedRefPath: s.pinnedRefPath === notePath ? null : s.pinnedRefPath,
           linkPopover: s.linkPopover?.path === notePath ? null : s.linkPopover,
+          ...zoomStateAfterLayoutChange(s, ensured.layout),
           ...activeFieldsFrom(ensured.layout, ensured.activePaneId, contents, dirty)
         }
       })
@@ -9486,6 +9528,51 @@ export const useStore = create<Store>((set, get) => {
         focusedPanel: 'editor'
       }
     }),
+  setMaximizedPane: (paneId) =>
+    set((s) => {
+      if (paneId === null) {
+        if (!s.maximizedPaneId) return {}
+        const restore = s.zoomRestoreState
+        return {
+          maximizedPaneId: null,
+          zoomRestoreState: null,
+          ...(s.zenMode
+            ? {}
+            : {
+                sidebarOpen: restore?.sidebarOpen ?? s.sidebarOpen,
+                noteListOpen: restore?.noteListOpen ?? s.noteListOpen,
+                pinnedRefVisible: restore?.pinnedRefVisible ?? s.pinnedRefVisible
+              }),
+          focusedPanel: 'editor'
+        }
+      }
+      if (!findLeaf(s.paneLayout, paneId)) return {}
+      if (s.maximizedPaneId === paneId) return {}
+      const zoomRestoreState: ZoomRestoreState = s.zoomRestoreState ?? {
+        sidebarOpen: s.sidebarOpen,
+        noteListOpen: s.noteListOpen,
+        pinnedRefVisible: s.pinnedRefVisible
+      }
+      return {
+        maximizedPaneId: paneId,
+        zoomRestoreState,
+        activePaneId: paneId,
+        sidebarOpen: false,
+        noteListOpen: false,
+        pinnedRefVisible: false,
+        focusedPanel: 'editor',
+        ...activeFieldsFrom(s.paneLayout, paneId, s.noteContents, s.noteDirty)
+      }
+    }),
+  togglePaneMaximize: (paneId) => {
+    const state = get()
+    const target = paneId ?? state.activePaneId
+    if (paneId !== undefined ? state.maximizedPaneId === paneId : state.maximizedPaneId !== null) {
+      state.setMaximizedPane(null)
+    } else {
+      state.setMaximizedPane(target)
+    }
+  },
   setVimMode: (on) => {
     set({ vimMode: on })
     savePrefs(collectPrefs(get()))
@@ -11184,6 +11271,7 @@ export const useStore = create<Store>((set, get) => {
         noteContents: contents,
         noteDirty: dirty,
         closedTabStack,
+        ...zoomStateAfterLayoutChange(s, ensured.layout),
         ...activeFieldsFrom(ensured.layout, ensured.activePaneId, contents, dirty)
       }
     })
@@ -11254,6 +11342,7 @@ export const useStore = create<Store>((set, get) => {
         activePaneId: targetPaneId,
         noteContents: nextContents,
         noteDirty: nextDirty,
+        ...zoomStateAfterLayoutChange(cur, ensured.layout),
         ...activeFieldsFrom(ensured.layout, targetPaneId, nextContents, nextDirty)
       }
     })
@@ -11658,6 +11747,8 @@ export const useStore = create<Store>((set, get) => {
       noteForwardstack: [],
       pendingJumpLocation: null,
       pinnedRefPath: null,
+      maximizedPaneId: null,
+      zoomRestoreState: null,
       workspaceRestored: false
     })
     savePrefs(collectPrefs(get()))
@@ -11688,7 +11779,7 @@ export const useStore = create<Store>((set, get) => {
         savePrefs(collectPrefs(previous))
       } catch (rollbackError) {
         // Keep writers stopped when the native storage location is uncertain.
-        set({ vault: null, workspaceRestored: false, workspaceSetupError: 'Vault relocation failed. Reopen the vault after checking its storage location.' })
+        set({ vault: null, maximizedPaneId: null, zoomRestoreState: null, workspaceRestored: false, workspaceSetupError: 'Vault relocation failed. Reopen the vault after checking its storage location.' })
         throw new AggregateError([error, rollbackError], 'Vault relocation and recovery failed. Your files have not been deleted.')
       }
       throw error
@@ -11750,6 +11841,8 @@ export const useStore = create<Store>((set, get) => {
           noteForwardstack: [],
           pendingJumpLocation: null,
           pinnedRefPath: null,
+          maximizedPaneId: null,
+          zoomRestoreState: null,
           workspaceRestored: false
         })
         savePrefs(collectPrefs(get()))
@@ -11921,6 +12014,8 @@ export const useStore = create<Store>((set, get) => {
         noteForwardstack: [],
         pendingJumpLocation: null,
         pinnedRefPath: null,
+        maximizedPaneId: null,
+        zoomRestoreState: null,
         workspaceRestored: false,
         remoteWorkspaceInfo:
           remoteWorkspaceInfo && remoteWorkspaceInfo.baseUrl === normalizedBaseUrl
@@ -12006,6 +12101,8 @@ export const useStore = create<Store>((set, get) => {
         noteForwardstack: [],
         pendingJumpLocation: null,
         pinnedRefPath: null,
+        maximizedPaneId: null,
+        zoomRestoreState: null,
         workspaceRestored: false
       })
       savePrefs(collectPrefs(get()))
@@ -12091,6 +12188,8 @@ export const useStore = create<Store>((set, get) => {
         noteForwardstack: [],
         pendingJumpLocation: null,
         pinnedRefPath: null,
+        maximizedPaneId: null,
+        zoomRestoreState: null,
         workspaceRestored: false
       })
       savePrefs(collectPrefs(get()))
@@ -12128,10 +12227,14 @@ export const useStore = create<Store>((set, get) => {
     const root = global ? `@global:${webWorkspace.key}` : state.vault!.root
     const sidebarOpen = state.zenMode
       ? state.zenRestoreState?.sidebarOpen ?? state.sidebarOpen
-      : state.sidebarOpen
+      : state.maximizedPaneId
+        ? state.zoomRestoreState?.sidebarOpen ?? state.sidebarOpen
+        : state.sidebarOpen
     const noteListOpen = state.zenMode
       ? state.zenRestoreState?.noteListOpen ?? state.noteListOpen
-      : state.noteListOpen
+      : state.maximizedPaneId
+        ? state.zoomRestoreState?.noteListOpen ?? state.noteListOpen
+        : state.noteListOpen
     saveWorkspaceSnapshot(root, {
       ...(!global && state.folderTreeInitialized ? {
         collapsedFolders: state.collapsedFolders,

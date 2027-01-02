@@ -41,6 +41,7 @@ import {
   resolveSessionWorktreeBadge,
   sessionDot,
   sessionGroup,
+  shouldDefaultCollapseComposer,
 } from './web-chat'
 it('models seven tab states separately from worktree occupancy and transport', () => {
   expect(sessionDot({})).toBe('idle')
@@ -391,4 +392,42 @@ it('treats waiting parent chat and its call_meeting chain as one conversation wh
   })
   expect(afterS3Idle).toHaveLength(1)
   expect(afterS3Idle[0].session_key).toBe('nvim:parent-1')
+})
+
+it('prefers normalized top-level user_present and auto_initiated over stale external_ref.attend_mode', () => {
+  expect(
+    shouldDefaultCollapseComposer({
+      origin_kind: 'manual',
+      user_present: true,
+      auto_initiated: false,
+      external_ref: { attend_mode: 'unattended' },
+    }),
+  ).toBe(false)
+  expect(
+    shouldDefaultCollapseComposer({
+      origin_kind: 'manual',
+      user_present: false,
+      auto_initiated: false,
+    }),
+  ).toBe(true)
+  expect(
+    shouldDefaultCollapseComposer({
+      origin_kind: 'pipeline',
+      user_present: true,
+      auto_initiated: true,
+    }),
+  ).toBe(true)
+  expect(
+    shouldDefaultCollapseComposer({
+      origin_kind: 'channel',
+      user_present: false,
+      auto_initiated: true,
+    }),
+  ).toBe(false)
+  expect(
+    shouldDefaultCollapseComposer({
+      origin_kind: 'manual',
+      external_ref: { attend_mode: 'unattended' },
+    }),
+  ).toBe(true)
 })

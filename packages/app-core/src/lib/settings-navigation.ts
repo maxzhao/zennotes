@@ -3,6 +3,12 @@
  *  they reported waits), the Keymaps page from `:unbind` when the action id
  *  is missing or unknown, the CLI page from Open CLI Settings, and Periodic
  *  notes from the phones' Calendar entry while daily notes are off. */
+export interface ExtensionSettingsNavigationTarget {
+  category: "extensions";
+  subTab?: string;
+  settingId?: string;
+}
+
 export type SettingsNavigationTarget =
   | "chat"
   | "cloud"
@@ -10,7 +16,8 @@ export type SettingsNavigationTarget =
   | "external-links"
   | "about"
   | "cli"
-  | "periodic-notes";
+  | "periodic-notes"
+  | ExtensionSettingsNavigationTarget;
 
 let pendingSettingsTarget: SettingsNavigationTarget | null = null;
 

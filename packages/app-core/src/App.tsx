@@ -440,6 +440,8 @@ function App(): JSX.Element {
   const noteListOpen = useStore((s) => s.noteListOpen)
   const focusedPanel = useStore((s) => s.focusedPanel)
   const zenMode = useStore((s) => s.zenMode)
+  const maximizedPaneId = useStore((s) => s.maximizedPaneId)
+  const chromeHidden = zenMode || !!maximizedPaneId
   const paneLayout = useStore((s) => s.paneLayout)
   const activePaneId = useStore((s) => s.activePaneId)
   const view = useStore((s) => s.view)
@@ -482,7 +484,7 @@ function App(): JSX.Element {
     () => (selectedPath ? noteRefs[selectedPath]?.path ?? pinnedRefPath : pinnedRefPath),
     [noteRefs, pinnedRefPath, selectedPath]
   )
-  const showPinnedReferencePane = !zenMode && pinnedRefVisible && !!activePinnedRefPath
+  const showPinnedReferencePane = !chromeHidden && pinnedRefVisible && !!activePinnedRefPath
 
   useEffect(() => {
     void init()
@@ -1209,6 +1211,12 @@ function App(): JSX.Element {
         state.setFocusMode(!state.zenMode)
         return
       }
+      // Alt+Shift+Z — toggle active pane maximize (zoom)
+      if (matchesShortcut(e, overrides, 'global.togglePaneMaximize')) {
+        e.preventDefault()
+        state.togglePaneMaximize()
+        return
+      }
       // ⌘, — open settings (macOS convention)
       if (matchesShortcut(e, overrides, 'global.openSettings')) {
         e.preventDefault()
@@ -1434,8 +1442,8 @@ function App(): JSX.Element {
   const activityBarPosition = useActivityBarPrefs((s) => s.position)
   const activityBarHidden = useActivityBarPrefs((s) => s.hidden)
   const barPx = activityBarThickness(activityBarSize, activityBarStyle, activityBarPosition)
-  const sideOffset = zenMode || activityBarHidden || activityBarPosition === 'bottom' ? '0px' : `${barPx}px`
-  const bottomOffset = zenMode || activityBarHidden || activityBarPosition !== 'bottom' ? '0px' : `${barPx}px`
+  const sideOffset = chromeHidden || activityBarHidden || activityBarPosition === 'bottom' ? '0px' : `${barPx}px`
+  const bottomOffset = chromeHidden || activityBarHidden || activityBarPosition !== 'bottom' ? '0px' : `${barPx}px`
 
   // Web always uses this server's vault. Loading/auth errors must not expose
   // the desktop welcome screen or let onboarding obscure the login dialog.
@@ -1517,7 +1525,7 @@ function App(): JSX.Element {
     >
       {projectPage && <ProjectIdentity name={vault.name} project={hostProject} />}
       {!zenMode && <TitleBar />}
-      {!zenMode && window.zen.getAppInfo().runtime === 'web' && <Suspense fallback={null}><WorktreeSwitcher /></Suspense>}
+      {!chromeHidden && window.zen.getAppInfo().runtime === 'web' && <Suspense fallback={null}><WorktreeSwitcher /></Suspense>}
       <div
         className="zn-workspace-grid"
         data-activity-bar-position={activityBarPosition}
@@ -1528,10 +1536,10 @@ function App(): JSX.Element {
           } as React.CSSProperties
         }
       >
-        {!zenMode && <Sidebar narrow={narrowNavigation} hostProject={hostProject} />}
+        {!chromeHidden && <Sidebar narrow={narrowNavigation} hostProject={hostProject} />}
         <div className="zn-workspace-main relative flex min-h-0 min-w-0 flex-1">
           <ProjectDirectoryView>
-            {!zenMode && noteListOpen && !unifiedSidebar && sidebarPanel === 'knowledge' && <NoteList />}
+            {!chromeHidden && noteListOpen && !unifiedSidebar && sidebarPanel === 'knowledge' && <NoteList />}
             <Suspense fallback={<EditorLoadingFallback />}>
               <Editor />
             </Suspense>

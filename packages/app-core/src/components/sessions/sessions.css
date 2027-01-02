@@ -524,6 +524,17 @@
 .zn-queued-bar.zn-flash-ring {
   animation: zn-chat-jump-flash 950ms ease-out;
 }
+.zn-session-row.zn-flash-ring {
+  border-radius: 0.5rem;
+  animation: zn-chat-jump-flash 2.4s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .zn-session-row.zn-flash-ring {
+    outline: 2px solid color-mix(in srgb, rgb(var(--z-accent)) 65%, transparent);
+    outline-offset: 1px;
+    animation: none;
+  }
+}
 .zn-chat-vim-cursor {
   background: rgb(var(--z-accent) / 0.45);
   box-shadow: inset 0 0 0 1px rgb(var(--z-accent) / 0.9);

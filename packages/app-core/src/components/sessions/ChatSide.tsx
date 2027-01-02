@@ -181,8 +181,10 @@ export function ChatSide() {
   const abPosition = useActivityBarPrefs((s) => s.position)
   const abHidden = useActivityBarPrefs((s) => s.hidden)
   const zenMode = useStore((s) => s.zenMode)
+  const maximizedPaneId = useStore((s) => s.maximizedPaneId)
+  const hiddenByZoom = !!maximizedPaneId
   const rightBarOffset =
-    !zenMode && abPosition === 'right' && !abHidden
+    !zenMode && !hiddenByZoom && abPosition === 'right' && !abHidden
       ? activityBarThickness(abSize, abStyle, abPosition)
       : 0
   const titles = useSessionTitles()
@@ -398,7 +400,7 @@ export function ChatSide() {
 
   return (
     <ChatSideHeaderContext.Provider value={sideHeaderControls}>
-      {isSheet && (
+      {isSheet && !hiddenByZoom && (
         <button
           type="button"
           aria-label={tr('sessions.collapseChatOverlay')}
@@ -409,12 +411,15 @@ export function ChatSide() {
       <aside
         ref={aside}
         tabIndex={-1}
+        aria-hidden={hiddenByZoom || undefined}
         aria-label={isOverlayMode ? tr('sessions.chatOverlay') : tr('sessions.chatDockedOnRight')}
         data-chat-side={isOverlayMode ? 'overlay' : 'dock'}
         data-chat-floating={isFloating ? 'true' : undefined}
+        data-chat-hidden-by-zoom={hiddenByZoom ? 'true' : undefined}
         onPointerDownCapture={focus}
         onFocusCapture={focus}
         onKeyDown={(e) => {
+          if (hiddenByZoom) return
           if (isOverlayMode && e.key === 'Escape' && !e.nativeEvent.isComposing) {
             e.stopPropagation()
             hideSide()
@@ -427,7 +432,7 @@ export function ChatSide() {
               ? 'zn-floating-side fixed z-40 overflow-hidden rounded-xl border border-paper-300 shadow-float'
               : 'relative border-l border-paper-300'
         }`}
-        style={asideStyle}
+        style={hiddenByZoom ? { ...asideStyle, display: 'none' } : asideStyle}
       >
         {!isSheet && (
           <div

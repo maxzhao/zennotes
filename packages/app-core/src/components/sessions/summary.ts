@@ -101,6 +101,9 @@ function updatedSummary(
   if (meta.checkout_available !== undefined) next.checkout_available = meta.checkout_available
   if (meta.checkout_label !== undefined) next.checkout_label = meta.checkout_label
   if (meta.is_primary_checkout !== undefined) next.is_primary_checkout = meta.is_primary_checkout
+  if (meta.origin_kind) next.origin_kind = meta.origin_kind
+  if (typeof meta.user_present === 'boolean') next.user_present = meta.user_present
+  if (typeof meta.auto_initiated === 'boolean') next.auto_initiated = meta.auto_initiated
   return Object.keys(next).some((k) => next[k as keyof SessionSummary] !== old[k as keyof SessionSummary])
     ? next
     : undefined

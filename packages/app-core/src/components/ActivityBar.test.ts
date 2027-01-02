@@ -1209,6 +1209,9 @@ it('hides workbench views from ActivityBar, keeps sidebar open on wide screens, 
     await act(async () => {
       api.workspace.openView({ viewId: 'workbench', query: { slug: 'main' } })
     })
+    await act(async () => {
+      await vi.dynamicImportSettled()
+    })
     expect(pane().tabs.filter((t) => t.startsWith('ext:pipeline-admin/workbench'))).toHaveLength(1)
     expect(pane().activeTab).toBe('ext:pipeline-admin/workbench?slug=main')
     expect(useStore.getState().sidebarOpen).toBe(true)

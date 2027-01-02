@@ -184,15 +184,35 @@ function formatReceipt(
   return choiceLabel ? `已处理：${choiceLabel}` : '已处理'
 }
 
+function handleCardSurfaceClick(
+  event: React.MouseEvent<HTMLElement>,
+  onOpenDetail?: () => void,
+): void {
+  if (!onOpenDetail) return
+  const target = event.target instanceof Element ? event.target : null
+  if (
+    target?.closest(
+      'button, a, input, textarea, select, label, summary, [role="button"], [data-notice-source]',
+    )
+  ) {
+    return
+  }
+  const selection = typeof window !== 'undefined' ? window.getSelection?.() : null
+  if (selection && selection.toString().length > 0) return
+  onOpenDetail()
+}
+
 export function ApprovalNoticeCard({
   card,
   embedded = false,
   onReview,
+  onOpenDetail,
   onOpenSession,
 }: {
   card: ApprovalCard
   embedded?: boolean
   onReview?: () => void
+  onOpenDetail?: () => void
   onOpenSession?: () => void
 }): JSX.Element {
   useLiveLocale()
@@ -356,13 +376,15 @@ export function ApprovalNoticeCard({
     ? 'border-paper-400 bg-paper-100'
     : 'border-paper-400 bg-paper-200'
 
+  const openDetail = onOpenDetail ?? onReview
   return (
     <article
       data-notice-card=""
       data-message="pending"
       data-kind={card.kind}
       data-request-id={card.request_id}
-      className={`flex flex-col gap-2 rounded-[10px] border p-3 text-ink-900 ${surfaceClass}`}
+      onClick={(e) => handleCardSurfaceClick(e, openDetail)}
+      className={`flex flex-col gap-2 rounded-[10px] border p-3 text-ink-900 ${openDetail ? 'cursor-pointer transition-colors hover:border-accent/60' : ''} ${surfaceClass}`}
     >
       {/* Part 1: Meta header */}
       <div className="flex items-center justify-between gap-2 text-xs">
@@ -627,15 +649,201 @@ export function ApprovalNoticeCard({
   )
 }
 
+export function NotificationDetailContent({
+  item,
+  onMarkedRead,
+  onOpenTarget,
+}: {
+  item: NotificationItem
+  onMarkedRead?: (id: string) => void
+  onOpenTarget?: () => void
+}): JSX.Element {
+  useLiveLocale()
+  const { base, data, project, run, busy } = usePlane()
+  const [readDone, setReadDone] = useState(item.status === 'read')
+  const [receiptText, setReceiptText] = useState<string | null>(null)
+  const metaInfo = NOTIFICATION_TYPE_META[item.kind] ?? { label: item.kind, colorVar: '--z-blue' }
+  const ownerLabel = noticeOwnerLabel(data, item.project_id)
+  const retryMandateId = text(item.action_spec?.retry_mandate_id)
+  const hostBase = `${webWorkspace.hostApiBase}/maxa/supervisor/v1`
+  const target = notificationToTarget(item)
+  const sref = item.source_ref ?? {}
+  const hasNotePath = !!text(sref.note_path)
+  const hasSessionKey = !!text(sref.session_key)
+  const sourceLabel =
+    item.kind === 'daily_report'
+      ? '查看汇报'
+      : item.kind === 'run_failed'
+        ? '查看日志'
+        : item.kind === 'minutes'
+          ? hasNotePath
+            ? '查看纪要'
+            : hasSessionKey
+              ? '查看会话'
+              : ''
+          : text(sref.target_kind) === 'cron_run'
+            ? '查看日志'
+            : hasSessionKey
+              ? '查看会话'
+              : ''
+  const refEntries = Object.entries(sref).filter(
+    ([, value]) => typeof value === 'string' && value.trim().length > 0,
+  ) as [string, string][]
+  const fullBody = item.body?.trim() || ''
+  const summaryText = item.summary?.trim() || ''
+  const showSummary = !!summaryText && summaryText !== fullBody
+
+  const markRead = () => {
+    run(async () => {
+      await post(`${base}/notifications/${enc(item.notification_id)}/read`, {})
+      setReadDone(true)
+      setReceiptText('已标为已读')
+      onMarkedRead?.(item.notification_id)
+      return '已标为已读'
+    })
+  }
+
+  const retryRun = () => {
+    if (!retryMandateId) return
+    run(async () => {
+      await post(`${base}/mandates/${enc(retryMandateId)}/retry`, {})
+      setReceiptText('已新建执行实例')
+      return tr('supervisor.requeueRequested')
+    })
+  }
+
+  return (
+    <article
+      data-notice-detail=""
+      data-kind={item.kind}
+      data-notification-id={item.notification_id}
+      className="flex flex-col gap-4 text-ink-900"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-600">
+        <div className="flex min-w-0 items-center gap-1.5 font-medium">
+          <NoticeIcon kind={item.kind} colorVar={metaInfo.colorVar} />
+          <span>
+            {ownerLabel} · {metaInfo.label}
+          </span>
+        </div>
+        <span className="tabular-nums text-ink-500" title={when(item.updated_at)}>
+          {when(item.updated_at)}（{relativeTime(item.updated_at)}）
+        </span>
+      </div>
+
+      <h2 className="break-words text-base font-semibold leading-snug text-ink-900">
+        {item.title}
+      </h2>
+
+      {showSummary && (
+        <p className="whitespace-pre-wrap break-words rounded-lg border border-paper-300 bg-paper-200/60 p-3 text-xs leading-relaxed text-ink-800">
+          {summaryText}
+        </p>
+      )}
+
+      {fullBody && (
+        <div className="max-h-[45dvh] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-paper-300 bg-paper-100 p-3 text-[13px] leading-relaxed text-ink-900">
+          {fullBody}
+        </div>
+      )}
+
+      {!showSummary && !fullBody && (
+        <p className="text-xs text-ink-500">暂无正文内容</p>
+      )}
+
+      {refEntries.length > 0 && (
+        <dl className="grid grid-cols-[auto,1fr] gap-x-3 gap-y-1 rounded-lg border border-paper-300 bg-paper-200/40 p-3 text-xs">
+          {refEntries.map(([key, value]) => (
+            <div key={key} className="contents">
+              <dt className="font-mono text-ink-500">{key}</dt>
+              <dd className="break-all font-mono text-ink-800">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-paper-300 pt-3">
+        {sourceLabel ? (
+          <button
+            type="button"
+            data-notice-source=""
+            onClick={() =>
+              openNoticeTarget(target, {
+                projectId: item.project_id,
+                dedupKey: item.dedup_key,
+                data,
+                currentProject: project,
+                hostBase,
+                onBeforeNavigate: () => {
+                  if (item.kind === 'daily_report') {
+                    setReadDone(true)
+                    onMarkedRead?.(item.notification_id)
+                  }
+                  onOpenTarget?.()
+                },
+              })
+            }
+            className="inline-flex items-center gap-1 rounded-md border border-paper-400 bg-paper-200 px-3 py-1.5 text-xs font-medium text-accent hover:bg-paper-300"
+          >
+            <span>{sourceLabel}</span>
+            <span aria-hidden="true">↗</span>
+          </button>
+        ) : (
+          <span />
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {receiptText && (
+            <span
+              role="status"
+              className="rounded-md px-2 py-1 text-xs font-medium text-success"
+              style={{ backgroundColor: 'rgb(var(--z-green) / 0.14)' }}
+            >
+              ✓ {receiptText}
+            </span>
+          )}
+          {!readDone ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={markRead}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+                item.kind === 'run_failed' && retryMandateId
+                  ? 'border border-paper-400 bg-paper-200 text-ink-800 hover:bg-paper-300'
+                  : 'bg-accent text-paper-100 hover:opacity-90'
+              }`}
+            >
+              标为已读
+            </button>
+          ) : (
+            <span className="text-xs text-ink-500">已读</span>
+          )}
+          {item.kind === 'run_failed' && retryMandateId && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={retryRun}
+              className="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-paper-100 hover:opacity-90 disabled:opacity-50"
+            >
+              重新执行
+            </button>
+          )}
+        </div>
+      </div>
+    </article>
+  )
+}
+
 export function NotificationNoticeCard({
   item,
   embedded = false,
   onMarkedRead,
+  onOpenDetail,
   onOpenTarget,
 }: {
   item: NotificationItem
   embedded?: boolean
   onMarkedRead?: (id: string) => void
+  onOpenDetail?: () => void
   onOpenTarget?: () => void
 }): JSX.Element {
   useLiveLocale()
@@ -697,7 +905,8 @@ export function NotificationNoticeCard({
       data-message={readDone ? 'read' : 'unread'}
       data-kind={item.kind}
       data-notification-id={item.notification_id}
-      className={`flex flex-col gap-2 rounded-[10px] border p-3 text-ink-900 ${surfaceClass}`}
+      onClick={(e) => handleCardSurfaceClick(e, onOpenDetail)}
+      className={`flex flex-col gap-2 rounded-[10px] border p-3 text-ink-900 ${onOpenDetail ? 'cursor-pointer transition-colors hover:border-accent/60' : ''} ${surfaceClass}`}
     >
       {/* Part 1: Meta header */}
       <div className="flex items-center justify-between gap-2 text-xs">
@@ -741,7 +950,11 @@ export function NotificationNoticeCard({
           <button
             type="button"
             data-notice-source=""
-            onClick={() =>
+            onClick={() => {
+              if (sourceLabel === '查看详情' && onOpenDetail) {
+                onOpenDetail()
+                return
+              }
               openNoticeTarget(target, {
                 projectId: item.project_id,
                 dedupKey: item.dedup_key,
@@ -756,7 +969,7 @@ export function NotificationNoticeCard({
                   onOpenTarget?.()
                 },
               })
-            }
+            }}
             className="inline-flex min-w-0 items-center gap-1 truncate text-xs font-medium text-accent hover:underline"
           >
             <span className="truncate">{sourceLabel}</span>

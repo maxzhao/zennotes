@@ -5,6 +5,7 @@ import { releaseSide } from './layout'
 import {
   UNAVAILABLE_CHECKOUT_SENTINEL,
   isCheckoutUnavailable,
+  isRunningSession,
   resolveSessionWorktreeBadge,
   sessionGroup,
   type SessionWorktreeBadge,
@@ -36,8 +37,13 @@ import {
   useSessionLists,
 } from './session-list'
 import { webWorkspace } from '../../lib/web-workspace'
-import { useCallback, useEffect, useState } from 'react'
-import type { SessionGenerationItem, SessionPage, WebSession } from '@zennotes/bridge-contract/web-chat'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type {
+  SessionGenerationItem,
+  SessionHistory,
+  SessionPage,
+  WebSession,
+} from '@zennotes/bridge-contract/web-chat'
 import { chatTabPath, chatKey } from '@shared/web-chat'
 import { findLeaf, allLeaves } from '../../lib/pane-layout'
 import { confirmApp } from '../../lib/confirm-requests'
@@ -51,10 +57,12 @@ import { minutesNote, roleTag } from '../Meetings'
 import { ThreadForm } from './ThreadForm'
 import { resolveSessionCopyPayload, sessionIdMenuItem } from './session-id'
 import {
+  clearSessionListReveal,
   focus,
   openChatSessionAt,
   openChatTab,
   forkSession,
+  useSessionListReveal,
   useTreeSelection,
   getSavedTree,
   resolveTree,
@@ -64,6 +72,7 @@ import {
   renameSession,
   canEditTitle,
 } from './navigation'
+import { activeSessionCount, extractProjectIdFromSessionKey } from './scope'
 import '../supervisor/supervisor.css'
 import './sessions.css'
 
@@ -111,6 +120,7 @@ export function SessionRow({
   return (
     <div
       className="zn-session-row"
+      data-session-key={s.session_key}
       data-selected={active}
       onContextMenu={(e) => {
         e.preventDefault()
@@ -293,8 +303,30 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
   }, [selection, global])
   const [origin, choose] = useState('all'),
     [archived, archive] = useState(false),
+    [runningOnly, setRunningOnly] = useState(false),
     [q, search] = useState('')
   const [searchTerm, setSearchTerm] = useState('')
+  const [pinnedSession, setPinnedSession] = useState<WebSession | null>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const fetchedRevealNonceRef = useRef<number | null>(null)
+  const revealTarget = useSessionListReveal((s) => s.target)
+  const badgeRunningCount = activeSessionCount(data, summaries, {
+    global,
+    projectIds: !global && resolvedProjectId ? [resolvedProjectId] : undefined,
+  })
+  const toggleRunningOnly = () => {
+    setRunningOnly((prev) => {
+      const next = !prev
+      if (next) {
+        archive(false)
+        if (selectedProject) {
+          setAllTrees(true)
+          setShowUnavailable(false)
+        }
+      }
+      return next
+    })
+  }
   useEffect(() => {
     if (!q.trim()) {
       setSearchTerm('')
@@ -331,10 +363,37 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
       checkout,
       origin_kind: origin === 'all' ? undefined : origin,
       archived: archived ? '1' : '0',
+      running_only: runningOnly ? 'true' : undefined,
       q: q.trim() ? searchTerm : '',
       limit: '40',
     }),
   )
+  useEffect(() => {
+    if (!revealTarget) return
+    choose('all')
+    search('')
+    setSearchTerm('')
+    const targetProjectId =
+      revealTarget.projectId || extractProjectIdFromSessionKey(revealTarget.sessionKey)
+    if (global) {
+      if (targetProjectId === '__global__' && scopeFilter === 'projects') {
+        setScopeFilter('global')
+      } else if (targetProjectId && targetProjectId !== '__global__' && scopeFilter === 'global') {
+        setScopeFilter(revealTarget.checkout ? 'all' : 'projects')
+      }
+    } else if (selectedProject && revealTarget.checkout) {
+      const isAvail = selectedProject.checkouts.some(
+        (tree) => tree.available && tree.path === revealTarget.checkout,
+      )
+      if (!isAvail) {
+        setAllTrees(false)
+        setShowUnavailable(true)
+      } else if (!allTrees && currentTree !== revealTarget.checkout) {
+        selectTree(selectedProject.project_id, revealTarget.checkout)
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [revealTarget?.nonce])
   const open = (s: WebSession) => {
     clearSessionGeneration(s.session_key)
     openChatTab(s.session_key, useSessionTitles.getState()[s.session_key] || sessionTitle(s))
@@ -521,18 +580,92 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
     }
     return items
   }
-  const sessions = (page?.items ?? [])
-    .filter(
-      (item) =>
-        (origin === 'all' || item.origin_kind === origin) &&
-        (!checkout ||
-          (checkout === UNAVAILABLE_CHECKOUT_SENTINEL
-            ? isCheckoutUnavailable(item) ||
-              (!!selectedProject &&
-                !selectedProject.checkouts.some((tree) => tree.available && tree.path === item.checkout))
-            : item.checkout === checkout)),
-    )
-    .map((item) => ({ ...item, ...summaries[item.session_key] }))
+  const mergedPageItems = (page?.items ?? []).map((item) => ({
+    ...item,
+    ...summaries[item.session_key],
+  }))
+  const candidateItems =
+    pinnedSession && !mergedPageItems.some((item) => item.session_key === pinnedSession.session_key)
+      ? [{ ...pinnedSession, ...summaries[pinnedSession.session_key] }, ...mergedPageItems]
+      : mergedPageItems
+  const sessions = candidateItems.filter((item) => {
+    if (origin !== 'all' && item.origin_kind !== origin) return false
+    if (runningOnly && !isRunningSession(item)) return false
+    if (archived ? item.archived !== true : item.archived === true) return false
+    if (checkout) {
+      if (checkout === UNAVAILABLE_CHECKOUT_SENTINEL) {
+        if (
+          !isCheckoutUnavailable(item) &&
+          !(selectedProject && !selectedProject.checkouts.some((tree) => tree.available && tree.path === item.checkout))
+        ) {
+          return false
+        }
+      } else if (item.checkout !== checkout) {
+        return false
+      }
+    }
+    return true
+  })
+  useEffect(() => {
+    if (!revealTarget) return
+    const container = listRef.current
+    if (container) {
+      const rows = container.querySelectorAll<HTMLElement>('.zn-session-row[data-session-key]')
+      for (const row of rows) {
+        if (row.dataset.sessionKey === revealTarget.sessionKey) {
+          row.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+          row.classList.remove('zn-flash-ring')
+          void row.offsetWidth
+          row.classList.add('zn-flash-ring')
+          window.setTimeout(() => row.classList.remove('zn-flash-ring'), 2400)
+          clearSessionListReveal(revealTarget.nonce)
+          return
+        }
+      }
+    }
+    if (loading || !base || fetchedRevealNonceRef.current === revealTarget.nonce) return
+    fetchedRevealNonceRef.current = revealTarget.nonce
+    const targetNonce = revealTarget.nonce
+    const targetKey = revealTarget.sessionKey
+    void request<SessionHistory>(`${base}/sessions/${enc(targetKey)}`)
+      .then((res) => {
+        if (useSessionListReveal.getState().target?.nonce !== targetNonce) return
+        const found = res?.session
+        if (!found) {
+          clearSessionListReveal(targetNonce)
+          return
+        }
+        if (found.archived && !archived) archive(true)
+        if (runningOnly && !isRunningSession({ ...found, ...summaries[found.session_key] })) {
+          setRunningOnly(false)
+        }
+        if (!global && selectedProject && found.checkout && !allTrees && found.checkout !== currentTree) {
+          const isAvail = selectedProject.checkouts.some(
+            (tree) => tree.available && tree.path === found.checkout,
+          )
+          if (isAvail) selectTree(selectedProject.project_id, found.checkout)
+          else setShowUnavailable(true)
+        }
+        setPinnedSession(found)
+      })
+      .catch(() => {
+        if (useSessionListReveal.getState().target?.nonce === targetNonce) {
+          clearSessionListReveal(targetNonce)
+        }
+      })
+  }, [
+    allTrees,
+    archived,
+    base,
+    currentTree,
+    global,
+    loading,
+    revealTarget,
+    runningOnly,
+    selectedProject,
+    sessions,
+    summaries,
+  ])
   const message = problem || listError || error
   return (
     <section
@@ -639,13 +772,36 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
         </div>
       )}
       <>
-          <div className="mx-3 mt-2 flex shrink-0 items-center justify-between gap-2 px-0.5 text-xs text-ink-500">
-            <div className="flex min-w-0 items-center gap-2">
+          <div className="mx-3 mt-2 flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-0.5 text-xs text-ink-500">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-sessions-running-filter=""
+                aria-pressed={runningOnly}
+                onClick={toggleRunningOnly}
+                title={
+                  global && scopeFilter !== 'global'
+                    ? '运行角标仅统计全局会话，当前筛选包含项目会话'
+                    : tr('sessions.running')
+                }
+                className="inline-flex shrink-0 items-center gap-1 rounded border border-paper-300/80 bg-transparent px-1.5 py-0.5 text-ink-600 outline-none hover:text-ink-900 aria-pressed:border-accent aria-pressed:bg-accent/10 aria-pressed:font-medium aria-pressed:text-accent"
+              >
+                <span>{tr('sessions.running')}</span>
+                <span data-sessions-running-count="" className="tabular-nums">
+                  {global && scopeFilter !== 'global' && runningOnly
+                    ? (page?.total_count ?? sessions.length)
+                    : badgeRunningCount}
+                </span>
+              </button>
               <select
                 className="bg-transparent text-ink-600 outline-none hover:text-ink-900"
                 aria-label={tr('sessions.archiveStatus')}
                 value={archived ? '1' : '0'}
-                onChange={(e) => archive(e.target.value === '1')}
+                onChange={(e) => {
+                  const nextArchived = e.target.value === '1'
+                  archive(nextArchived)
+                  if (nextArchived) setRunningOnly(false)
+                }}
               >
                 <option value="0">{tr('sessions.active')}</option>
                 <option value="1">{tr('sessions.archived')}</option>
@@ -666,12 +822,25 @@ export function SessionsPanel({ onNavigate }: { onNavigate?: () => void }) {
             </div>
             <span className="shrink-0">{page && tr('sessions.0Sessions', {0: page.total_count ?? page.items.length})}</span>
           </div>
+          {global && scopeFilter !== 'global' && runningOnly && (
+            <div className="mx-3 mt-1 flex items-center justify-between gap-2 rounded bg-paper-200/60 px-2 py-1 text-[11px] text-ink-600">
+              <span>运行角标仅统计全局会话</span>
+              <button
+                type="button"
+                className="shrink-0 text-accent hover:underline"
+                onClick={() => setScopeFilter('global')}
+              >
+                切回仅全局
+              </button>
+            </div>
+          )}
           {message && (
             <p role="alert" className="mx-3 mt-1 break-words rounded-lg px-2 py-1.5 text-xs text-red-500">
               {message}
             </p>
           )}
           <div
+            ref={listRef}
             className="zn-sidebar-scroll mt-2 min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3"
             style={{ scrollbarGutter: 'stable' }}
           >

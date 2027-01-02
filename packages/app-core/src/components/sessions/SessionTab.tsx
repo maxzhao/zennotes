@@ -68,6 +68,7 @@ import { acquire, activeNode, canAnswerAsk, canSend, isMeeting, isWaitingChildMe
 import { CallerBanner } from './CallerBanner'
 import type { ComposerHandle } from './Composer'
 import { AskCard, ClientForm } from './Interaction'
+import { StopControls } from './Composer'
 import { ComposerDock } from './ComposerDock'
 export { CallerBanner }
 import { SessionFooter } from './SessionFooter'
@@ -891,15 +892,25 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
   const widthInfo = CHAT_WIDTH_PRESETS[chatPrefs.widthPreset]
   const nextWidthLabel = CHAT_WIDTH_PRESETS[widthInfo.next].label
   const rootDisplayProps = chatDisplayRootProps(chatPrefs)
+  const reason = !isHistoricalView && v.session ? readOnlyReason(v.session) : undefined
+  const canSendComposer = v.session?.action_permissions?.can_send !== false
   const hasComposer =
     !isHistoricalView &&
     v.session &&
     !v.session.locked_by_local_nvim &&
     !v.session.archived &&
-    !checkoutUnavailable
+    !checkoutUnavailable &&
+    canSendComposer
+  const showReadOnlyStrip =
+    !isHistoricalView &&
+    !!v.session &&
+    !v.session.locked_by_local_nvim &&
+    !v.session.archived &&
+    !checkoutUnavailable &&
+    !canSendComposer &&
+    !reason
   const statusMode = !hasComposer && mode.startsWith(tr('sessions.composer')) ? tr('sessions.messagesNORMALReadOnly') : mode
   const connecting = isHistoricalView ? !!genSnap?.loading : v.network === 'loading' || v.network === 'connecting'
-  const reason = !isHistoricalView && v.session ? readOnlyReason(v.session) : undefined
   const state = v.ask ? 'waiting_ask' : isLiveRunning ? 'running' : (v.session?.execution_state ?? 'idle')
   const effectiveState = isHistoricalView ? 'read_only' : state
   const effectiveStateLabel = isHistoricalView
@@ -1704,6 +1715,20 @@ function Conversation({ channel: c }: { channel: SessionChannel }) {
                 </div>
               )}
               {!isHistoricalView && <CallerBanner channel={c} onFocusVerdict={focusPendingVerdict} />}
+              {showReadOnlyStrip && (
+                <div
+                  data-composer-readonly=""
+                  role="status"
+                  className="zn-chat-width flex flex-wrap items-center justify-between gap-2 pb-2 text-xs text-ink-500"
+                >
+                  <span>
+                    {v.session?.waiting_for === 'child_meeting'
+                      ? '正在等待子会议结论，当前不可发送消息'
+                      : tr('sessions.readOnly')}
+                  </span>
+                  {isWaitingChildMeeting(v) && <StopControls channel={c} />}
+                </div>
+              )}
               {hasComposer && <ComposerDock channel={c} handle={composer} vimMode={vimMode} />}
             </div>
             {roster && (

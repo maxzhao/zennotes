@@ -30,6 +30,7 @@ import {
 } from '../lib/activity-bar-prefs';
 import './sessions/sessions.css';
 import {
+  Component,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -198,11 +199,27 @@ import { CloudSettings } from "./CloudSettings";
 import { DesktopPreference } from './sessions/desktop'
 import { consumeSettingsTarget } from "../lib/settings-navigation";
 import { normalizeApplicationSchemes } from "@shared/application-links";
+import {
+  extensionSettingPrefKey,
+  localizedSettingText,
+  resolveExtensionSetting,
+} from "@shared/extension-settings";
+import type {
+  ExtensionSettingField,
+  ExtensionSettingGroup,
+} from "@zennotes/bridge-contract/extensions";
+import {
+  activateExtensionSettings,
+  useExtensions,
+  type Extension,
+  type ExtensionSettingsComponentProps,
+} from "./ExtensionHost";
 
 type SettingsCategoryId =
   | "channels"
   | "quota"
   | "storage"
+  | "extensions"
   | "chat"
   | "notifications"
   | "appearance"
@@ -494,6 +511,11 @@ const SETTINGS_CATEGORY_ICONS: Record<SettingsCategoryId, JSX.Element> = {
   channels: <Glyph name="chat" size={16}/>,
   quota: <Glyph name="clock" size={16}/>,
   storage: <Glyph name="layers" size={16}/>,
+  extensions: (
+    <NavIcon>
+      <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z" />
+    </NavIcon>
+  ),
   chat: (
     <NavIcon>
       <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
@@ -586,7 +608,7 @@ const SETTINGS_SECTIONS: {
     categoryIds: ["editor", "tasks", "keymaps"],
   },
   { id: "vault", get title() { return tr('settings.vault') }, categoryIds: ["vault", "cloud", "templates"] },
-  { id: "system", get title() { return tr('settings.system2') }, categoryIds: ["notifications", "channels", "quota", "storage", "mcp", "cli", "about"] },
+  { id: "system", get title() { return tr('settings.system2') }, categoryIds: ["notifications", "channels", "quota", "storage", "extensions", "mcp", "cli", "about"] },
 ];
 
 const SETTINGS_NAVIGATION_ORDER = SETTINGS_SECTIONS.flatMap(
@@ -1815,23 +1837,33 @@ export function SettingsModal(): JSX.Element {
     isTouchPrimaryDevice() || opensOnCloudVault ? ref : navSearchRef,
   );
   const settingsSearchHighlightTimerRef = useRef<number | null>(null);
+  const initialExtTarget =
+    initialSettingsTarget && typeof initialSettingsTarget === "object"
+      ? initialSettingsTarget
+      : null;
   const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>(
     () =>
-      initialSettingsTarget === "external-links"
-        ? "editor"
-        : initialSettingsTarget === "periodic-notes"
-          ? "vault"
-          : initialSettingsTarget ?? "appearance",
+      initialExtTarget
+        ? initialExtTarget.category
+        : initialSettingsTarget === "external-links"
+          ? "editor"
+          : initialSettingsTarget === "periodic-notes"
+            ? "vault"
+            : typeof initialSettingsTarget === "string"
+              ? initialSettingsTarget
+              : "appearance",
   );
   // Per-category active sub-tab (dense categories split their content into sub-tabs).
   const [activeSubTabByCategory, setActiveSubTabByCategory] = useState<
     Partial<Record<SettingsCategoryId, string>>
   >(() =>
-    initialSettingsTarget === "external-links"
-      ? { editor: "links" }
-      : initialSettingsTarget === "periodic-notes"
-        ? { vault: "periodic" }
-        : {},
+    initialExtTarget?.subTab
+      ? { [initialExtTarget.category]: initialExtTarget.subTab }
+      : initialSettingsTarget === "external-links"
+        ? { editor: "links" }
+        : initialSettingsTarget === "periodic-notes"
+          ? { vault: "periodic" }
+          : {},
   );
   const [activeSearchResultId, setActiveSearchResultId] = useState<
     string | null
@@ -1930,6 +1962,12 @@ export function SettingsModal(): JSX.Element {
     });
   }, []);
 
+  const initialExtSettingId = initialExtTarget?.settingId;
+  useEffect(() => {
+    if (!initialExtSettingId) return;
+    jumpToSettingsSearchTarget(initialExtSettingId);
+  }, [initialExtSettingId, jumpToSettingsSearchTarget]);
+
   const leaderKeyHintsTargetId = vimMode ? "leader-key-hints" : "vim-mode";
   const wrappedLineMotionsTargetId = vimMode
     ? "wrapped-line-motions"
@@ -1973,7 +2011,101 @@ export function SettingsModal(): JSX.Element {
   const liveSetHidden = useActivityBarPrefs(s=>s.setHidden);
   const setActivityBarHidden: typeof liveSetHidden = globalEdit ? hidden=>editPreferences({activityBarHidden:hidden},'global') : liveSetHidden;
   const chatPreviewProps = chatDisplayRootProps(chatPrefs);
+  const loadedExtensions = useExtensions((s) => s.extensions);
+  const loadedGlobalExtensions = useExtensions((s) => s.globalExtensions);
+  const configurableExtensions = useMemo(() => {
+    const byName = new Map<string, Extension>();
+    for (const ext of loadedGlobalExtensions) {
+      if (!ext.error) byName.set(ext.name, ext);
+    }
+    for (const ext of loadedExtensions) {
+      if (!ext.error) byName.set(ext.name, ext);
+    }
+    return [...byName.values()]
+      .filter((ext) => {
+        if (ext.settings?.custom === true) return true;
+        return (ext.settings?.fields ?? []).some(
+          (field) => !field.hidden && field.type !== "json",
+        );
+      })
+      .sort((a, b) => {
+        const orderDiff = (a.order ?? 999) - (b.order ?? 999);
+        if (orderDiff !== 0) return orderDiff;
+        const titleA = localizedSettingText(a.title || a.name, a.title_i18n, locale);
+        const titleB = localizedSettingText(b.title || b.name, b.title_i18n, locale);
+        return titleA.localeCompare(titleB);
+      });
+  }, [loadedExtensions, loadedGlobalExtensions, locale]);
+  const extensionSubTabs = useMemo<SettingsSubTab[]>(() => {
+    return configurableExtensions.map((ext) => {
+      const extTitle = localizedSettingText(ext.title || ext.name, ext.title_i18n, locale);
+      const visibleFields = (ext.settings?.fields ?? []).filter(
+        (field) => !field.hidden && field.type !== "json",
+      );
+      return {
+        id: ext.name,
+        title: extTitle,
+        description: tr("settings.extensionsDescription"),
+        searchIds: visibleFields.map((field) => `ext-setting:${ext.name}:${field.key}`),
+        content: <ExtensionSettingsSubPane extension={ext} locale={locale} />,
+      };
+    });
+  }, [configurableExtensions, locale]);
+  const extensionSearchItems = useMemo(() => {
+    return configurableExtensions.flatMap((ext) => {
+      const extTitle = localizedSettingText(ext.title || ext.name, ext.title_i18n, locale);
+      const groupsById = new Map<string, ExtensionSettingGroup>(
+        (ext.settings?.groups ?? []).map((group) => [group.id, group]),
+      );
+      return (ext.settings?.fields ?? [])
+        .filter((field) => !field.hidden && field.type !== "json")
+        .map((field) => {
+          const fieldTitle = localizedSettingText(field.title, field.title_i18n, locale);
+          const fieldDesc = field.description
+            ? localizedSettingText(field.description, field.description_i18n, locale)
+            : "";
+          const group = field.group ? groupsById.get(field.group) : undefined;
+          const groupTitle = group
+            ? localizedSettingText(group.title, group.title_i18n, locale)
+            : "";
+          return {
+            id: `ext-setting:${ext.name}:${field.key}`,
+            title: `${extTitle} · ${fieldTitle}`,
+            description: fieldDesc,
+            keywords: [ext.name, extTitle, field.key, fieldTitle, fieldDesc, groupTitle].filter(
+              Boolean,
+            ),
+          };
+        });
+    });
+  }, [configurableExtensions, locale]);
   const categories: SettingsCategory[] = [
+    {
+      id: "extensions",
+      title: tr("settings.extensions"),
+      description: tr("settings.extensionsDescription"),
+      keywords: [
+        "extension",
+        "extensions",
+        "plugin",
+        "扩展",
+        "插件",
+        ...configurableExtensions.flatMap((ext) => [
+          ext.name,
+          localizedSettingText(ext.title || ext.name, ext.title_i18n, locale),
+        ]),
+      ],
+      searchItems: extensionSearchItems,
+      ...(extensionSubTabs.length
+        ? { subTabs: extensionSubTabs }
+        : {
+            content: (
+              <div className="rounded-3xl border border-dashed border-paper-300/70 bg-paper-50/35 px-6 py-10 text-center text-sm text-ink-500">
+                {tr("settings.noExtensionsWithSettings")}
+              </div>
+            ),
+          }),
+    },
     {
       id: "notifications",
       title: tr('nav.notifications'),
@@ -6938,7 +7070,11 @@ export function SettingsModal(): JSX.Element {
           // The page another surface asked for (Review on the status bar).
           // The phone shells page this dialog list-first and read it to open
           // on that page instead of making the person find it again.
-          data-settings-target={initialSettingsTarget ?? undefined}
+          data-settings-target={
+            typeof initialSettingsTarget === "string"
+              ? initialSettingsTarget
+              : initialSettingsTarget?.category ?? undefined
+          }
           className="grid h-[min(92vh,980px)] max-h-[calc(100dvh-2rem)] w-[min(1120px,96vw)] max-w-full grid-cols-[252px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden rounded-3xl border border-paper-300/70 bg-paper-100 shadow-float outline-none"
           onClick={(e) => e.stopPropagation()}
           onKeyDown={(e) => {
@@ -7737,6 +7873,442 @@ function CategorySubTabs({
         })}
       </div>
       <div>{active.content}</div>
+    </div>
+  );
+}
+
+class ExtensionSettingsErrorBoundary extends Component<
+  { children: React.ReactNode; onRetry: () => void },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div
+        role="alert"
+        className="space-y-2 rounded-2xl border border-red-400/30 bg-red-500/5 p-4 text-xs text-ink-700"
+      >
+        <div className="font-medium text-red-600">{tr("settings.extensionSettingsError")}</div>
+        <pre className="whitespace-pre-wrap break-words font-mono text-[11px] text-ink-600">
+          {this.state.error.message}
+        </pre>
+        <Button size="sm" onClick={() => { this.setState({ error: null }); this.props.onRetry(); }}>
+          {tr("editor.retry")}
+        </Button>
+      </div>
+    );
+  }
+}
+
+function CustomExtensionSettingsPane({
+  extension,
+  scope,
+}: {
+  extension: Extension;
+  scope: Scope;
+}): JSX.Element {
+  const [attempt, setAttempt] = useState(0);
+  const [Comp, setComp] = useState<React.ComponentType<ExtensionSettingsComponentProps> | null>(
+    null,
+  );
+  const [error, setError] = useState<unknown>(null);
+
+  useEffect(() => {
+    let active = true;
+    setComp(null);
+    setError(null);
+    void activateExtensionSettings(extension)
+      .then((component) => {
+        if (!active) return;
+        if (!component) {
+          setError(new Error(tr("settings.extensionSettingsError")));
+          return;
+        }
+        setComp(() => component);
+      })
+      .catch((err) => {
+        if (active) setError(err);
+      });
+    return () => {
+      active = false;
+    };
+  }, [extension, attempt]);
+
+  if (error) {
+    return (
+      <div
+        role="alert"
+        className="space-y-2 rounded-2xl border border-red-400/30 bg-red-500/5 p-4 text-xs text-ink-700"
+      >
+        <div className="font-medium text-red-600">{tr("settings.extensionSettingsError")}</div>
+        <pre className="whitespace-pre-wrap break-words font-mono text-[11px] text-ink-600">
+          {error instanceof Error ? error.message : String(error)}
+        </pre>
+        <Button size="sm" onClick={() => setAttempt((n) => n + 1)}>
+          {tr("editor.retry")}
+        </Button>
+      </div>
+    );
+  }
+  if (!Comp) {
+    return <p className="px-2 py-4 text-xs text-ink-500">Loading…</p>;
+  }
+  return (
+    <ExtensionSettingsErrorBoundary
+      key={`${extension.name}:${extension.version ?? ""}:${attempt}`}
+      onRetry={() => setAttempt((n) => n + 1)}
+    >
+      <Comp scope={extension.scope === "singleton" ? "global" : scope} />
+    </ExtensionSettingsErrorBoundary>
+  );
+}
+
+function ExtensionSettingFieldRow({
+  extension,
+  field,
+  locale,
+}: {
+  extension: Extension;
+  field: ExtensionSettingField;
+  locale: string;
+}): JSX.Element {
+  const scope = useContext(PreferenceScope);
+  const { t } = useI18n();
+  const fullKey = extensionSettingPrefKey(extension.name, field.key);
+  const isGlobalOnly = extension.scope === "singleton" || field.scope === "global";
+  const isProjectOnly = field.scope === "project" && extension.scope !== "singleton";
+  const lockedGlobalInProject = scope === "project" && isGlobalOnly;
+  const lockedProjectInGlobal = scope === "global" && isProjectOnly;
+  const locked = lockedGlobalInProject || lockedProjectInGlobal;
+  const writeScope: Scope = isGlobalOnly ? "global" : isProjectOnly ? "project" : scope;
+  const raw = usePreferences((s) =>
+    isGlobalOnly
+      ? s.global[fullKey]
+      : scope === "project"
+        ? s.effective[fullKey]
+        : s.global[fullKey],
+  );
+  const overridden = usePreferences(
+    (s) => scope === "project" && !isGlobalOnly && Object.hasOwn(s.overrides, fullKey),
+  );
+  const value = resolveExtensionSetting(field, raw);
+  const title = localizedSettingText(field.title, field.title_i18n, locale);
+  const description = field.description
+    ? localizedSettingText(field.description, field.description_i18n, locale)
+    : undefined;
+  const settingId = `ext-setting:${extension.name}:${field.key}`;
+  const commit = (next: unknown) => {
+    if (locked) return;
+    editPreferences({ [fullKey]: resolveExtensionSetting(field, next) }, writeScope);
+  };
+  const badge = isGlobalOnly ? (
+    <span className="ml-2 rounded-full border border-paper-300/70 bg-paper-100/80 px-2 py-0.5 text-[10px] font-normal text-ink-500">
+      {t("settings.globalOnlySetting")}
+    </span>
+  ) : isProjectOnly ? (
+    <span className="ml-2 rounded-full border border-paper-300/70 bg-paper-100/80 px-2 py-0.5 text-[10px] font-normal text-ink-500">
+      {t("settings.projectOnlySetting")}
+    </span>
+  ) : null;
+
+  let control: JSX.Element | null = null;
+  if (field.type === "boolean") {
+    control = (
+      <button
+        type="button"
+        role="switch"
+        aria-checked={Boolean(value)}
+        aria-label={title}
+        disabled={locked}
+        onClick={() => commit(!value)}
+        className={[
+          "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+          value ? "bg-accent" : "bg-paper-300",
+        ].join(" ")}
+      >
+        <span
+          className={[
+            "inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform",
+            value ? "translate-x-4" : "translate-x-0.5",
+          ].join(" ")}
+        />
+      </button>
+    );
+  } else if (field.type === "select") {
+    if (field.control === "segmented") {
+      control = (
+        <div className="inline-flex max-w-full shrink-0 flex-wrap rounded-xl border border-paper-300/70 bg-paper-100/75 p-1">
+          {field.options.map((opt) => {
+            const label = localizedSettingText(opt.label, opt.label_i18n, locale);
+            const selected = value === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                aria-pressed={selected}
+                disabled={locked}
+                onClick={() => commit(opt.value)}
+                className={[
+                  "rounded-lg px-3 py-1.5 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                  selected
+                    ? "bg-paper-50 text-ink-900 shadow-sm"
+                    : "text-ink-600 hover:text-ink-900",
+                ].join(" ")}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      );
+    } else {
+      control = (
+        <select
+          aria-label={title}
+          disabled={locked}
+          value={String(value)}
+          onChange={(e) => commit(e.target.value)}
+          className="rounded-xl border border-paper-300/70 bg-paper-50/80 px-3 py-1.5 text-xs text-ink-900 outline-none focus:border-accent/45 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {field.options.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {localizedSettingText(opt.label, opt.label_i18n, locale)}
+            </option>
+          ))}
+        </select>
+      );
+    }
+  } else if (field.type === "range") {
+    const numVal = typeof value === "number" ? value : field.default;
+    const display = `${numVal}${field.unit ?? ""}`;
+    control = (
+      <div className="flex max-w-full shrink-0 items-center gap-3">
+        <input
+          type="range"
+          aria-label={title}
+          disabled={locked}
+          min={field.min}
+          max={field.max}
+          step={field.step}
+          value={numVal}
+          onChange={(e) => commit(Number(e.target.value))}
+          className="zen-slider h-1 w-[140px] min-w-0 cursor-pointer appearance-none rounded-full disabled:cursor-not-allowed disabled:opacity-50"
+        />
+        <span
+          title={locked ? undefined : String(field.default)}
+          onDoubleClick={() => {
+            if (!locked) commit(field.default);
+          }}
+          className="min-w-[54px] cursor-pointer select-none text-right text-sm tabular-nums text-ink-800"
+        >
+          {display}
+        </span>
+      </div>
+    );
+  } else if (field.type === "number") {
+    const numVal = typeof value === "number" ? value : field.default;
+    control = (
+      <div className="flex shrink-0 items-center gap-2">
+        <input
+          type="number"
+          aria-label={title}
+          disabled={locked}
+          min={field.min}
+          max={field.max}
+          step={field.step}
+          value={numVal}
+          onChange={(e) => {
+            const parsed = Number(e.target.value);
+            if (Number.isFinite(parsed)) commit(parsed);
+          }}
+          className="w-28 rounded-xl border border-paper-300/70 bg-paper-50/80 px-3 py-1.5 text-right text-xs tabular-nums text-ink-900 outline-none focus:border-accent/45 disabled:cursor-not-allowed disabled:opacity-50"
+        />
+        {field.unit && <span className="text-xs text-ink-500">{field.unit}</span>}
+      </div>
+    );
+  } else if (field.type === "string") {
+    const placeholder = field.placeholder
+      ? localizedSettingText(field.placeholder, field.placeholder_i18n, locale)
+      : undefined;
+    control = (
+      <input
+        type="text"
+        aria-label={title}
+        disabled={locked}
+        maxLength={field.max_length}
+        placeholder={placeholder}
+        value={String(value)}
+        onChange={(e) => commit(e.target.value)}
+        className="w-60 max-w-full rounded-xl border border-paper-300/70 bg-paper-50/80 px-3 py-1.5 text-xs text-ink-900 outline-none focus:border-accent/45 disabled:cursor-not-allowed disabled:opacity-50"
+      />
+    );
+  } else if (field.type === "text") {
+    const placeholder = field.placeholder
+      ? localizedSettingText(field.placeholder, field.placeholder_i18n, locale)
+      : undefined;
+    control = (
+      <textarea
+        aria-label={title}
+        disabled={locked}
+        maxLength={field.max_length}
+        placeholder={placeholder}
+        value={String(value)}
+        onChange={(e) => commit(e.target.value)}
+        rows={3}
+        className="w-full resize-y rounded-xl border border-paper-300/70 bg-paper-50/80 px-3 py-2 text-xs leading-5 text-ink-900 outline-none focus:border-accent/45 disabled:cursor-not-allowed disabled:opacity-50"
+      />
+    );
+  }
+
+  if (!control) return <></>;
+  const isBlockControl = field.type === "text";
+
+  return (
+    <div
+      data-preference={fullKey}
+      data-overridden={overridden || undefined}
+      className="group/reset relative"
+      style={overridden ? { boxShadow: "inset 2px 0 rgb(var(--z-accent))" } : undefined}
+    >
+      <div
+        className={[
+          "px-5 py-4",
+          isBlockControl
+            ? "space-y-2.5"
+            : "flex flex-wrap items-center justify-between gap-x-5 gap-y-3",
+        ].join(" ")}
+        {...settingsSearchTargetProps(settingId)}
+      >
+        <div className="min-w-0 flex-1 basis-56">
+          <div className="flex flex-wrap items-center text-sm font-medium text-ink-900">
+            <span>{title}</span>
+            {badge}
+          </div>
+          {description && (
+            <div className="mt-1 text-xs leading-5 text-ink-500">{description}</div>
+          )}
+        </div>
+        {control}
+      </div>
+      {overridden && (
+        <button
+          type="button"
+          title={t("settings.reset")}
+          aria-label={t("settings.reset")}
+          className="absolute right-0 top-1/2 z-10 h-5 w-5 -translate-y-1/2 rounded bg-paper-100 text-accent opacity-0 group-hover/reset:opacity-100 group-focus-within/reset:opacity-100 focus:opacity-100"
+          onClick={() => resetPreference(fullKey, "project")}
+        >
+          ↺
+        </button>
+      )}
+    </div>
+  );
+}
+
+function ExtensionSettingsSubPane({
+  extension,
+  locale,
+}: {
+  extension: Extension;
+  locale: string;
+}): JSX.Element {
+  const scope = useContext(PreferenceScope);
+  const { t } = useI18n();
+  const visibleFields = useMemo(
+    () => (extension.settings?.fields ?? []).filter((f) => !f.hidden && f.type !== "json"),
+    [extension.settings?.fields],
+  );
+  const groups = extension.settings?.groups ?? [];
+  const resettableKeys = useMemo(
+    () =>
+      visibleFields
+        .filter((f) => {
+          const isGlobalOnly = extension.scope === "singleton" || f.scope === "global";
+          const isProjectOnly = f.scope === "project" && extension.scope !== "singleton";
+          if (scope === "project" && isGlobalOnly) return false;
+          if (scope === "global" && isProjectOnly) return false;
+          return true;
+        })
+        .map((f) => extensionSettingPrefKey(extension.name, f.key)),
+    [extension.name, extension.scope, scope, visibleFields],
+  );
+  const hasResettableValues = usePreferences((s) => {
+    const layer = scope === "project" ? s.overrides : s.global;
+    return resettableKeys.some((k) => Object.hasOwn(layer, k));
+  });
+
+  const sections = useMemo(() => {
+    const byGroup = new Map<string, ExtensionSettingField[]>();
+    const ungrouped: ExtensionSettingField[] = [];
+    const groupIds = new Set(groups.map((g) => g.id));
+    for (const field of visibleFields) {
+      if (field.group && groupIds.has(field.group)) {
+        const list = byGroup.get(field.group) ?? [];
+        list.push(field);
+        byGroup.set(field.group, list);
+      } else {
+        ungrouped.push(field);
+      }
+    }
+    const result: { key: string; title: string; description?: string; fields: ExtensionSettingField[] }[] = [];
+    for (const group of groups) {
+      const fields = byGroup.get(group.id);
+      if (!fields?.length) continue;
+      result.push({
+        key: group.id,
+        title: localizedSettingText(group.title, group.title_i18n, locale),
+        description: group.description
+          ? localizedSettingText(group.description, group.description_i18n, locale)
+          : undefined,
+        fields,
+      });
+    }
+    if (ungrouped.length) {
+      result.push({
+        key: "__default__",
+        title: localizedSettingText(extension.title || extension.name, extension.title_i18n, locale),
+        fields: ungrouped,
+      });
+    }
+    return result;
+  }, [extension.name, extension.title, extension.title_i18n, groups, locale, visibleFields]);
+
+  return (
+    <div className="space-y-6" data-extension-settings={extension.name}>
+      {sections.map((section) => (
+        <Section
+          key={section.key}
+          title={section.title}
+          description={section.description}
+        >
+          {section.fields.map((field) => (
+            <ExtensionSettingFieldRow
+              key={field.key}
+              extension={extension}
+              field={field}
+              locale={locale}
+            />
+          ))}
+        </Section>
+      ))}
+      {resettableKeys.length > 0 && (
+        <div className="flex justify-end">
+          <Button
+            size="sm"
+            disabled={!hasResettableValues}
+            onClick={() => resetPreference(resettableKeys, scope)}
+          >
+            {t("settings.resetExtensionDefaults")}
+          </Button>
+        </div>
+      )}
+      {extension.settings?.custom === true && (
+        <CustomExtensionSettingsPane extension={extension} scope={scope} />
+      )}
     </div>
   );
 }

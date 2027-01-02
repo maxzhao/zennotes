@@ -1491,6 +1491,21 @@ export function buildCommands(options?: { includeUnavailable?: boolean }): Comma
       }
     },
     {
+      id: 'view.togglePaneMaximize',
+      title: (() => {
+        const st = getState()
+        return st.maximizedPaneId ? '还原当前窗格' : '最大化当前文档'
+      })(),
+      category: tr('editor.view'),
+      shortcut: getState().vimMode
+        ? leaderShortcut('vim.leaderToggleZoom')
+        : shortcut('global.togglePaneMaximize'),
+      keywords: 'maximize zoom restore pane document zz 最大化 还原 放大',
+      run: () => {
+        getState().togglePaneMaximize()
+      }
+    },
+    {
       id: 'view.dark-sidebar',
       title: getState().darkSidebar ? tr('editor.lightSidebar') : tr('editor.darkSidebar'),
       category: tr('editor.view'),

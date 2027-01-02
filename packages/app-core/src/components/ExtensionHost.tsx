@@ -40,7 +40,21 @@ import {
   registerMaxaExtensionHostBridge,
 } from '../lib/navigate-maxa-link'
 import { emptyUriBacklinks, fetchBacklinksByUri } from '../lib/server-links'
-import { usePreferences } from '../lib/server-preferences'
+import {
+  collectExtensionGlobalOnlyKeys,
+  extensionSettingPrefKey,
+  extensionSettingPrefix,
+  resolveExtensionSetting,
+  resolveExtensionSettingScope,
+} from '@shared/extension-settings'
+import {
+  editPreferences,
+  replaceDynamicGlobalOnlyPreferences,
+  resetPreference,
+  usePreferences,
+  workspaceScope,
+} from '../lib/server-preferences'
+import { requestSettingsTarget } from '../lib/settings-navigation'
 import { webWorkspace } from '../lib/web-workspace'
 import { closeKnowledgeDrawer } from '../lib/knowledge-panel'
 import { allLeaves, findLeaf, updateLeaf } from '../lib/pane-layout'
@@ -51,7 +65,10 @@ import {
   syncProjectPathMutation,
   type ProjectPathMutation,
 } from '../lib/project-files'
-import type { ExtensionCreateItem } from '@zennotes/bridge-contract/extensions'
+import type {
+  ExtensionCreateItem,
+  ExtensionSettingsManifest,
+} from '@zennotes/bridge-contract/extensions'
 import type {
   ExtensionHomeCardManifest,
   HomeCardRegistration,
@@ -96,12 +113,46 @@ export interface Extension {
   views?: { id: string; title: string; title_i18n?: Record<string,string>; order?: number; slot?: ExtensionViewSlot }[]
   home_cards?: ExtensionHomeCardManifest[]
   create_items?: ExtensionCreateItem[]
+  settings?: ExtensionSettingsManifest
   module?: string
   styles?: string[]
   service?: boolean
   version?: string
   order?: number
   error: string | null
+}
+export interface ExtensionSettingsComponentProps {
+  scope: 'global' | 'project'
+}
+export interface ExtensionConfigWriteOptions {
+  /** Defaults to 'global' for singleton extensions or field.scope === 'global', else workspaceScope. */
+  scope?: 'global' | 'project'
+}
+export interface ExtensionConfigAPI {
+  get<T = unknown>(key: string, fallback?: T): T
+  getAll(): Record<string, unknown>
+  inspect<T = unknown>(key: string): {
+    effective: T
+    global: T | undefined
+    override: T | undefined
+    isOverridden: boolean
+    defaultValue: T | undefined
+    effectiveScope: 'global' | 'project'
+  }
+  set<T = unknown>(key: string, value: T, opts?: ExtensionConfigWriteOptions): void
+  patch(values: Record<string, unknown>, opts?: ExtensionConfigWriteOptions): void
+  reset(key?: string | string[], opts?: ExtensionConfigWriteOptions): void
+  onChange<T = unknown>(key: string, cb: (next: T, prev: T) => void): () => void
+  onAnyChange(cb: (snapshot: Record<string, unknown>) => void): () => void
+  use<T = unknown>(
+    key: string,
+    fallback?: T,
+  ): [
+    T,
+    (next: T | ((prev: T) => T), opts?: ExtensionConfigWriteOptions) => void,
+    { isOverridden: boolean; reset: (opts?: ExtensionConfigWriteOptions) => void },
+  ]
+  openSettings(settingKey?: string): void
 }
 export interface OpenExtensionViewArgs {
   viewId: string
@@ -154,9 +205,24 @@ function syncWorkbenchExtensionViewIds(extensions: Extension[]): void {
   }
   setWorkbenchExtensionViewIds(ids)
 }
+function syncExtensionGlobalOnlyPreferences(
+  extensions: Extension[],
+  globalExtensions: Extension[],
+): void {
+  replaceDynamicGlobalOnlyPreferences(
+    collectExtensionGlobalOnlyKeys([...extensions, ...globalExtensions]),
+  )
+}
 syncWorkbenchExtensionViewIds(useExtensions.getState().extensions)
+syncExtensionGlobalOnlyPreferences(
+  useExtensions.getState().extensions,
+  useExtensions.getState().globalExtensions,
+)
 useExtensions.subscribe((state, prev) => {
   if (state.extensions !== prev.extensions) syncWorkbenchExtensionViewIds(state.extensions)
+  if (state.extensions !== prev.extensions || state.globalExtensions !== prev.globalExtensions) {
+    syncExtensionGlobalOnlyPreferences(state.extensions, state.globalExtensions)
+  }
 })
 export interface ExtensionViewProps {
   search: string
@@ -167,6 +233,7 @@ type ExtensionViews = Record<string, React.ComponentType<ExtensionViewProps>>
 interface ExtensionActivationResult {
   views: ExtensionViews
   homeCards: Record<string, HomeCardRegistration>
+  settings?: React.ComponentType<ExtensionSettingsComponentProps>
 }
 const activations = new Map<string, Promise<ExtensionActivationResult>>()
 const activationAttempts = new Map<string, number>()
@@ -573,13 +640,233 @@ function openChatSessionFromExtension(args: OpenChatSessionArgs): { sessionKey: 
   return { sessionKey, docked }
 }
 
+const EXTENSION_FIELD_KEY_RE = /^[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)*$/
+
+function createExtensionConfigAPI(extension: Extension): ExtensionConfigAPI {
+  const name = extension.name
+  const prefix = extensionSettingPrefix(name)
+  const fieldsByKey = new Map(
+    (extension.settings?.fields ?? []).map((field) => [field.key, field]),
+  )
+  const assertKey = (key: string): string => {
+    if (typeof key !== 'string' || key.length > 64 || !EXTENSION_FIELD_KEY_RE.test(key)) {
+      throw new Error(`Invalid extension setting key: ${String(key)}`)
+    }
+    return key
+  }
+  const resolveValue = <T = unknown>(key: string, raw: unknown, fallback?: T): T => {
+    const field = fieldsByKey.get(key)
+    if (field) return resolveExtensionSetting<T>(field, raw)
+    return (raw === undefined ? fallback : raw) as T
+  }
+  const resolveWriteScope = (
+    key: string,
+    opts?: ExtensionConfigWriteOptions,
+  ): 'global' | 'project' | null => {
+    const field = fieldsByKey.get(key)
+    const target = resolveExtensionSettingScope(
+      extension.scope,
+      field?.scope,
+      opts?.scope,
+      workspaceScope,
+    )
+    if (target === 'project' && workspaceScope === 'global') {
+      console.warn(`[zen] Ignored write to project-scoped setting "${name}.${key}" in global workspace`)
+      return null
+    }
+    return target
+  }
+  const readSnapshot = (effective: Record<string, unknown>): Record<string, unknown> => {
+    const out: Record<string, unknown> = {}
+    for (const [key, field] of fieldsByKey) {
+      out[key] = resolveExtensionSetting(field, effective[extensionSettingPrefKey(name, key)])
+    }
+    for (const [fullKey, val] of Object.entries(effective)) {
+      if (!fullKey.startsWith(prefix)) continue
+      const key = fullKey.slice(prefix.length)
+      if (!key || Object.hasOwn(out, key)) continue
+      out[key] = val
+    }
+    return out
+  }
+  const rawEntriesEqual = (a: Record<string, unknown>, b: Record<string, unknown>): boolean => {
+    const keysA = Object.keys(a).filter((k) => k.startsWith(prefix))
+    const keysB = Object.keys(b).filter((k) => k.startsWith(prefix))
+    if (keysA.length !== keysB.length) return false
+    for (const k of keysA) {
+      if (!Object.hasOwn(b, k) || !Object.is(a[k], b[k])) return false
+    }
+    return true
+  }
+
+  const config: ExtensionConfigAPI = {
+    get<T = unknown>(key: string, fallback?: T): T {
+      const k = assertKey(key)
+      const fullKey = extensionSettingPrefKey(name, k)
+      return resolveValue<T>(k, usePreferences.getState().effective[fullKey], fallback)
+    },
+    getAll(): Record<string, unknown> {
+      return readSnapshot(usePreferences.getState().effective)
+    },
+    inspect<T = unknown>(key: string) {
+      const k = assertKey(key)
+      const field = fieldsByKey.get(k)
+      const fullKey = extensionSettingPrefKey(name, k)
+      const prefs = usePreferences.getState()
+      const hasGlobal = Object.hasOwn(prefs.global, fullKey)
+      const hasOverride = Object.hasOwn(prefs.overrides, fullKey)
+      return {
+        effective: resolveValue<T>(k, prefs.effective[fullKey]),
+        global: hasGlobal ? resolveValue<T>(k, prefs.global[fullKey]) : undefined,
+        override: hasOverride ? resolveValue<T>(k, prefs.overrides[fullKey]) : undefined,
+        isOverridden: hasOverride,
+        defaultValue: field ? (field.default as T) : undefined,
+        effectiveScope: resolveExtensionSettingScope(
+          extension.scope,
+          field?.scope,
+          undefined,
+          workspaceScope,
+        ),
+      }
+    },
+    set<T = unknown>(key: string, value: T, opts?: ExtensionConfigWriteOptions): void {
+      const k = assertKey(key)
+      const targetScope = resolveWriteScope(k, opts)
+      if (!targetScope) return
+      const field = fieldsByKey.get(k)
+      const fullKey = extensionSettingPrefKey(name, k)
+      const resolvedValue = field ? resolveExtensionSetting(field, value) : value
+      editPreferences({ [fullKey]: resolvedValue }, targetScope)
+    },
+    patch(values: Record<string, unknown>, opts?: ExtensionConfigWriteOptions): void {
+      if (!values || typeof values !== 'object') return
+      const globalPatch: Record<string, unknown> = {}
+      const projectPatch: Record<string, unknown> = {}
+      for (const [key, value] of Object.entries(values)) {
+        const k = assertKey(key)
+        const targetScope = resolveWriteScope(k, opts)
+        if (!targetScope) continue
+        const field = fieldsByKey.get(k)
+        const fullKey = extensionSettingPrefKey(name, k)
+        const resolvedValue = field ? resolveExtensionSetting(field, value) : value
+        if (targetScope === 'global') globalPatch[fullKey] = resolvedValue
+        else projectPatch[fullKey] = resolvedValue
+      }
+      if (Object.keys(globalPatch).length) editPreferences(globalPatch, 'global')
+      if (Object.keys(projectPatch).length) editPreferences(projectPatch, 'project')
+    },
+    reset(key?: string | string[], opts?: ExtensionConfigWriteOptions): void {
+      const keysToReset: string[] = []
+      if (key === undefined) {
+        const seen = new Set<string>()
+        for (const fieldKey of fieldsByKey.keys()) {
+          seen.add(fieldKey)
+          keysToReset.push(fieldKey)
+        }
+        const prefs = usePreferences.getState()
+        for (const layer of [prefs.global, prefs.overrides]) {
+          for (const fullKey of Object.keys(layer)) {
+            if (!fullKey.startsWith(prefix)) continue
+            const sub = fullKey.slice(prefix.length)
+            if (sub && !seen.has(sub)) {
+              seen.add(sub)
+              keysToReset.push(sub)
+            }
+          }
+        }
+      } else {
+        const list = Array.isArray(key) ? key : [key]
+        for (const item of list) keysToReset.push(assertKey(item))
+      }
+      const globalKeys: string[] = []
+      const projectKeys: string[] = []
+      for (const k of keysToReset) {
+        const targetScope = resolveWriteScope(k, opts)
+        if (!targetScope) continue
+        const fullKey = extensionSettingPrefKey(name, k)
+        if (targetScope === 'global') globalKeys.push(fullKey)
+        else projectKeys.push(fullKey)
+      }
+      if (globalKeys.length) resetPreference(globalKeys, 'global')
+      if (projectKeys.length) resetPreference(projectKeys, 'project')
+    },
+    onChange<T = unknown>(key: string, cb: (next: T, prev: T) => void): () => void {
+      const k = assertKey(key)
+      const fullKey = extensionSettingPrefKey(name, k)
+      let prev = resolveValue<T>(k, usePreferences.getState().effective[fullKey])
+      return usePreferences.subscribe((next) => {
+        const val = resolveValue<T>(k, next.effective[fullKey])
+        if (Object.is(val, prev)) return
+        const old = prev
+        prev = val
+        cb(val, old)
+      })
+    },
+    onAnyChange(cb: (snapshot: Record<string, unknown>) => void): () => void {
+      let prev = usePreferences.getState().effective
+      return usePreferences.subscribe((next) => {
+        if (rawEntriesEqual(prev, next.effective)) return
+        prev = next.effective
+        cb(readSnapshot(next.effective))
+      })
+    },
+    use<T = unknown>(
+      key: string,
+      fallback?: T,
+    ): [
+      T,
+      (next: T | ((prev: T) => T), opts?: ExtensionConfigWriteOptions) => void,
+      { isOverridden: boolean; reset: (opts?: ExtensionConfigWriteOptions) => void },
+    ] {
+      const k = assertKey(key)
+      const fullKey = extensionSettingPrefKey(name, k)
+      const raw = usePreferences((s) => s.effective[fullKey])
+      const isOverridden = usePreferences((s) => Object.hasOwn(s.overrides, fullKey))
+      const value = resolveValue<T>(k, raw, fallback)
+      const setter = React.useCallback(
+        (next: T | ((prev: T) => T), opts?: ExtensionConfigWriteOptions) => {
+          const current = resolveValue<T>(
+            k,
+            usePreferences.getState().effective[fullKey],
+            fallback,
+          )
+          const resolvedNext =
+            typeof next === 'function' ? (next as (prev: T) => T)(current) : next
+          config.set(k, resolvedNext, opts)
+        },
+        [k, fullKey, fallback],
+      )
+      const resetFn = React.useCallback(
+        (opts?: ExtensionConfigWriteOptions) => config.reset(k, opts),
+        [k],
+      )
+      const meta = React.useMemo(
+        () => ({ isOverridden, reset: resetFn }),
+        [isOverridden, resetFn],
+      )
+      return [value, setter, meta]
+    },
+    openSettings(settingKey?: string): void {
+      requestSettingsTarget({
+        category: 'extensions',
+        subTab: name,
+        ...(settingKey ? { settingId: `ext-setting:${name}:${settingKey}` } : {}),
+      })
+      useStore.getState().setSettingsOpen(true)
+    },
+  }
+  return config
+}
+
 export function makeExtensionAPI(extension: Extension) {
   const name = extension.name
   const gitEventSource = Symbol(name)
+  const config = createExtensionConfigAPI(extension)
   const projectOnly = () => { if (extension.scope === 'singleton') throw new Error('No project context: singleton has no implicit Vault') }
   const workspaceOnly = () => { if (extension.scope === 'singleton') throw new Error('No project context: singleton has no implicit workspace') }
   return {
     i18n: { get locale() { return getLocale() }, onChange: onLocaleChange },
+    config,
     preferences: {
       get<T = unknown>(key: string): T | undefined {
         return usePreferences.getState().effective[key] as T | undefined
@@ -941,7 +1228,11 @@ async function activateRaw(extension: Extension): Promise<ExtensionActivationRes
         result && typeof result === 'object' && result.homeCards && typeof result.homeCards === 'object'
           ? (result.homeCards as Record<string, HomeCardRegistration>)
           : {}
-      return { views, homeCards }
+      const settings =
+        result && typeof result === 'object' && typeof result.settings === 'function'
+          ? (result.settings as React.ComponentType<ExtensionSettingsComponentProps>)
+          : undefined
+      return { views, homeCards, settings }
     })()
     activations.set(key, activation)
     // A failed import/activation can be retried; a successful activation is never repeated.
@@ -965,6 +1256,13 @@ export async function activateExtensionHomeCard(
 ): Promise<HomeCardRegistration | null> {
   const { homeCards } = await activateRaw(extension)
   return Object.hasOwn(homeCards, cardId) ? homeCards[cardId] : null
+}
+
+export async function activateExtensionSettings(
+  extension: Extension,
+): Promise<React.ComponentType<ExtensionSettingsComponentProps> | null> {
+  const { settings } = await activateRaw(extension)
+  return settings ?? null
 }
 
 export function resetExtensionActivationsForTest(): void {

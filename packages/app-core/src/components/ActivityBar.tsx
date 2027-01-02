@@ -239,59 +239,18 @@ const QuickApprovals = lazy(() => import('./supervisor/QuickApprovals'))
 const TerminalPopoverContent = lazy(() =>
   import('./ProjectTerminal').then((m) => ({ default: m.TerminalPopoverContent })),
 )
-import type { SupervisorOverview } from '@zennotes/bridge-contract/supervisor'
-import type { SessionSummary } from '@shared/web-chat'
 import { useWorkspaceNotices } from './sessions/desktop'
 import {
-  collectScopedHostOccupancies,
+  activeSessionCount,
   isGlobalApprovalProjectId,
-  matchesSessionSummaryScope,
-  resolveAllowedProjects,
-  type WorkspaceActivityScope,
 } from './sessions/scope'
 import { askKey, useSettled, useSummaries } from './sessions/summary'
 
-const EXECUTING_MANDATE_STATUSES = new Set(['queued', 'running', 'repairing'])
+export { activeSessionCount }
 
 export function formatActivityBadge(count: number): string {
   if (!Number.isFinite(count) || count <= 0) return ''
   return count > 99 ? '99+' : String(Math.floor(count))
-}
-
-export function activeSessionCount(
-  overview?: Pick<SupervisorOverview, 'active_mandates' | 'fleet' | 'global_host'>,
-  summaries?: Record<string, SessionSummary>,
-  scope?: WorkspaceActivityScope,
-): number {
-  const isGlobal = scope?.global ?? true
-  const allowedProjects = resolveAllowedProjects(overview, scope)
-  const settled = new Set<string>()
-  const active = new Set<string>()
-  for (const [key, summary] of Object.entries(summaries ?? {})) {
-    if (!key) continue
-    if (!matchesSessionSummaryScope(key, summary.project_id, allowedProjects, isGlobal)) continue
-    if (summary.execution_state === 'running' || summary.execution_state === 'queued') {
-      active.add(key)
-    } else if (summary.execution_state) {
-      settled.add(key)
-    }
-  }
-  for (const occ of collectScopedHostOccupancies(overview, allowedProjects, isGlobal)) {
-    if (
-      occ.session_key &&
-      (occ.execution_state === 'running' || occ.execution_state === 'queued') &&
-      !settled.has(occ.session_key)
-    ) {
-      active.add(occ.session_key)
-    }
-  }
-  for (const mandate of overview?.active_mandates ?? []) {
-    if (!EXECUTING_MANDATE_STATUSES.has(mandate.status)) continue
-    if (!allowedProjects.has(mandate.project_id)) continue
-    const key = mandate.value?.thread_key || `mandate:${mandate.id}`
-    if (!settled.has(key)) active.add(key)
-  }
-  return active.size
 }
 
 function SessionsCountTracker({ onCount }: { onCount: (count: number) => void }) {
@@ -398,7 +357,11 @@ export function Notifications({
   const popover = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement | null>(null)
   const prevCountRef = useRef<number | null>(null)
+  const [detailOpen, setDetailOpen] = useState(false)
   const id = useId()
+  useEffect(() => {
+    if (!expanded) setDetailOpen(false)
+  }, [expanded])
   useEffect(() => {
     const panel = popover.current!
     if (typeof panel.showPopover === 'function') {
@@ -408,9 +371,14 @@ export function Notifications({
   }, [expanded])
   // Auto-hide only when settling drains the popover's pending count (> 0 -> 0);
   // manually opening an empty popover must stay open so the user can inspect it.
+  // Keep the popover alive while a detail modal is open so the user can read the receipt.
   useEffect(() => {
     if (!expanded) {
       prevCountRef.current = null
+      return
+    }
+    if (detailOpen) {
+      prevCountRef.current = count
       return
     }
     if (prevCountRef.current !== null && prevCountRef.current > 0 && count === 0) {
@@ -423,7 +391,7 @@ export function Notifications({
       return
     }
     prevCountRef.current = count
-  }, [expanded, count, setExpanded])
+  }, [expanded, detailOpen, count, setExpanded])
   useEffect(() => {
     if (!expanded) return
     const panel = popover.current!
@@ -435,10 +403,17 @@ export function Notifications({
       setExpanded(false)
     }
     function outside(e: Event) {
-      if (!panel.contains(e.target as Node) && !trigger.current?.contains(e.target as Node)) closePopover()
+      const target = e.target
+      if (target instanceof Element && target.closest('[data-notice-detail-modal], dialog[open]')) {
+        return
+      }
+      if (!panel.contains(target as Node) && !trigger.current?.contains(target as Node)) closePopover()
     }
     function escape(e: KeyboardEvent) {
       if (e.key === 'Escape') {
+        if (detailOpen || document.querySelector('[data-notice-detail-modal][open], dialog.sv-modal[open]')) {
+          return
+        }
         e.preventDefault()
         closePopover()
         trigger.current?.focus()
@@ -450,7 +425,7 @@ export function Notifications({
       document.removeEventListener('pointerdown', outside)
       document.removeEventListener('keydown', escape)
     }
-  }, [expanded])
+  }, [expanded, detailOpen])
   function closePopoverOnly() {
     if (
       popover.current &&
@@ -521,7 +496,11 @@ export function Notifications({
         >
           {expanded && (
             <Suspense fallback={<p role="status">{tr('nav.loadingNotifications')}</p>}>
-              <QuickApprovals show={show} onOpenSession={closePopoverOnly} />
+              <QuickApprovals
+                show={show}
+                onOpenSession={closePopoverOnly}
+                onDetailOpenChange={setDetailOpen}
+              />
             </Suspense>
           )}
         </div>,

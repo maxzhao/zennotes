@@ -47,6 +47,8 @@ export interface SessionRuntime extends SessionSignals {
   action_permissions?: ActionPermissions
   title?: string | null
   origin_kind?: WebSession['origin_kind']
+  user_present?: boolean
+  auto_initiated?: boolean
 }
 export type SessionRuntimeChanged = SessionRuntime & { type: 'session_runtime_changed' }
 // Only scoped updates can mutate a mounted session. Other SSE payloads still
@@ -153,6 +155,8 @@ export interface SessionGenerationSnapshot extends SessionHistory {
   origin?: SessionOriginInfo
   read_only?: boolean
   read_only_reason?: string | null
+  user_present?: boolean
+  auto_initiated?: boolean
 }
 export interface WebSession extends SessionSignals {
   session_key: string
@@ -192,6 +196,8 @@ export interface WebSession extends SessionSignals {
   last_run_status?: string | null
   last_error?: string
   loop_active?: boolean
+  user_present?: boolean
+  auto_initiated?: boolean
 }
 export type CreateSession = {
   scope: 'project' | 'global'
@@ -566,6 +572,8 @@ export type ChatEvent = { sessionKey: string; seq: number } & (
       waitingChildSessionKey?: string | null
       waiting_child_session_key?: string | null
       action_permissions?: ActionPermissions
+      user_present?: boolean
+      auto_initiated?: boolean
       streamConnected?: boolean
       messages: SettledMessage[]
       hasEarlier?: boolean

@@ -203,7 +203,13 @@ export function Modal({ title, close, children }: { title: string; close: () => 
       className="sv-modal"
       onCancel={(e) => {
         e.preventDefault()
+        e.stopPropagation()
         if (!busy) close()
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.stopPropagation()
+        }
       }}
     >
       <div className="sv-row">

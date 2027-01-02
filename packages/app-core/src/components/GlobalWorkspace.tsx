@@ -9,6 +9,7 @@ import { ExtensionRuntime } from './ExtensionHost'
 import { isWorkspaceTool } from '@shared/workspace-tools'
 import { isChatTabPath } from '@shared/web-chat'
 import { SessionsPanel } from './sessions/SessionsPanel'
+import { useSessionListReveal } from './sessions/navigation'
 import { ChatSide } from './sessions/ChatSide'
 import { ActivityBar } from './ActivityBar'
 import { activityBarThickness, useActivityBarPrefs } from '../lib/activity-bar-prefs'
@@ -162,7 +163,13 @@ function DirectoryWorkspace(): JSX.Element {
   }, [])
   const settings = useStore((s) => s.settingsOpen)
   const zenMode = useStore((s) => s.zenMode)
+  const maximizedPaneId = useStore((s) => s.maximizedPaneId)
+  const chromeHidden = zenMode || !!maximizedPaneId
   const [sessions, showSessions] = useState(false)
+  const revealTarget = useSessionListReveal((s) => s.target)
+  useEffect(() => {
+    if (revealTarget) showSessions(true)
+  }, [revealTarget?.nonce])
   const setShowProjects = (projectDirectoryOpen: boolean) => useStore.setState({ projectDirectoryOpen })
   const layout = useStore((s) => s.paneLayout)
   const activePaneId = useStore((s) => s.activePaneId)
@@ -175,8 +182,8 @@ function DirectoryWorkspace(): JSX.Element {
   const barPosition = useActivityBarPrefs((s) => s.position)
   const barHidden = useActivityBarPrefs((s) => s.hidden)
   const barPx = activityBarThickness(barSize, barStyle, barPosition)
-  const sideOffset = zenMode || barHidden || barPosition === 'bottom' ? '0px' : `${barPx}px`
-  const bottomOffset = zenMode || barHidden || barPosition !== 'bottom' ? '0px' : `${barPx}px`
+  const sideOffset = chromeHidden || barHidden || barPosition === 'bottom' ? '0px' : `${barPx}px`
+  const bottomOffset = chromeHidden || barHidden || barPosition !== 'bottom' ? '0px' : `${barPx}px`
 
   useEffect(() => {
     const media = matchMedia('(prefers-color-scheme: dark)')
@@ -224,7 +231,7 @@ function DirectoryWorkspace(): JSX.Element {
           } as React.CSSProperties
         }
       >
-        {!zenMode && (
+        {!chromeHidden && (
           <ActivityBar
             projectName="全局"
             canOpenProjectMenu={false}
@@ -232,7 +239,7 @@ function DirectoryWorkspace(): JSX.Element {
             directorySessions={[sessions, showSessions]}
           />
         )}
-        {sessions && (
+        {!chromeHidden && sessions && (
           <>
             <button
               aria-label={tr('nav.closeSessionList')}
@@ -257,7 +264,7 @@ function DirectoryWorkspace(): JSX.Element {
         )}
         <div className="zn-workspace-main relative flex min-h-0 min-w-0 flex-1">
           <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-            {!zenMode && (
+            {!chromeHidden && (
               <Suspense fallback={null}>
                 <WorktreeSwitcher />
               </Suspense>

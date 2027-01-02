@@ -1,24 +1,143 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { t as tr } from '@shared/i18n'
-import type { NotificationItem, NotificationPage } from '@zennotes/bridge-contract/supervisor'
+import type {
+  ApprovalCard,
+  NotificationItem,
+  NotificationPage,
+} from '@zennotes/bridge-contract/supervisor'
 import { useI18n as useLiveLocale } from '../../lib/i18n'
 import { webWorkspace } from '../../lib/web-workspace'
 import { GLOBAL_PROJECT_ID, isGlobalApprovalProjectId } from '../sessions/scope'
 import { askKey, useSettled } from '../sessions/summary'
 import { post, query, request, useSupervisor, refreshOverview } from './feed'
-import { ApprovalNoticeCard, NotificationNoticeCard } from './NoticeCard'
+import { Detail } from './Approvals'
+import {
+  ApprovalNoticeCard,
+  NotificationDetailContent,
+  NotificationNoticeCard,
+} from './NoticeCard'
 import { ServiceScope } from './ServiceScope'
 
 type PopoverTab = 'pending' | 'unread'
+type DetailTarget =
+  | { kind: 'approval'; card: ApprovalCard }
+  | { kind: 'notification'; item: NotificationItem }
 
 import type { ApprovalsCenterTab } from '../sessions/navigation'
+
+function NoticeDetailDialog({
+  target,
+  onClose,
+  onOpenCenter,
+  onOpenSession,
+  onMarkedRead,
+}: {
+  target: DetailTarget
+  onClose: () => void
+  onOpenCenter: () => void
+  onOpenSession?: () => void
+  onMarkedRead: (id: string) => void
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  const title = target.kind === 'approval' ? '审批详情' : '通知详情'
+
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    if (typeof el.showModal === 'function') {
+      if (!el.open) el.showModal()
+    } else {
+      el.setAttribute('open', '')
+    }
+    return () => {
+      if (typeof el.close === 'function' && el.open) el.close()
+      else el.removeAttribute('open')
+    }
+  }, [])
+
+  return createPortal(
+    <dialog
+      ref={ref}
+      data-notice-detail-modal=""
+      aria-label={title}
+      className="sv-notice-detail-dialog"
+      onCancel={(e) => {
+        if (e.target !== ref.current) return
+        e.preventDefault()
+        e.stopPropagation()
+        onClose()
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+          e.preventDefault()
+          e.stopPropagation()
+          onClose()
+        }
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+    >
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-paper-300 px-4 py-3">
+        <h2 className="text-sm font-semibold text-ink-900">{title}</h2>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenCenter}
+            className="rounded-md border border-paper-400 bg-paper-200 px-2.5 py-1 text-xs font-medium text-ink-800 hover:bg-paper-300"
+          >
+            在通知中心打开
+          </button>
+          <button
+            type="button"
+            aria-label={tr('sessions.close')}
+            onClick={onClose}
+            className="flex h-7 w-7 items-center justify-center rounded-md text-base leading-none text-ink-600 hover:bg-paper-200 hover:text-ink-900"
+          >
+            ×
+          </button>
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto p-4">
+        <ServiceScope>
+          <div className="sv sv-themed">
+            {target.kind === 'approval' ? (
+              <Detail
+                key={target.card.request_id}
+                card={target.card}
+                onOpenSession={() => {
+                  onClose()
+                  onOpenSession?.()
+                }}
+              />
+            ) : (
+              <NotificationDetailContent
+                key={target.item.notification_id}
+                item={target.item}
+                onMarkedRead={onMarkedRead}
+                onOpenTarget={() => {
+                  onClose()
+                  onOpenSession?.()
+                }}
+              />
+            )}
+          </div>
+        </ServiceScope>
+      </div>
+    </dialog>,
+    document.body,
+  )
+}
 
 export default function QuickApprovals({
   show,
   onOpenSession,
+  onDetailOpenChange,
 }: {
   show: (id?: string, all?: boolean, tab?: ApprovalsCenterTab) => void
   onOpenSession?: () => void
+  onDetailOpenChange?: (open: boolean) => void
 }) {
   useLiveLocale()
 
@@ -27,6 +146,14 @@ export default function QuickApprovals({
   const [userTab, setUserTab] = useState<PopoverTab | null>(null)
   const [fetchedUnread, setFetchedUnread] = useState<NotificationItem[] | null>(null)
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [detailTarget, setDetailTarget] = useState<DetailTarget | null>(null)
+
+  useEffect(() => {
+    onDetailOpenChange?.(detailTarget !== null)
+    return () => {
+      if (detailTarget !== null) onDetailOpenChange?.(false)
+    }
+  }, [detailTarget, onDetailOpenChange])
 
   const pending = (overview?.needs_you ?? []).filter(
     (c) => c.status === 'pending' && !settled.has(askKey(c.request_id)),
@@ -202,7 +329,8 @@ export default function QuickApprovals({
                   <ApprovalNoticeCard
                     key={c.request_id}
                     card={c}
-                    onReview={() => show(c.request_id)}
+                    onReview={() => setDetailTarget({ kind: 'approval', card: c })}
+                    onOpenDetail={() => setDetailTarget({ kind: 'approval', card: c })}
                     onOpenSession={onOpenSession}
                   />
                 ))
@@ -239,6 +367,7 @@ export default function QuickApprovals({
                       )
                       refreshOverview()
                     }}
+                    onOpenDetail={() => setDetailTarget({ kind: 'notification', item })}
                     onOpenTarget={onOpenSession}
                   />
                 ))
@@ -257,6 +386,40 @@ export default function QuickApprovals({
           {tr('supervisor.openApprovalCenter')}
         </button>
       </div>
+      {detailTarget && (
+        <NoticeDetailDialog
+          target={
+            detailTarget.kind === 'approval'
+              ? {
+                  kind: 'approval',
+                  card:
+                    overview?.needs_you.find(
+                      (c) => c.request_id === detailTarget.card.request_id,
+                    ) ?? detailTarget.card,
+                }
+              : detailTarget
+          }
+          onClose={() => setDetailTarget(null)}
+          onOpenCenter={() => {
+            const target = detailTarget
+            setDetailTarget(null)
+            if (target.kind === 'approval') show(target.card.request_id)
+            else show('', false, 'unread')
+          }}
+          onOpenSession={onOpenSession}
+          onMarkedRead={(id) => {
+            setDismissedIds((prev) => {
+              const next = new Set(prev)
+              next.add(id)
+              return next
+            })
+            setFetchedUnread((prev) =>
+              prev ? prev.filter((row) => row.notification_id !== id) : prev,
+            )
+            refreshOverview()
+          }}
+        />
+      )}
     </section>
   )
 }

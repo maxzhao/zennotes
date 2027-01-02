@@ -3,11 +3,12 @@ import { useI18n as useLiveLocale } from '../../lib/i18n'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react'
 import { create } from 'zustand'
 import { useStore as useZustandStore } from 'zustand'
+import { shouldDefaultCollapseComposer } from '@shared/web-chat'
 import { useChatDisplayPrefs } from './chat-display-prefs'
 import { Glyph } from '../supervisor/Glyph'
 import { HoverCard, HoverCardContent } from '../ui/HoverCard'
 import { Composer, StopControls, type ComposerHandle } from './Composer'
-import type { SessionChannel } from './channel'
+import { loadChatDraft, type SessionChannel } from './channel'
 
 // Track the dispatched sentMessageId that auto-collapsed each session's composer so
 // switching tabs (unmount/remount) keeps it collapsed while a failed send (which
@@ -45,6 +46,22 @@ function save(key: string, value?: number) {
   try {
     if (value == null) localStorage.removeItem(key)
     else localStorage.setItem(key, String(value))
+  } catch {
+    /* storage unavailable */
+  }
+}
+function loadCollapsedPref(key: string): '1' | '0' | null {
+  try {
+    const val = localStorage.getItem(key)
+    return val === '1' || val === '0' ? val : null
+  } catch {
+    return null
+  }
+}
+function saveCollapsedPref(key: string, value: '1' | '0' | null) {
+  try {
+    if (value === null) localStorage.removeItem(key)
+    else localStorage.setItem(key, value)
   } catch {
     /* storage unavailable */
   }
@@ -146,13 +163,27 @@ export function ComposerDock({
 
   const pref = 'zen:chat:composer:' + channel.key
   const inputId = useId()
-  const [manual, setManual] = useState(() => loadSize(pref + ':collapsed') === 1)
+  const [manualState, setManualState] = useState<'1' | '0' | null>(() =>
+    loadCollapsedPref(pref + ':collapsed'),
+  )
+  const [draftText, setDraftText] = useState(() => channel.draft || loadChatDraft(channel.key))
+  useEffect(() => {
+    setManualState(loadCollapsedPref(pref + ':collapsed'))
+    setDraftText(channel.draft || loadChatDraft(channel.key))
+    return channel.onDraftChange((next) => setDraftText(next))
+  }, [channel, pref])
+  const session = useZustandStore(channel.state, (s) => s.session)
+  const defaultCollapsed = shouldDefaultCollapseComposer(session) && !draftText.trim()
   const autoCollapse = useChatDisplayPrefs((s) => s.autoCollapseComposer)
   const sentMessageId = useZustandStore(channel.state, (s) => s.sentMessageId)
   const autoCollapsedId = useAutoCollapsedComposers((s) => s[channel.key])
   const automatic = autoCollapse && !!sentMessageId && autoCollapsedId === sentMessageId
   const [reading, setReading] = useState(false)
-  const collapsed = manual || automatic || (vimMode && reading)
+  const collapsed =
+    manualState === '1' ||
+    (manualState === null && defaultCollapsed) ||
+    automatic ||
+    (vimMode && reading)
   const insertOnExpand = useRef(false)
   const focusOnExpand = useRef(false)
   const fillOnExpand = useRef<string | null>(null)
@@ -223,11 +254,17 @@ export function ComposerDock({
       focusOnExpand.current = true
       setReading(false)
       setAutoCollapsedComposer(channel.key, undefined)
-      setManual(false)
+      if (manualState !== '0' && shouldDefaultCollapseComposer(channel.state.getState().session)) {
+        saveCollapsedPref(pref + ':collapsed', '0')
+        setManualState('0')
+      } else if (manualState === '1') {
+        saveCollapsedPref(pref + ':collapsed', '0')
+        setManualState('0')
+      }
     }
     root?.addEventListener('chat-compose', expand)
     return () => root?.removeEventListener('chat-compose', expand)
-  }, [collapsed, handle, channel.key])
+  }, [collapsed, handle, channel, manualState, pref])
   const grip = useRef<{ y: number; height: number; next: number }>()
   function resize(value: number) {
     const next = Math.round(Math.max(44, Math.min(value, window.innerHeight * 0.48)))
@@ -236,17 +273,17 @@ export function ComposerDock({
   }
   function toggle() {
     if (collapsed) {
-      save(pref + ':collapsed', undefined)
+      saveCollapsedPref(pref + ':collapsed', '0')
       focusOnExpand.current = true
       setReading(false)
       setAutoCollapsedComposer(channel.key, undefined)
-      setManual(false)
+      setManualState('0')
     } else {
-      save(pref + ':collapsed', 1)
+      saveCollapsedPref(pref + ':collapsed', '1')
       focusOnExpand.current = false
       setReading(false)
       setAutoCollapsedComposer(channel.key, undefined)
-      setManual(true)
+      setManualState('1')
     }
   }
   return (

@@ -367,8 +367,63 @@ export type SessionSummary = { icon?: string } & Partial<
     | 'checkout_available'
     | 'checkout_label'
     | 'is_primary_checkout'
+    | 'origin_kind'
+    | 'user_present'
+    | 'auto_initiated'
   >
 >
+
+export function isRunningSession(
+  s?: Partial<Pick<WebSession, 'execution_state' | 'waiting_for'>> | null,
+): boolean {
+  if (!s) return false
+  return (
+    (s.execution_state === 'running' || s.execution_state === 'queued') &&
+    s.waiting_for !== 'child_meeting'
+  )
+}
+
+export function resolveOccupancyTargetSessionKey(
+  occ?: Pick<CheckoutOccupancy, 'session_key' | 'waiting_for' | 'waiting_child_session_key'> | null,
+): string | null {
+  if (!occ?.session_key) return null
+  if (occ.waiting_for === 'child_meeting' && occ.waiting_child_session_key) {
+    return occ.waiting_child_session_key
+  }
+  return occ.session_key
+}
+
+export function shouldDefaultCollapseComposer(
+  session?: Partial<
+    Pick<
+      WebSession,
+      | 'user_present'
+      | 'auto_initiated'
+      | 'origin_kind'
+      | 'origin'
+      | 'external_ref'
+      | 'read_only_reason'
+    >
+  > | null,
+): boolean {
+  if (!session) return false
+  if (session.origin_kind === 'channel') return false
+  if (typeof session.auto_initiated === 'boolean' && typeof session.user_present === 'boolean') {
+    return session.auto_initiated || !session.user_present
+  }
+  if (session.auto_initiated === true) return true
+  if (session.user_present === false) return true
+  if (session.read_only_reason === 'unattended_caller_meeting') return true
+  const withFlag = session as { userPresent?: boolean }
+  if (withFlag.userPresent === false) return true
+  const ext = session.external_ref
+  if (ext?.user_present === false || ext?.userPresent === false) return true
+  if (ext?.attend_mode === 'unattended' || ext?.auto_started === true) return true
+  if (session.origin_kind === 'cron' || session.origin_kind === 'pipeline') return true
+  if (session.origin?.direction === 'call_meeting') return true
+  if (session.origin?.schedule_id != null) return true
+  return false
+}
 
 export function sessionDot(s: SessionSummary): SessionDot {
   if (s.locked_by_local_nvim || s.archived || isCheckoutUnavailable(s)) return 'read_only'

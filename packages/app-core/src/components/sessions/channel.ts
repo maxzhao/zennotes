@@ -1111,6 +1111,8 @@ export class SessionChannel {
         waiting_for: nextWaitingFor,
         action_permissions: update.action_permissions ?? session.action_permissions,
         locked_by_local_nvim: update.locked_by_local_nvim ?? session.locked_by_local_nvim,
+        ...(typeof update.user_present === 'boolean' ? { user_present: update.user_present } : {}),
+        ...(typeof update.auto_initiated === 'boolean' ? { auto_initiated: update.auto_initiated } : {}),
       }
       patch.running =
         executing(patch.session.execution_state) ||
@@ -1499,6 +1501,8 @@ export class SessionChannel {
       const meta = frame.type === 'session.hydrated' ? {
         ...frame.meta,
         ...(frame.executionState ? { execution_state: frame.executionState } : {}),
+        ...(typeof frame.user_present === 'boolean' ? { user_present: frame.user_present } : {}),
+        ...(typeof frame.auto_initiated === 'boolean' ? { auto_initiated: frame.auto_initiated } : {}),
         meeting_icon: frame.group?.meetingIcon ?? frame.meta?.meeting_icon,
         meeting_type: frame.group?.meetingType ?? frame.meta?.meeting_type,
         handoff_generation: frame.handoffGeneration ?? frame.meta?.handoff_generation,
@@ -1591,6 +1595,14 @@ export class SessionChannel {
               normalizedMeta.is_primary_checkout !== undefined
                 ? normalizedMeta.is_primary_checkout
                 : session.is_primary_checkout,
+            user_present:
+              typeof normalizedMeta.user_present === 'boolean'
+                ? normalizedMeta.user_present
+                : session.user_present,
+            auto_initiated:
+              typeof normalizedMeta.auto_initiated === 'boolean'
+                ? normalizedMeta.auto_initiated
+                : session.auto_initiated,
           },
         })
       }
